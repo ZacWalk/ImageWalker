@@ -3,8 +3,8 @@
 
 #include "TaskRunner.h"
 
-#include "Platform.h"
 #include "Undo.h"
+#include "Work.h"
 
 #include <exception>
 #include <utility>
@@ -171,12 +171,8 @@ namespace iw::tasks
 		}
 	}
 
-	TaskRunner::TaskRunner() : TaskRunner(Dispatcher{})
-	{
-	}
-
-	TaskRunner::TaskRunner(Dispatcher dispatcher) :
-		dispatcher_(std::move(dispatcher)), alive_(std::make_shared<TaskRunner*>(this))
+	TaskRunner::TaskRunner(::platform::executor executor) :
+		executor_(std::move(executor)), alive_(std::make_shared<TaskRunner*>(this))
 	{
 	}
 
@@ -188,10 +184,10 @@ namespace iw::tasks
 
 	bool TaskRunner::post_background(std::function<void()> work) const
 	{
+		if (!executor_.background || !executor_.foreground) return false;
 		try
 		{
-			if (dispatcher_.background) return dispatcher_.background(std::move(work));
-			return platform::queue_work(platform::WorkQueue::task, std::move(work));
+			return executor_.background(std::move(work));
 		}
 		catch (...)
 		{
@@ -204,9 +200,7 @@ namespace iw::tasks
 		auto job = std::make_shared<Job>();
 		job->generation = generation;
 		job->phase = phase;
-		job->postUi = dispatcher_.ui ? dispatcher_.ui
-		                             : std::function<bool(std::function<void()>)>([](std::function<void()> work)
-		{ return platform::queue_ui(std::move(work)); });
+		job->foreground = executor_.foreground;
 		job_ = job;
 		phase_ = phase;
 		return job;
@@ -243,7 +237,7 @@ namespace iw::tasks
 		const auto stop = job->stop.get_token();
 		const auto report = [guard, job](const size_t complete, const size_t total)
 		{
-			job->postUi([guard, job, complete, total]
+			job->foreground([guard, job, complete, total]
 			{
 				const auto target = guard.lock();
 				if (!target || !*target) return;
@@ -270,7 +264,7 @@ namespace iw::tasks
 				plan.blockReason = L"Analysis failed.";
 			}
 			plan.generation = job->generation;
-			job->postUi([guard, job, plan = std::move(plan)]() mutable
+			job->foreground([guard, job, plan = std::move(plan)]() mutable
 			{
 				const auto target = guard.lock();
 				if (!target || !*target) return;
@@ -306,7 +300,7 @@ namespace iw::tasks
 			[guard, job, observer = std::move(options.progress)](const size_t complete, const size_t total)
 		{
 			report_safely(observer, complete, total);
-			job->postUi([guard, job, complete, total]
+			job->foreground([guard, job, complete, total]
 			{
 				const auto target = guard.lock();
 				if (!target || !*target) return;
@@ -320,7 +314,7 @@ namespace iw::tasks
 			[guard, job, observer = std::move(options.rowProgress)](const size_t index, const TaskRow& row)
 		{
 			report_safely(observer, index, row);
-			job->postUi([guard, job, index, row]
+			job->foreground([guard, job, index, row]
 			{
 				const auto target = guard.lock();
 				if (!target || !*target) return;
@@ -335,7 +329,7 @@ namespace iw::tasks
 			[job, stop, guard, plan = std::move(plan), options = std::move(options)]() mutable
 		{
 			run_plan(plan, stop, options);
-			job->postUi([guard, job, plan = std::move(plan)]() mutable
+			job->foreground([guard, job, plan = std::move(plan)]() mutable
 			{
 				const auto target = guard.lock();
 				if (!target || !*target) return;

@@ -62,6 +62,9 @@ namespace iw::tasks
 		size_t replacements{};
 		size_t skips{};
 		std::wstring completionError;
+		// Of the collisions: those Skip leaves alone, and those Auto-rename gives a free name.
+		size_t collisionSkips{};
+		size_t renames{};
 
 		size_t count(const RowState state) const
 		{
@@ -85,13 +88,14 @@ namespace iw::tasks
 	{
 		struct PathLess
 		{
-			bool operator()(const std::wstring& left, const std::wstring& right) const
+			bool operator()(const std::filesystem::path::string_type& left,
+			                const std::filesystem::path::string_type& right) const
 			{
-				return paths::icompare(left, right) < 0;
+				return paths::compare_native(left, right) < 0;
 			}
 		};
 
-		using PathSet = std::set<std::wstring, PathLess>;
+		using PathSet = std::set<std::filesystem::path::string_type, PathLess>;
 	}
 
 	// The first destination claimed by two writing rows, or an empty path.
@@ -132,6 +136,8 @@ namespace iw::tasks
 		plan.collisions = 0;
 		plan.replacements = 0;
 		plan.skips = 0;
+		plan.collisionSkips = 0;
+		plan.renames = 0;
 		plan.blockReason.clear();
 
 		detail::PathSet claimed;
@@ -184,6 +190,7 @@ namespace iw::tasks
 				row.state = RowState::skipped;
 				row.change = taken ? L"Skip - another item claims this name" : L"Skip - destination exists";
 				++plan.skips;
+				++plan.collisionSkips;
 				break;
 
 			case CollisionPolicy::autoRename:
@@ -200,6 +207,7 @@ namespace iw::tasks
 				row.state = RowState::ready;
 				row.change = std::format(L"Renamed to {}", free.filename().wstring());
 				claimed.insert(free.lexically_normal().native());
+				++plan.renames;
 				break;
 			}
 
@@ -240,12 +248,25 @@ namespace iw::tasks
 		}
 	}
 
+	// What becomes of the collisions a runnable plan resolves, in Diffractor's words.
 	inline std::wstring describe_collisions(const TaskPlan& plan)
 	{
 		if (!plan.collisions) return {};
-		std::wstring result = std::format(L"{} collision{}", plan.collisions, plan.collisions == 1 ? L"" : L"s");
-		if (plan.replacements) result += std::format(L", {} replaced", plan.replacements);
-		if (plan.skips) result += std::format(L", {} skipped", plan.skips);
+		const auto items = [](const size_t count)
+		{
+			return std::format(L"{} item{}", count, count == 1 ? L"" : L"s");
+		};
+		std::wstring result;
+		const auto add = [&result](const std::wstring& part)
+		{
+			if (!result.empty()) result += L" ";
+			result += part;
+		};
+		if (plan.collisionSkips) add(items(plan.collisionSkips) + L" will be skipped because the destination exists.");
+		if (plan.renames) add(items(plan.renames) + L" will be given a new name to avoid a collision.");
+		if (plan.replacements)
+			add(std::format(L"{} existing destination{} will be replaced.", plan.replacements,
+			                plan.replacements == 1 ? L"" : L"s"));
 		return result;
 	}
 

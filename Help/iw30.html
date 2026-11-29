@@ -3,16 +3,48 @@
 <title>ImageWalker 3.0</title><link rel="stylesheet" type="text/css" href="iw.css"></head>
 <body><h1>ImageWalker 3.0</h1>
 <p>Choose Browse to view the current folder. The mode strip opens Convert,
-Rename, Edit and Sync and hides while a task is open. Close or Escape returns
+Rename and Edit and hides while a task is open. Close or Escape returns
 to Browse, with a prompt if a draft or an operation is still active. Folders
-toggles the folder tree.</p>
+toggles the folder tree. Below the modes are your places - Pictures, Videos,
+Music, Documents, Desktop and Downloads - and the folders you pin there.</p>
+<p>The ... button next to the address controls, or Alt+F, opens the main menu:
+Open folder and Open file; Cut, Copy and Paste in one row, and Zoom out, the
+zoom, Zoom in and Full screen in another; Play, Slideshow and Mute; Edit image,
+Convert and Batch rename; Organize, for copying, moving, renaming and deleting
+files; Settings, for the theme and the layout; Help; and Exit. A dimmed item
+or button says why when you point at it.</p>
 <p>Hover over a toolbar icon to read its command in the status bar. Click a
 folder in the path next to the toolbar to return to it, or click its
 chevron (&gt;) to choose a subfolder. When the path is too wide, the ellipsis
 opens the earlier folders. Fit and Zoom are in the status bar alongside the
 thumbnail size slider.</p>
-<p>Enter opens the focused folder or shows a photo full screen. F11 toggles
-full screen; once there, Enter advances to the next photo. Drag the size
+<p>Select one photo to see it, one video or sound to open it in the player,
+two photos or two videos to compare them side by side, or more to see a
+summary of the selection. The panel under the picture gives the name and
+rating, size, dates, dimensions, camera and exposure, place and tags.</p>
+<p>The items are listed in groups by type - folders, photos, videos, audio,
+documents and other. The button at the end of a group's heading lists that
+group as details, with column headings to sort by, or as thumbnails again; K
+does it for every group and Shift+K for the group of the selected item, and
+the Details and Thumbnails buttons in the status bar choose for all. The
+scroll bar beside the list is a small map of it, drawn to scale: each item is
+a grey block where it lies, a line and the group's symbol mark where each group
+starts, the part on screen is framed, and blue lines mark the selected
+items. Point at it to see which item is there, and press it to scroll there.</p>
+<p>With a second monitor, the first button of the status bar - its arrow
+pointing to that monitor - shows the selection full screen on the other
+screen, a video with its subtitles, while the window keeps the list and the
+properties. Zoom a photo there as in the window: turn the wheel over it, hold
+a press, drag, or double-click to go between Fit and 100%. The window frames
+what that screen shows, and dragging the frame moves it; that screen frames
+what the window shows when you zoom the window. Move the pointer over the
+other screen to show its Close button, at the top right. Full screen hides
+it.</p>
+<p>Enter opens a selected folder, shows photos, videos and sounds full screen,
+and opens any other file in its own application; with nothing selected it
+selects the next item. F11 or Ctrl+Shift+Space toggles full screen; once there,
+Enter moves on to the next item. Shift+Enter shows the item in the file browser;
+Ctrl+Enter opens it with another application. Drag the size
 slider above the filmstrip to resize thumbnails. The arrow shows or hides
 the filmstrip. Blue ticks on its scrollbar show where the selected photos
 are in the folder. Alt+Left and Alt+Right go Back and Forward; Alt+Up opens the
@@ -25,9 +57,8 @@ Dark mode and a light palette in Light mode. Windows contrast themes take priori
 <li><a href="iw30-transfer.html">Copy or move files and sidecars</a></li>
 <li><a href="iw30-convert.html">Convert or resize images</a></li>
 <li><a href="iw30-rename.html">Batch rename</a></li>
-<li><a href="iw30-edit.html">Edit photos, video and audio</a></li>
-<li><a href="iw30-sync.html">Synchronize folders</a></li></ul>
-<p>Convert, Rename and Sync require a reviewed plan. Analyze reads the sources,
+<li><a href="iw30-edit.html">Edit photos, video and audio</a></li></ul>
+<p>Convert and Rename require a reviewed plan. Analyze reads the sources,
 Review lists every proposed action, and Run performs that snapshot. Changing
 targets or destinations discards the old plan. A destination appearing after
 Review is never silently overwritten.</p>
@@ -36,20 +67,50 @@ Success, Failed, Skipped and Not run outcomes before repeating a batch.
 Closing a busy task asks whether to cancel; Close returns to Browse, not Exit.</p>
 <p>Settings and the latest-run diagnostic log are kept beside the executable.
 The Debug executable has separate settings and log files.</p>
-<p>Double-click a video or audio file, or press Enter or Space, to play it
-in Browse without leaving the item list. Space plays or pauses; F7 mutes or
-unmutes. Choose Sound to set the playback volume, or use the timeline to seek.
-Escape stops playback and returns to the poster; selecting another item also
-stops playback. If Photos Only is on, turn it off to browse for audio and
-video.</p>
+<p>A video or audio file opens paused in the player as you select it, or plays
+at once with Autoplay on. A sound shows a visualizer of its frequencies as it
+plays. Space, the play button or a click on the picture plays
+or pauses it, and ImageWalker remembers which you did last as Autoplay, as
+Diffractor does: playing turns it on and pausing turns it off. F7 or the speaker
+button mutes it, and the slider sets the volume. Drag along the timeline to see
+the frames you pass, and point at it to see the time there. Click the timeline
+and the arrow keys seek five seconds (one with Ctrl), Page Up and Page Down a
+tenth, and Home and End go to either end. Where a file has more than one video
+or sound track, or subtitles, the streams button chooses between them; its
+subtitles include the subtitle files beside a video - SubRip, WebVTT,
+SubStation, SAMI, MPL2 or MicroDVD - named as the video is, or with a language
+or "forced" after its name, such as Movie.en.srt. English subtitles show by
+themselves when the speech is in another language, and forced English ones
+always. A long file resumes where you left it while Resume playing media from
+last position is on. Shift+Space plays a slideshow of
+the photos, videos and sounds from the one selected; Space, Escape or selecting
+another item stops it. Escape pauses what plays. If Photos Only is on, turn it
+off to browse for audio and video.</p>
+<p>The Playback Options button in the status bar, after Options, sets the volume
+- Mute, or 25% to 200%, for quiet recordings - and Autoplay selected media
+(Ctrl+F7), Continue with the next item, Resume playing media from last position,
+Repeat and the audio output. With Continue with the next item on, or in a
+slideshow, the next photo, video or sound follows one that ends; Repeat play all
+media items goes on from the first after the last, and Repeat play one item plays
+the same one again. Otherwise a video or sound that ends goes back to its start,
+paused.</p>
 <p>ImageWalker has built-in decoders for common formats such as H.264 and
 HEVC video, VP8 and VP9, MP3, AAC, FLAC and Opus. It uses Windows playback
 codecs as a fallback where available. To hear sound, select an enabled
 Windows audio output.</p>
+<p>A SID tune or a tracker module - MOD, XM, S3M, IT and the like - plays as a
+sound. A tune's panel shows its title, author and chip, the file's tunes to
+choose between, and each voice as it plays, with Mute and Solo; a module's shows
+its patterns and its channels. A Commodore 64 disk, tape, cartridge or program
+is listed as the C64 lists it: click an entry, or Start, to run it. The arrow
+keys and Space are the joystick, the rest of the keyboard types on the C64 -
+ImageWalker's own shortcuts too, while it runs - Page Up is RESTORE and Pause or
+F9 is RUN/STOP; Escape or Back switches it off. Any other
+file shows its text, or a hex dump where it is not text.</p>
 <h2>Undo and recovery</h2>
 <p>Edit &gt; Undo (Ctrl+Z) undoes a photo or media edit draft, or the latest completed
 file task after the task view is closed. File Undo asks for confirmation and
-refuses externally changed files. It covers Convert, Rename, Sync, the
+refuses externally changed files. It covers Convert, Rename, the
 Copy/Move dialog and Edit saves; Windows shell clipboard/drop and Recycle
 Bin actions use Windows recovery instead.</p>
 <p class="note">Automatic Undo lasts for the current session. Original bytes

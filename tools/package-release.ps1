@@ -88,7 +88,7 @@ try {
         $output = Join-Path $buildOutput $arch
         # cmd.exe must keep vcvarsall and CMake in the same process.
         & $env:ComSpec /d /c ("call `"$vcvars`" $vcArch >nul && cmake --preset $arch-release -B $build " +
-            "-DIW_USE_SIBLING_DEPS=OFF `"-DIW_OUTPUT_DIR:PATH=$output`"")
+            "-DDD_SIBLINGS=OFF `"-DIW_OUTPUT_DIR:PATH=$output`"")
         if (Select-String -LiteralPath "$build\CMakeCache.txt" -Pattern '^FETCHCONTENT_SOURCE_DIR_.*:PATH=.+$' -Quiet) {
             throw "Remove the dependency source override from the $arch shipping cache."
         }

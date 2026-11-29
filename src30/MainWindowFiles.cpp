@@ -1,40 +1,125 @@
 // ImageWalker by Zac Walker
 // Implements main-window file dialogs, clipboard commands, and dropped-file UI handling.
 
-#include "Platform.h"
 #include "MainWindow.h"
 
+#include "DesktopServices.h"
 #include "Format.h"
 #include "Paths.h"
 #include "TaskRename.h"
 #include "Undo.h"
+#include "Work.h"
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <cwctype>
+#include <span>
 #include <format>
 #include <limits>
 #include <map>
 #include <set>
+#include <string>
 #include <system_error>
 
 namespace iw
 {
 	namespace
 	{
-		constexpr platform::DialogFieldId renameValue = 1;
-		bool has_transfer_report(const platform::WindowFramePtr& owner);
-		void show_transfer_report(const platform::WindowFramePtr& owner);
+		constexpr uint32_t renameValue = 1;
+
+		std::wstring widen_message(const std::string& text)
+		{
+			return desktop::wide(text);
+		}
+
+		// The items as the system names them, the folders among them apart from the files.
+		struct Items
+		{
+			std::vector<core::file_path> files;
+			std::vector<core::folder_path> folders;
+		};
+
+		Items items_of(const std::span<const std::filesystem::path> paths)
+		{
+			Items result;
+			for (const auto& path : paths)
+			{
+				std::error_code error;
+				if (std::filesystem::is_directory(std::filesystem::symlink_status(files::native_path(path), error)))
+					result.folders.push_back(desktop::folder_path(path));
+				else result.files.push_back(desktop::file_path(path));
+			}
+			return result;
+		}
+
+		std::vector<core::file_path> file_paths(const std::span<const std::filesystem::path> paths)
+		{
+			std::vector<core::file_path> result;
+			result.reserve(paths.size());
+			for (const auto& path : paths) result.push_back(desktop::file_path(path));
+			return result;
+		}
+
+		// The items go to the Recycle Bin, or Linux's Trash, all of them or none: nothing that cannot go there is
+		// deleted instead.
+		bool recycle(const std::span<const std::filesystem::path> paths)
+		{
+			const auto items = items_of(paths);
+			return ::platform::delete_items(items.files, items.folders, ::platform::delete_mode::recycle_only).success();
+		}
+
+		// Copies or moves the items into folder through the system, an item whose name is taken there given a new one.
+		bool transfer(const std::span<const std::filesystem::path> paths, const std::filesystem::path& folder,
+		              const bool move)
+		{
+			if (paths.empty() || folder.empty()) return false;
+			const auto items = items_of(paths);
+			return ::platform::move_or_copy(items.files, items.folders, desktop::folder_path(folder), move, false)
+			    .success();
+		}
+
+		std::filesystem::path choose_folder(const ::ui::frame_ptr& owner, const std::wstring_view title,
+		                                    const std::filesystem::path& initial = {})
+		{
+			auto chosen = desktop::folder_path(initial);
+			if (!::platform::browse_for_folder(::ui::native_window(owner), chosen, desktop::utf8(title))) return {};
+			return ::platform::to_stream_path(chosen);
+		}
+
+		::ui::command_ptr menu_command(std::string text, std::function<void()> invoke, const bool enabled = true,
+		                               const icon_index icon = icon_index::none)
+		{
+			auto command = std::make_shared<::ui::command>();
+			command->text = std::move(text);
+			command->invoke = std::move(invoke);
+			command->enable = enabled;
+			command->icon = icon;
+			return command;
+		}
+
+		// A name's & is its own in a menu, not a mnemonic.
+		std::string menu_text(const std::wstring_view label)
+		{
+			std::string result;
+			for (const auto character : desktop::utf8(label))
+			{
+				if (character == '&') result += '&';
+				result += character;
+			}
+			return result;
+		}
 	}
 
 	void MainWindow::open_folder_picker()
 	{
 		if (task_active())
 		{
-			platform::show_error(L"Close the current task before opening another folder.", L"Open folder", frame_);
+			show_error(L"Close the current task before opening another folder.", L"Open folder", frame_);
 			return;
 		}
-		if (const auto path = platform::choose_folder(frame_, L"Open folder in ImageWalker")) open_folder(*path);
+		if (const auto path = choose_folder(frame_, L"Open folder in ImageWalker", folder_); !path.empty())
+			open_folder(path);
 	}
 
 	std::vector<std::filesystem::path> MainWindow::selected_paths() const
@@ -42,64 +127,60 @@ namespace iw
 		return canvas_.selected_paths();
 	}
 
-	void MainWindow::show_file_menu(const app::pointi screenPoint)
+	std::vector<::ui::command_ptr> MainWindow::file_menu()
 	{
 		CommandContext context = build_command_context();
 		// The canvas context menu always targets the canvas selection, whatever holds focus.
 		context.focus = FocusTarget::canvas;
-		std::vector<platform::PopupItem> items;
-		const auto append = [&](std::wstring label, std::function<void()> invoke, std::function<bool()> enabled = {})
-		{
-			auto action = std::make_shared<platform::Command>();
-			action->invoke = std::move(invoke);
-			action->enabled = std::move(enabled);
-			items.push_back(platform::PopupItem::action(std::move(action), std::move(label)));
-		};
-		append(L"Open", [this]
+		const bool any = context.selectionCount > 0;
+		const bool one = context.selectionCount == 1;
+		const bool pasteable = context.hasFolder && (context.clipboardHasFiles || context.clipboardHasImage);
+
+		// Cut, copy, paste, rename and delete side by side along the top, as Diffractor's menus have them.
+		auto row = std::make_shared<::ui::command>();
+		row->buttons = {menu_command("Cut", [this] { copy_selected(true); }, any, icon_index::cut),
+		                menu_command("&Copy", [this] { copy_selected(false); }, any, icon_index::copy),
+		                menu_command("&Paste", [this] { paste_files(); }, pasteable, icon_index::paste),
+		                menu_command("&Rename", [this] { rename_selected(); }, one, icon_index::rename),
+		                menu_command("&Delete", [this] { delete_selected(); }, any, icon_index::del)};
+		std::vector<::ui::command_ptr> items{row, nullptr};
+		items.push_back(menu_command("&Open", [this]
 		{
 			const int item = canvas_.focused_index();
-			if (item >= 0 && static_cast<size_t>(item) < files_.size()) activate_item(files_[item]);
-		}, [context] { return context.selectionCount == 1; });
-		items.push_back(platform::PopupItem::separator_item());
-		append(L"Copy", [this] { copy_selected(false); }, [context] { return context.selectionCount > 0; });
-		append(L"Cut", [this] { copy_selected(true); }, [context] { return context.selectionCount > 0; });
-		append(L"Paste", [this] { paste_files(); },
-		       [context] { return context.hasFolder && (context.clipboardHasFiles || context.clipboardHasImage); });
-		items.push_back(platform::PopupItem::separator_item());
-		append(L"Rename", [this] { rename_selected(); }, [context] { return context.selectionCount == 1; });
-		append(L"Delete", [this] { delete_selected(); }, [context] { return context.selectionCount > 0; });
-		if (has_transfer_report(frame_))
+			if (item >= 0 && static_cast<size_t>(item) < files_.size())
+				activate_item(files_[static_cast<size_t>(item)]);
+		}, one, icon_index::open_folder));
+		items.push_back(menu_command("Open &with...", [this] { open_with_chooser(); }, any, icon_index::open_with));
+		items.push_back(menu_command("Copy &to folder...", [this] { copy_or_move_to_folder(false); }, any,
+		                             icon_index::copy_to_folder));
+		items.push_back(menu_command("&Move to folder...", [this] { copy_or_move_to_folder(true); }, any,
+		                             icon_index::move_to_folder));
+		if (has_transfer_report())
 		{
-			items.push_back(platform::PopupItem::separator_item());
-			append(L"Last Copy/Move results...", [this] { show_transfer_report(frame_); });
+			items.push_back(nullptr);
+			items.push_back(menu_command("Last copy or move &results...", [this] { show_transfer_report(); }));
 		}
 		if (fullscreen_)
 		{
-			items.push_back(platform::PopupItem::separator_item());
-			auto properties = std::make_shared<platform::Command>();
-			properties->invoke = [this]
+			items.push_back(nullptr);
+			auto properties = menu_command("File &properties", [this]
 			{
 				canvas_.set_file_properties_visible(!canvas_.file_properties_visible());
-				update_fullscreen_menu_checks();
-			};
-			properties->checked = [this]
-			{
-				return canvas_.file_properties_visible();
-			};
-			items.push_back(platform::PopupItem::action(std::move(properties), L"File properties"));
-			auto thumbnails = std::make_shared<platform::Command>();
-			thumbnails->invoke = [this]
+				refresh_commands();
+			});
+			properties->checkable = true;
+			properties->checked = canvas_.file_properties_visible();
+			items.push_back(std::move(properties));
+			auto thumbnails = menu_command("&Thumbnail selector", [this]
 			{
 				canvas_.set_thumbnail_selector_visible(!canvas_.thumbnail_selector_visible());
-				update_fullscreen_menu_checks();
-			};
-			thumbnails->checked = [this]
-			{
-				return canvas_.thumbnail_selector_visible();
-			};
-			items.push_back(platform::PopupItem::action(std::move(thumbnails), L"Thumbnail selector"));
+				refresh_commands();
+			});
+			thumbnails->checkable = true;
+			thumbnails->checked = canvas_.thumbnail_selector_visible();
+			items.push_back(std::move(thumbnails));
 		}
-		platform::show_popup_menu(frame_, screenPoint, items);
+		return items;
 	}
 
 	void MainWindow::rename_selected()
@@ -107,35 +188,37 @@ namespace iw
 	{
 		const auto paths = selected_paths();
 		if (paths.size() != 1) return;
-		platform::DialogField name;
+		::platform::modal_field name;
 		name.id = renameValue;
-		name.label = L"&New name:";
-		name.value = paths.front().filename().wstring();
-		name.selectionEnd = static_cast<int>(paths.front().stem().wstring().size());
-		platform::DialogDefinition definition;
-		definition.title = L"Rename Image";
+		name.label = "&New name:";
+		name.value = desktop::utf8(paths.front().filename().wstring());
+		// The name is selected and its extension left.
+		name.selection = std::pair<size_t, size_t>{0, desktop::utf8(paths.front().stem().wstring()).size()};
+		::platform::modal_definition definition;
+		definition.title = "Rename";
 		definition.fields.push_back(std::move(name));
-		definition.validate = [](const platform::DialogValues& values) -> std::optional<std::wstring>
+		definition.validate = [](const std::map<uint32_t, ::platform::modal_value>& values) -> std::optional<std::string>
 		{
 			const auto found = values.find(renameValue);
-			const auto* value = found == values.end() ? nullptr : std::get_if<std::wstring>(&found->second);
-			const std::filesystem::path path(value ? *value : L"");
+			const auto* value = found == values.end() ? nullptr : std::get_if<std::string>(&found->second);
+			const auto path = value ? desktop::path_from_utf8(*value) : std::filesystem::path{};
 			return value && !path.empty() && !path.has_parent_path()
 			           ? std::nullopt
-			           : std::optional<std::wstring>(L"Enter a file name without a folder path.");
+			           : std::optional<std::string>("Enter a file name without a folder path.");
 		};
-		const auto values = platform::show_modal_dialog(frame_, std::move(definition));
+		const auto values = show_form(std::move(definition));
 		if (!values) return;
 		const auto found = values->find(renameValue);
 		if (found == values->end()) return;
-		const auto* value = std::get_if<std::wstring>(&found->second);
-		if (!value) return;
-		const std::filesystem::path newName(*value);
+		const auto* text = std::get_if<std::string>(&found->second);
+		if (!text) return;
+		const auto value = desktop::path_from_utf8(*text).wstring();
+		const std::filesystem::path newName(value);
 		const auto renamed = paths.front().parent_path() / newName;
-		auto plan = rename::direct_plan(paths.front(), *value);
+		auto plan = rename::direct_plan(paths.front(), value);
 		if (!plan.can_run())
 		{
-			platform::show_error(plan.blockReason, L"Rename failed", frame_);
+			show_error(plan.blockReason, L"Rename failed", frame_);
 			return;
 		}
 		if (!plan.count(tasks::RowState::ready)) return;
@@ -143,18 +226,20 @@ namespace iw
 		const auto keepAlive = weak_from_this().lock();
 		auto options = rename::run_options(plan);
 		options.undoLabel = L"Rename";
-		const bool processed = platform::run_with_status(frame_, L"Rename", L"Securing originals and renaming...", [&]
+		statusText_ = L"Securing originals and renaming...";
+		show_status();
+		const bool processed = work::run_waiting([&]
 		{
 			tasks::run_plan(plan, {}, options);
 			return true;
 		});
 		if (!processed || plan.count(tasks::RowState::success) != 1)
 		{
-			platform::show_error(processed ? tasks::summarize_results(plan) : L"The rename could not start.",
+			show_error(processed ? tasks::summarize_results(plan) : L"The rename could not start.",
 			                     L"Rename failed", frame_);
 			return;
 		}
-		if (!plan.completionError.empty()) platform::show_error(plan.completionError, L"Rename recovery", frame_);
+		if (!plan.completionError.empty()) show_error(plan.completionError, L"Rename recovery", frame_);
 		const bool displayed = canvas_.path() == paths.front();
 		open_folder(folder_, false);
 		if (displayed) canvas_.load(renamed);
@@ -162,57 +247,69 @@ namespace iw
 	catch (const std::exception& error)
 	{
 		const std::string text = error.what();
-		platform::show_error(std::wstring(text.begin(), text.end()), L"Rename failed", frame_);
+		show_error(std::wstring(text.begin(), text.end()), L"Rename failed", frame_);
 	}
 
 	void MainWindow::delete_selected()
 	{
 		const auto paths = selected_paths();
 		if (paths.empty()) return;
-		platform::ChoiceDefinition choice;
-		choice.title = L"Recycle Bin";
-		choice.heading = paths.size() == 1
-		                     ? std::format(L"Move {} to the Recycle Bin?", paths.front().filename().wstring())
-		                     : std::format(L"Move {} selected items to the Recycle Bin?", paths.size());
-		choice.message = L"ImageWalker will not permanently delete items that cannot be recycled.";
-		choice.buttons = {{1, L"Move to Recycle Bin"}, {2, L"Cancel"}};
-		choice.defaultButton = 2;
-		if (platform::show_choice(frame_, choice) != 1) return;
+		const auto wastebasket = desktop::wide(::platform::wastebasket_name());
+		const auto heading = paths.size() == 1
+		                         ? std::format(L"Move {} to the {}?", paths.front().filename().wstring(), wastebasket)
+		                         : std::format(L"Move {} selected items to the {}?", paths.size(), wastebasket);
+		if (ask(wastebasket, heading, L"ImageWalker will not permanently delete items that cannot be recycled.",
+		        {{1, std::format(L"Move to {}", wastebasket)}, {2, L"Cancel"}}, 2, false) != 1)
+			return;
 		canvas_.stop_media();
-		if (!platform::perform_file_operation(frame_, platform::FileOperation::recycle, paths))
-			platform::show_error(
-				L"Not every item could be moved to the Recycle Bin. Check the folder and the Recycle Bin.",
-				choice.title, frame_);
+		if (!recycle(paths))
+			show_error(std::format(L"Not every item could be moved to the {}. Check the folder and the {}.", wastebasket,
+			                       wastebasket),
+			           wastebasket, frame_);
 		open_folder(folder_, false);
 	}
 
 	void MainWindow::copy_selected(const bool cut)
 	{
 		const auto paths = selected_paths();
-		platform::set_clipboard_files(frame_, paths, cut);
+		if (paths.empty()) return;
+		const auto items = items_of(paths);
+		if (!::platform::set_clipboard(items.files, items.folders, {}, cut))
+			show_error(L"The clipboard could not be set.", cut ? L"Cut" : L"Copy", frame_);
 	}
 
 	void MainWindow::paste_files()
 	{
-		auto content = platform::read_clipboard(frame_);
-		if (!content.files.empty())
+		const auto clipboard = ::platform::clipboard();
+		if (!clipboard || folder_.empty()) return;
+		if (clipboard->has_drop_files())
 		{
-			if (platform::perform_file_operation(frame_, content.operation, content.files, folder_))
+			// What was cut moves and what was copied is copied, each to a name not taken.
+			if (clipboard->drop_files(desktop::folder_path(folder_), ::platform::drop_effect::none).success())
 				open_folder(folder_, false);
+			else show_error(L"The clipboard's files could not be pasted here.", L"Paste failed", frame_);
 			return;
 		}
+		// A picture, as top-down BGRA: a PNG with the alpha it came with, or a bitmap, opaque.
+		const auto bitmap = clipboard->has_bitmap() ? clipboard->capture_bitmap() : nullptr;
+		const auto surface = bitmap ? bitmap->image() : nullptr;
+		if (!surface) return;
+		const auto size = surface->dimensions();
+		if (size.cx <= 0 || size.cy <= 0) return;
 		files::DecodedImage image;
-		image.width = image.originalWidth = content.image.size.width;
-		image.height = image.originalHeight = content.image.size.height;
-		image.pixels = std::move(content.image.pixels);
-		if (image.pixels.empty()) return;
+		image.width = image.originalWidth = size.cx;
+		image.height = image.originalHeight = size.cy;
+		image.pixels.resize(static_cast<size_t>(size.cx) * static_cast<size_t>(size.cy));
+		for (int y = 0; y < size.cy; ++y)
+			std::memcpy(image.pixels.data() + static_cast<size_t>(y) * static_cast<size_t>(size.cx),
+			            surface->pixels_line(y), static_cast<size_t>(size.cx) * sizeof(std::uint32_t));
 		const auto path = files::next_image_path(folder_, pasteImageFormat_);
 		if (!path.empty() && files::save_image(image, path, pasteImageFormat_, {}, false))
 		{
 			open_folder(folder_, false);
 			open_image(path);
 		}
-		else platform::show_error(L"The clipboard image could not be saved.", L"Paste failed", frame_);
+		else show_error(L"The clipboard image could not be saved.", L"Paste failed", frame_);
 	}
 
 	void MainWindow::import_dropped_files(const std::vector<std::filesystem::path>& paths)
@@ -223,24 +320,36 @@ namespace iw
 		if (imported.empty()) return;
 		if (task_active())
 		{
-			platform::show_error(L"Close the current task before importing dropped files.", L"Import files", frame_);
+			show_error(L"Close the current task before importing dropped files.", L"Import files", frame_);
 			return;
 		}
-		if (platform::perform_file_operation(frame_, platform::FileOperation::copy, imported, folder_))
-			open_folder(folder_, false);
+		if (transfer(imported, folder_, false)) open_folder(folder_, false);
+		else show_error(L"Not every dropped item could be copied here.", L"Import files", frame_);
+	}
+
+	void MainWindow::transfer_dropped_files(std::vector<std::filesystem::path> paths,
+	                                        const std::filesystem::path& folder, const bool move)
+	{
+		if (paths.empty() || folder.empty()) return;
+		const auto title = move ? L"Move to folder" : L"Copy to folder";
+		if (task_active())
+		{
+			show_error(L"Close the current task before moving or copying dropped files.", title, frame_);
+			return;
+		}
+		if (move) canvas_.stop_media();
+		if (!transfer(paths, folder, move))
+			show_error(std::format(L"Not every item could be {} to {}.", move ? L"moved" : L"copied", folder.wstring()),
+			           title, frame_);
+		open_folder(folder_, false);
 	}
 
 	namespace
 	{
-		constexpr platform::DialogFieldId transferDestination = 1;
-		constexpr platform::DialogFieldId transferBrowse = 2;
-		constexpr platform::DialogFieldId transferOpenAfter = 3;
-		constexpr platform::DialogFieldId openWithChoice = 1;
-
-		std::wstring widen_message(const std::string& text)
-		{
-			return {text.begin(), text.end()};
-		}
+		constexpr uint32_t transferDestination = 1;
+		constexpr uint32_t transferBrowse = 2;
+		constexpr uint32_t transferOpenAfter = 3;
+		constexpr uint32_t openWithChoice = 1;
 
 		using TransferStamp = files::FileSnapshot;
 
@@ -265,7 +374,7 @@ namespace iw
 		{
 			bool operator()(const std::filesystem::path& left, const std::filesystem::path& right) const
 			{
-				return paths::icompare(left.native(), right.native()) < 0;
+				return paths::compare_native(left.native(), right.native()) < 0;
 			}
 		};
 
@@ -273,39 +382,13 @@ namespace iw
 
 		struct TransferReport
 		{
-			std::weak_ptr<platform::WindowFrame> owner;
+			std::weak_ptr<::ui::frame> owner;
 			std::wstring title;
 			std::wstring summary;
 			std::vector<std::wstring> results;
 		};
 
 		std::vector<TransferReport> transferReports;
-
-		bool has_transfer_report(const platform::WindowFramePtr& owner)
-		{
-			return std::ranges::any_of(transferReports,
-			                           [&owner](const TransferReport& report) { return report.owner.lock() == owner; });
-		}
-
-		void show_transfer_report(const platform::WindowFramePtr& owner)
-		{
-			const auto report = std::ranges::find_if(transferReports, [&owner](const TransferReport& value)
-			{ return value.owner.lock() == owner; });
-			if (report == transferReports.end()) return;
-			platform::DialogField resultList;
-			resultList.id = 1;
-			resultList.kind = platform::DialogFieldKind::choice;
-			resultList.label = L"&Per-item results:";
-			for (size_t index = 0; index < report->results.size(); ++index)
-				resultList.choices.push_back({report->results[index], static_cast<std::int64_t>(index)});
-			platform::DialogDefinition dialog;
-			dialog.title = report->title + L" results";
-			dialog.message = report->summary;
-			dialog.fields.push_back(std::move(resultList));
-			dialog.acceptText = L"Close";
-			dialog.cancelText.clear();
-			platform::show_modal_dialog(owner, std::move(dialog));
-		}
 
 		TransferStamp transfer_stamp(const std::filesystem::path& path, std::error_code& error)
 		{
@@ -318,7 +401,7 @@ namespace iw
 				return {};
 			}
 			if (error) return {};
-			const auto attributes = platform::read_file_attributes(path);
+			const auto attributes = files::read_attributes(path);
 			if (!attributes.known || attributes.reparse ||
 			    (!std::filesystem::is_directory(status) && !std::filesystem::is_regular_file(status)))
 			{
@@ -500,7 +583,7 @@ namespace iw
 			return selected;
 		}
 
-		std::wstring open_with_key(const std::wstring_view identity)
+		std::string open_with_key(const std::wstring_view identity)
 		{
 			std::uint64_t hash = 14695981039346656037ull;
 			for (const auto character : identity)
@@ -508,36 +591,72 @@ namespace iw
 				hash ^= static_cast<std::uint64_t>(towlower(character));
 				hash *= 1099511628211ull;
 			}
-			return L"entry-" + std::to_wstring(hash);
+			return "entry-" + std::to_string(hash);
 		}
 
-		void record_open_with_use(const std::wstring& key)
+		// How often an Open with entry was chosen, which ranks it.
+		int open_with_uses(const std::string_view key)
 		{
-			const auto count = (std::max)(0, platform::read_integer_setting(L"OpenWith", key, 0));
-			const std::array uses{
-				platform::IntegerSetting{key, count == (std::numeric_limits<int>::max)() ? count : count + 1}};
-			platform::write_integer_settings(L"OpenWith", uses);
+			return ::platform::settings()->get("OpenWith", key, 0);
 		}
 
-		bool launch_configured_tool(const tools::InstalledTool& tool,
-		                            const std::vector<std::filesystem::path>& selected,
-		                            const platform::WindowFramePtr& owner)
+		void record_open_with_use(const std::string_view key)
+		{
+			const auto count = (std::max)(0, open_with_uses(key));
+			::platform::settings()->write("OpenWith", key,
+			                              count == (std::numeric_limits<int>::max)() ? count : count + 1);
+		}
+
+		bool launch_configured_tool(const tools::InstalledTool& tool, const std::vector<std::filesystem::path>& selected)
 		{
 			if (selected.empty()) return false;
 			std::error_code error;
-			const auto attributes = platform::read_file_attributes(tool.executable);
+			const auto attributes = files::read_attributes(tool.executable);
 			const auto items = tools::accepts_multiple_items(tool)
 			                       ? std::span<const std::filesystem::path>(selected)
 			                       : std::span<const std::filesystem::path>(selected.data(), 1);
-			const auto arguments = tools::build_arguments(tool, items);
-			return tool.executable.is_absolute() && attributes.known && !attributes.reparse &&
+			// Each argument goes to the tool as it is, so nothing is quoted; Windows' command line still has its limit.
+			std::vector<std::string> arguments;
+			auto length = tool.executable.native().size() + 3;
+			for (const auto& argument : tools::build_arguments(tool, items))
+			{
+				length += argument.size() + 3;
+				arguments.push_back(desktop::utf8(argument));
+			}
+			// A linked program is taken as discovery found it - the alternatives system's, Snap's.
+			return tool.executable.is_absolute() && attributes.known &&
 			       std::filesystem::is_regular_file(files::native_path(tool.executable), error) && !error &&
 			       std::ranges::all_of(items, [&error](const auto& item)
 			{ return std::filesystem::is_regular_file(files::native_path(item), error) && !error; }) &&
-			       tools::declaration_is_usable({tool.executable.filename().wstring(), tool.invoke}) &&
-			       arguments.size() + tool.executable.native().size() + 4 < 32767 &&
-			       platform::launch_process(tool.executable, arguments, owner);
+			       tools::declaration_is_usable({tool.executable.filename().wstring(), tool.invoke}) && length < 32767 &&
+			       ::platform::launch(desktop::file_path(tool.executable), arguments);
 		}
+	}
+
+	bool MainWindow::has_transfer_report() const
+	{
+		return std::ranges::any_of(transferReports,
+		                           [this](const TransferReport& report) { return report.owner.lock() == frame_; });
+	}
+
+	void MainWindow::show_transfer_report() const
+	{
+		const auto report = std::ranges::find_if(transferReports, [this](const TransferReport& value)
+		{ return value.owner.lock() == frame_; });
+		if (report == transferReports.end()) return;
+		::platform::modal_field resultList;
+		resultList.id = 1;
+		resultList.kind = ::platform::modal_field_kind::choice;
+		resultList.label = "&Per-item results:";
+		for (size_t index = 0; index < report->results.size(); ++index)
+			resultList.choices.emplace_back(desktop::utf8(report->results[index]), static_cast<std::int64_t>(index));
+		::platform::modal_definition dialog;
+		dialog.title = desktop::utf8(report->title + L" results");
+		dialog.message = desktop::utf8(report->summary);
+		dialog.fields.push_back(std::move(resultList));
+		dialog.accept = "Close";
+		dialog.cancel.clear();
+		show_form(std::move(dialog));
 	}
 
 	void MainWindow::copy_or_move_to_folder(const bool move)
@@ -546,7 +665,7 @@ namespace iw
 		const std::wstring title = move ? L"Move to folder" : L"Copy to folder";
 		if (task_active())
 		{
-			platform::show_error(L"Close the current task before transferring items.", title, frame_);
+			show_error(L"Close the current task before transferring items.", title, frame_);
 			return;
 		}
 		auto selected = selected_paths();
@@ -554,7 +673,7 @@ namespace iw
 		const auto sourceFolder = folder_;
 		if (selected.empty())
 		{
-			platform::show_error(L"Select the items to transfer first.", title, frame_);
+			show_error(L"Select the items to transfer first.", title, frame_);
 			return;
 		}
 		for (auto& path : selected)
@@ -562,7 +681,7 @@ namespace iw
 			path = path.lexically_normal();
 			if (const auto error = transfer_parent_check(path.parent_path()))
 			{
-				platform::show_error(path.wstring() + L": " + widen_message(error.message()), title, frame_);
+				show_error(path.wstring() + L": " + widen_message(error.message()), title, frame_);
 				return;
 			}
 		}
@@ -575,19 +694,19 @@ namespace iw
 			const auto stamp = transfer_stamp(path, error);
 			if (!path.is_absolute() || error || !stamp.exists || transfer_parent_check(path.parent_path()))
 			{
-				platform::show_error(path.filename().wstring() + L" cannot be transferred. Nothing was changed.", title,
+				show_error(path.filename().wstring() + L" cannot be transferred. Nothing was changed.", title,
 				                     frame_);
 				return;
 			}
 			if (!remember_transfer_parents(path.parent_path(), sourceParents))
 			{
-				platform::show_error(L"A source folder could not be inspected. Nothing was changed.", title, frame_);
+				show_error(L"A source folder could not be inspected. Nothing was changed.", title, frame_);
 				return;
 			}
 			for (const auto& other : selected)
 				if (stamp.directory && paths::contains(path, other))
 				{
-					platform::show_error(L"Select a folder or its contents, not both. Nothing was changed.", title,
+					show_error(L"Select a folder or its contents, not both. Nothing was changed.", title,
 					                     frame_);
 					return;
 				}
@@ -596,7 +715,7 @@ namespace iw
 			{
 				if (path_in(companions, companion))
 				{
-					platform::show_error(L"Two selected files share a sidecar. Transfer them separately.", title,
+					show_error(L"Two selected files share a sidecar. Transfer them separately.", title,
 					                     frame_);
 					return;
 				}
@@ -617,7 +736,7 @@ namespace iw
 				if (path_in(selected, sidecar)) row.selected.push_back(sidecar);
 			if (const auto error = collect_transfer_parts(row, move))
 			{
-				platform::show_error(path.filename().wstring() + L": " + widen_message(error.message()) +
+				show_error(path.filename().wstring() + L": " + widen_message(error.message()) +
 				                         L". Nothing was changed.",
 				                     title, frame_);
 				return;
@@ -634,63 +753,64 @@ namespace iw
 
 		std::filesystem::path destination(lastTransferFolder_);
 		const std::wstring seeded = destination.wstring();
-		platform::DialogField destinationField;
+		::platform::modal_field destinationField;
 		destinationField.id = transferDestination;
-		destinationField.label = L"Destination folder";
-		destinationField.value = seeded;
-		destinationField.folderCompletion = true;
-		platform::DialogField browse;
+		destinationField.label = "&Destination folder:";
+		destinationField.value = desktop::utf8(seeded);
+		destinationField.folder_completion = true;
+		::platform::modal_field browse;
 		browse.id = transferBrowse;
-		browse.kind = platform::DialogFieldKind::action;
-		browse.label = L"Browse...";
-		browse.editValues = [this](platform::DialogValues& values)
+		browse.kind = ::platform::modal_field_kind::action;
+		browse.label = "&Browse...";
+		browse.fill = [this](std::map<uint32_t, ::platform::modal_value>& values)
 		{
-			const auto* text = std::get_if<std::wstring>(&values[transferDestination]);
-			const auto start = text && !text->empty() ? std::filesystem::path(*text) : folder_;
-			if (const auto chosen = platform::choose_folder(frame_, L"Choose the destination folder", start))
-				values[transferDestination] = chosen->wstring();
+			const auto* text = std::get_if<std::string>(&values[transferDestination]);
+			const auto start = text && !text->empty() ? desktop::path_from_utf8(*text) : folder_;
+			if (const auto chosen = choose_folder(frame_, L"Choose the destination folder", start); !chosen.empty())
+				values[transferDestination] = desktop::utf8(chosen.wstring());
 		};
-		platform::DialogField openAfter;
+		::platform::modal_field openAfter;
 		openAfter.id = transferOpenAfter;
-		openAfter.kind = platform::DialogFieldKind::checkBox;
-		openAfter.label = L"Open destination folder afterwards";
+		openAfter.kind = ::platform::modal_field_kind::check_box;
+		openAfter.label = "&Open the destination folder afterwards";
 		openAfter.value = openDestinationAfterTransfer_;
 
-		platform::DialogDefinition definition;
-		definition.title = title;
-		definition.message = std::format(L"{}  ({})\nType a path to see matching folders, or choose Browse.",
-		                                 selected.size() == 1 ? selected.front().filename().wstring()
-		                                                      : std::format(L"{} items", selected.size()),
-		                                 format::size(totalSize));
+		::platform::modal_definition definition;
+		definition.title = desktop::utf8(title);
+		definition.message =
+			desktop::utf8(std::format(L"{}  ({})\nType a path to see matching folders, or choose Browse.",
+		                              selected.size() == 1 ? selected.front().filename().wstring()
+		                                                   : std::format(L"{} items", selected.size()),
+		                              format::size(totalSize)));
 		definition.fields.push_back(std::move(destinationField));
 		definition.fields.push_back(std::move(browse));
 		definition.fields.push_back(std::move(openAfter));
-		definition.acceptText = move ? L"Move" : L"Copy";
-		definition.validate = [](const platform::DialogValues& values) -> std::optional<std::wstring>
+		definition.accept = move ? "Move" : "Copy";
+		definition.validate = [](const std::map<uint32_t, ::platform::modal_value>& values) -> std::optional<std::string>
 		{
 			const auto found = values.find(transferDestination);
-			const auto* value = found == values.end() ? nullptr : std::get_if<std::wstring>(&found->second);
-			const std::filesystem::path path(value ? *value : L"");
-			return qualified_transfer_folder(path)
+			const auto* value = found == values.end() ? nullptr : std::get_if<std::string>(&found->second);
+			return value && qualified_transfer_folder(desktop::path_from_utf8(*value))
 			           ? std::nullopt
-			           : std::optional<std::wstring>(L"Enter a full destination folder path.");
+			           : std::optional<std::string>("Enter a full destination folder path.");
 		};
-		const auto values = platform::show_modal_dialog(frame_, std::move(definition));
+		const auto values = show_form(std::move(definition));
 		if (!values) return;
 		std::wstring typed = seeded;
 		if (const auto found = values->find(transferDestination); found != values->end())
-			if (const auto* value = std::get_if<std::wstring>(&found->second)) typed = *value;
+			if (const auto* value = std::get_if<std::string>(&found->second))
+				typed = desktop::path_from_utf8(*value).wstring();
 		destination = std::filesystem::path(typed).lexically_normal();
 		if (const auto found = values->find(transferOpenAfter); found != values->end())
 			if (const auto* value = std::get_if<bool>(&found->second)) openDestinationAfterTransfer_ = *value;
 		if (!qualified_transfer_folder(destination))
 		{
-			platform::show_error(L"Enter a full destination folder path.", title, frame_);
+			show_error(L"Enter a full destination folder path.", title, frame_);
 			return;
 		}
 		if (const auto error = transfer_parent_check(destination))
 		{
-			platform::show_error(L"The destination is not a usable folder: " + widen_message(error.message()), title,
+			show_error(L"The destination is not a usable folder: " + widen_message(error.message()), title,
 			                     frame_);
 			return;
 		}
@@ -700,20 +820,20 @@ namespace iw
 			const auto sourceIdentity = std::filesystem::weakly_canonical(files::native_path(row.source), error);
 			if (error)
 			{
-				platform::show_error(widen_message(error.message()), title, frame_);
+				show_error(widen_message(error.message()), title, frame_);
 				return;
 			}
 			const auto destinationIdentity = std::filesystem::weakly_canonical(files::native_path(destination), error);
 			if (error)
 			{
-				platform::show_error(widen_message(error.message()), title, frame_);
+				show_error(widen_message(error.message()), title, frame_);
 				return;
 			}
 			if (std::filesystem::is_directory(files::native_path(row.source), error) &&
 			    (paths::equal(sourceIdentity, destinationIdentity) ||
 			     paths::contains(sourceIdentity, destinationIdentity)))
 			{
-				platform::show_error(L"A folder cannot be transferred into itself or one of its children.", title,
+				show_error(L"A folder cannot be transferred into itself or one of its children.", title,
 				                     frame_);
 				return;
 			}
@@ -723,7 +843,7 @@ namespace iw
 		TransferParents destinationParents;
 		if (!remember_transfer_parents(destination, destinationParents))
 		{
-			platform::show_error(L"The destination folder could not be inspected. Nothing was changed.", title, frame_);
+			show_error(L"The destination folder could not be inspected. Nothing was changed.", title, frame_);
 			return;
 		}
 		std::vector<std::filesystem::path> collisions;
@@ -742,7 +862,7 @@ namespace iw
 				else part.destinationStamp = transfer_stamp(part.destination, error);
 				if (error)
 				{
-					platform::show_error(part.destination.wstring() + L": " + widen_message(error.message()), title,
+					show_error(part.destination.wstring() + L": " + widen_message(error.message()), title,
 					                     frame_);
 					return;
 				}
@@ -757,17 +877,14 @@ namespace iw
 
 		if (!collisions.empty())
 		{
-			platform::ChoiceDefinition choice;
-			choice.title = title;
-			choice.heading = collisions.size() == 1
-			                     ? std::format(L"{} is occupied or claimed by another selected item.",
-			                                   collisions.front().filename().wstring())
-			                     : std::format(L"{} selected items have destination collisions.", collisions.size());
-			choice.message = L"Use new names for the incoming files and keep everything already in the destination.";
-			choice.buttons = {{1, L"Auto-rename"}, {2, L"Cancel"}};
-			choice.defaultButton = 1;
-			choice.warning = true;
-			if (platform::show_choice(frame_, choice) != 1) return;
+			const auto heading = collisions.size() == 1
+			                         ? std::format(L"{} is occupied or claimed by another selected item.",
+			                                       collisions.front().filename().wstring())
+			                         : std::format(L"{} selected items have destination collisions.", collisions.size());
+			if (ask(title, heading,
+			        L"Use new names for the incoming files and keep everything already in the destination.",
+			        {{1, L"Auto-rename"}, {2, L"Cancel"}}, 1, true) != 1)
+				return;
 		}
 
 		claimed.clear();
@@ -792,7 +909,7 @@ namespace iw
 				});
 				if (target.empty())
 				{
-					platform::show_error(L"No free name is available for " + row.source.filename().wstring(), title,
+					show_error(L"No free name is available for " + row.source.filename().wstring(), title,
 					                     frame_);
 					return;
 				}
@@ -804,7 +921,7 @@ namespace iw
 			                                                              identityError);
 			if (identityError)
 			{
-				platform::show_error(widen_message(identityError.message()), title, frame_);
+				show_error(widen_message(identityError.message()), title, frame_);
 				return;
 			}
 			for (const auto& source : rows)
@@ -813,12 +930,12 @@ namespace iw
 				                                                              identityError);
 				if (identityError)
 				{
-					platform::show_error(widen_message(identityError.message()), title, frame_);
+					show_error(widen_message(identityError.message()), title, frame_);
 					return;
 				}
 				if (paths::equal(targetIdentity, sourceIdentity) || paths::contains(targetIdentity, sourceIdentity))
 				{
-					platform::show_error(
+					show_error(
 						L"A destination contains a selected source. Choose Auto-rename or another folder.", title,
 						frame_);
 					return;
@@ -828,13 +945,13 @@ namespace iw
 			{
 				if (claimed.contains(part.destination))
 				{
-					platform::show_error(L"Two selected items have the same destination. Choose Auto-rename.", title,
+					show_error(L"Two selected items have the same destination. Choose Auto-rename.", title,
 					                     frame_);
 					return;
 				}
 				if (part.destinationStamp.exists && part.destinationStamp.directory != part.sourceStamp.directory)
 				{
-					platform::show_error(L"A file and folder have the same destination name. Choose Auto-rename.",
+					show_error(L"A file and folder have the same destination name. Choose Auto-rename.",
 					                     title, frame_);
 					return;
 				}
@@ -844,7 +961,7 @@ namespace iw
 				     std::filesystem::equivalent(files::native_path(part.source), files::native_path(part.destination),
 				                                 sameError)))
 				{
-					platform::show_error(L"A destination is one of the selected source items. Choose Auto-rename.",
+					show_error(L"A destination is one of the selected source items. Choose Auto-rename.",
 					                     title, frame_);
 					return;
 				}
@@ -858,7 +975,9 @@ namespace iw
 		std::vector<std::filesystem::path> transferred;
 		std::wstring preparationFailure;
 		if (move) canvas_.stop_media();
-		const bool processed = platform::run_with_status(frame_, title, L"Processing files...", [&]
+		statusText_ = move ? L"Moving files..." : L"Copying files...";
+		show_status();
+		const bool processed = work::run_waiting([&]
 		{
 			// Recheck the reviewed paths before creating anything.
 			if (!transfer_parents_unchanged(sourceParents, true) ||
@@ -1104,7 +1223,7 @@ namespace iw
 		});
 		if (!processed)
 		{
-			platform::show_error(preparationFailure.empty()
+			show_error(preparationFailure.empty()
 			                         ? L"The transfer could not start. No selected item was transferred."
 			                         : preparationFailure,
 			                     title, frame_);
@@ -1121,7 +1240,7 @@ namespace iw
 		std::erase_if(transferReports, [this](const TransferReport& report)
 		{ return report.owner.expired() || report.owner.lock() == frame_; });
 		transferReports.push_back({frame_, title, statusText_, std::move(results)});
-		show_transfer_report(frame_);
+		show_transfer_report();
 
 		const bool openDestination = openDestinationAfterTransfer_;
 		const bool destinationIsSource = paths::equal(destination, sourceFolder);
@@ -1135,11 +1254,11 @@ namespace iw
 		const auto weak = weak_from_this();
 		auto desiredSelection = openDestination || (move && destinationIsSource) ? std::move(transferred) : selected;
 		// The folder queue is serial: its scan posts the collection before this selection callback.
-		platform::queue_work(platform::WorkQueue::folder,
+		work::queue(work::Queue::folder,
 		                     [weak, scanGeneration, expectedFolder, previousFocus, openDestination, move,
 		                      destinationIsSource, desiredSelection = std::move(desiredSelection)]
 		{
-			platform::queue_ui([weak, scanGeneration, expectedFolder, previousFocus, openDestination, move,
+			::platform::run_ui([weak, scanGeneration, expectedFolder, previousFocus, openDestination, move,
 			                    destinationIsSource, desiredSelection]
 			{
 				const auto self = weak.lock();
@@ -1169,11 +1288,11 @@ namespace iw
 	}
 	catch (const std::exception& exception)
 	{
-		platform::show_error(widen_message(exception.what()), move ? L"Move to folder" : L"Copy to folder", frame_);
+		show_error(widen_message(exception.what()), move ? L"Move to folder" : L"Copy to folder", frame_);
 	}
 	catch (...)
 	{
-		platform::show_error(L"The transfer could not be completed.", move ? L"Move to folder" : L"Copy to folder",
+		show_error(L"The transfer could not be completed.", move ? L"Move to folder" : L"Copy to folder",
 		                     frame_);
 	}
 
@@ -1181,7 +1300,7 @@ namespace iw
 	{
 		if (task_active())
 		{
-			platform::show_error(L"Close the current task before opening selected items.", L"Open with", frame_);
+			show_error(L"Close the current task before opening selected items.", L"Open with", frame_);
 			return;
 		}
 		std::wstring failure;
@@ -1193,37 +1312,38 @@ namespace iw
 		                                          failure);
 		if (selected.empty())
 		{
-			platform::show_error(failure, L"Open with", frame_);
+			show_error(failure, L"Open with", frame_);
 			return;
 		}
 		const auto extension = paths::lowercase_extension(selected.front());
 
-		std::vector<platform::PopupItem> items;
-		std::vector<platform::CommandPtr> commands;
-		const auto append = [&](std::wstring label, std::function<void()> invoke)
+		std::vector<::ui::command_ptr> items;
+		const auto append = [&](const std::wstring& label, std::function<void()> invoke)
 		{
-			auto command = std::make_shared<platform::Command>();
-			command->invoke = std::move(invoke);
-			commands.push_back(command);
-			items.push_back(platform::PopupItem::action(command, std::move(label)));
+			items.push_back(menu_command(menu_text(label), std::move(invoke)));
 		};
 
 		if (std::ranges::all_of(selected, [&extension](const auto& path)
 		{ return paths::iequals(paths::lowercase_extension(path), extension); }))
 		{
-			for (const auto& handler : platform::registered_apps_for_extension(extension))
-				append(std::format(L"Open with {}", handler->name()), [this, handler, selected]
+			auto handlers = ::platform::assoc_handlers(desktop::utf8(extension));
+			if (handlers.size() > 32) handlers.resize(32);
+			for (auto& handler : handlers)
+			{
+				const auto name = desktop::wide(handler.name);
+				append(std::format(L"Open with {}", name), [this, invoke = handler.invoke, name, selected]
 				{
 					std::wstring error;
-					if (open_with_selection(selected, selected.front(), error, true).empty() ||
-					    !handler->invoke(selected))
-						platform::show_error(L"Failed to open selected items", L"Open with", frame_);
-					else record_open_with_use(open_with_key(L"app:" + handler->name()));
+					if (open_with_selection(selected, selected.front(), error, true).empty() || !invoke ||
+					    !invoke(file_paths(selected), {}))
+						show_error(L"Failed to open selected items", L"Open with", frame_);
+					else record_open_with_use(open_with_key(L"app:" + name));
 				});
+			}
 		}
 
 		const auto configured = tools::tools_for(tools_.installed(), selected);
-		if (!configured.empty()) items.push_back(platform::PopupItem::separator_item());
+		if (!configured.empty()) items.push_back(nullptr);
 		for (const auto* tool : configured)
 		{
 			const auto label = selected.size() > 1 && !tools::accepts_multiple_items(*tool)
@@ -1233,24 +1353,24 @@ namespace iw
 			{
 				std::wstring error;
 				if (open_with_selection(selected, selected.front(), error).empty() ||
-				    !launch_configured_tool(tool, selected, frame_))
-					platform::show_error(L"Failed to open selected items", L"Open with", frame_);
+				    !launch_configured_tool(tool, selected))
+					show_error(L"Failed to open selected items", L"Open with", frame_);
 				else
 					record_open_with_use(
 						open_with_key(L"configured:" + tool.executable.wstring() + L"|" + tool.invoke));
 			});
 		}
 
-		items.push_back(platform::PopupItem::separator_item());
+		items.push_back(nullptr);
 		append(L"Open with...", [this] { open_with_chooser(); });
-		platform::show_popup_menu(frame_, screenPoint, items);
+		frame_->track_menu(core::recti(screenPoint, core::sizei{}), items);
 	}
 
 	void MainWindow::open_with_chooser()
 	{
 		if (task_active())
 		{
-			platform::show_error(L"Close the current task before opening selected items.", L"Open with", frame_);
+			show_error(L"Close the current task before opening selected items.", L"Open with", frame_);
 			return;
 		}
 		std::wstring failure;
@@ -1262,7 +1382,7 @@ namespace iw
 		                                          failure);
 		if (selected.empty())
 		{
-			platform::show_error(failure, L"Open with", frame_);
+			show_error(failure, L"Open with", frame_);
 			return;
 		}
 		const auto extension = paths::lowercase_extension(selected.front());
@@ -1270,7 +1390,7 @@ namespace iw
 		struct Entry
 		{
 			std::wstring label;
-			std::wstring key;
+			std::string key;
 			std::function<bool()> invoke;
 			int uses{};
 		};
@@ -1278,31 +1398,34 @@ namespace iw
 		if (std::ranges::all_of(selected, [&extension](const auto& path)
 		{ return paths::iequals(paths::lowercase_extension(path), extension); }))
 		{
-			for (const auto& handler : platform::registered_apps_for_extension(extension))
-				entries.push_back({std::format(L"{} (app)", handler->name()), open_with_key(L"app:" + handler->name()),
-				                   [this, handler, selected]
+			auto handlers = ::platform::assoc_handlers(desktop::utf8(extension));
+			if (handlers.size() > 32) handlers.resize(32);
+			for (auto& handler : handlers)
+			{
+				const auto name = desktop::wide(handler.name);
+				const auto key = open_with_key(L"app:" + name);
+				entries.push_back({std::format(L"{} (app)", name), key, [this, invoke = handler.invoke, selected]
 				{
 					std::wstring error;
-					return !open_with_selection(selected, selected.front(), error, true).empty() &&
-					       handler->invoke(selected);
-				}, platform::read_integer_setting(L"OpenWith", open_with_key(L"app:" + handler->name()), 0)});
+					return !open_with_selection(selected, selected.front(), error, true).empty() && invoke &&
+					       invoke(file_paths(selected), {});
+				}, open_with_uses(key)});
+			}
 		}
 		for (const auto* tool : tools::tools_for(tools_.installed(), selected))
+		{
+			const auto key = open_with_key(L"configured:" + tool->executable.wstring() + L"|" + tool->invoke);
 			entries.push_back(
 				{std::format(L"{} (tool){}", tool->name,
 			                 selected.size() > 1 && !tools::accepts_multiple_items(*tool) ? L" — first item only"
 			                                                                              : L""),
-			     open_with_key(L"configured:" + tool->executable.wstring() + L"|" + tool->invoke),
-			     [this, tool = *tool, selected]
+			     key, [this, tool = *tool, selected]
 			{
 				std::wstring error;
 				return !open_with_selection(selected, selected.front(), error).empty() &&
-				       launch_configured_tool(tool, selected, frame_);
-			},
-			     platform::read_integer_setting(L"OpenWith",
-			                                    open_with_key(L"configured:" + tool->executable.wstring() + L"|" +
-			                                                  tool->invoke),
-			                                    0)});
+				       launch_configured_tool(tool, selected);
+			}, open_with_uses(key)});
+		}
 		const auto appendCommand = [&](const wchar_t* label, const wchar_t* identity, std::function<void()> command)
 		{
 			const auto key = open_with_key(identity);
@@ -1314,7 +1437,7 @@ namespace iw
 					return false;
 				command();
 				return true;
-			}, platform::read_integer_setting(L"OpenWith", key, 0)});
+			}, open_with_uses(key)});
 		};
 		appendCommand(L"Copy to folder (tool)", L"internal:copy", [this] { copy_or_move_to_folder(false); });
 		const bool writable = std::ranges::all_of(selected, [](const auto& path)
@@ -1334,31 +1457,31 @@ namespace iw
 		// Frequently used entries gain ranking weight.
 		std::ranges::stable_sort(entries, [](const Entry& left, const Entry& right) { return left.uses > right.uses; });
 
-		platform::DialogField list;
+		::platform::modal_field list;
 		list.id = openWithChoice;
-		list.kind = platform::DialogFieldKind::searchList;
-		list.label = L"&Open with:";
+		list.kind = ::platform::modal_field_kind::search_list;
+		list.label = "&Open with:";
 		list.value = std::int64_t{0};
 		for (size_t index = 0; index < entries.size(); ++index)
-			list.choices.push_back({entries[index].label, static_cast<std::int64_t>(index)});
+			list.choices.emplace_back(desktop::utf8(entries[index].label), static_cast<std::int64_t>(index));
 
-		platform::DialogDefinition definition;
-		definition.title = L"Open with app or tool";
-		definition.message = selected.size() == 1
-		                         ? std::format(L"Choose what opens {}.", selected.front().filename().wstring())
+		::platform::modal_definition definition;
+		definition.title = "Open with app or tool";
+		definition.message = desktop::utf8(
+			selected.size() == 1 ? std::format(L"Choose what opens {}.", selected.front().filename().wstring())
 		                         : std::format(L"Choose what opens {} selected files. The first item is {}.",
-		                                       selected.size(), selected.front().filename().wstring());
+		                                       selected.size(), selected.front().filename().wstring()));
 		definition.fields.push_back(std::move(list));
-		definition.validate =
-			[count = entries.size()](const platform::DialogValues& values) -> std::optional<std::wstring>
+		definition.validate = [count = entries.size()](const std::map<uint32_t, ::platform::modal_value>& values)
+			-> std::optional<std::string>
 		{
 			const auto found = values.find(openWithChoice);
 			const auto* choice = found == values.end() ? nullptr : std::get_if<std::int64_t>(&found->second);
 			if (!choice || *choice < 0 || static_cast<size_t>(*choice) >= count)
-				return L"Choose an app or tool from the search results.";
-			return {};
+				return "Choose an app or tool from the search results.";
+			return std::nullopt;
 		};
-		const auto values = platform::show_modal_dialog(frame_, std::move(definition));
+		const auto values = show_form(std::move(definition));
 		if (!values) return;
 		const auto found = values->find(openWithChoice);
 		if (found == values->end()) return;
@@ -1366,6 +1489,6 @@ namespace iw
 		if (!chosen || *chosen < 0 || static_cast<size_t>(*chosen) >= entries.size()) return;
 		auto& entry = entries[static_cast<size_t>(*chosen)];
 		if (entry.invoke()) record_open_with_use(entry.key);
-		else platform::show_error(L"Failed to open selected items", L"Open with", frame_);
+		else show_error(L"Failed to open selected items", L"Open with", frame_);
 	}
 }

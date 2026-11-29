@@ -319,7 +319,7 @@ try
 	const auto row_bytes = static_cast<std::size_t>(width) * sizeof(std::uint32_t);
 	if (width == 0 || height == 0 || width > static_cast<std::uint32_t>(INT_MAX) ||
 		height > static_cast<std::uint32_t>(INT_MAX) ||
-		bitmap.format() != ::core::texture_format::ARGB ||
+		bitmap.format() != ::core::pixel_format::bgra8 ||
 		bitmap.stride() < row_bytes ||
 		bitmap.stride() > (std::numeric_limits<std::size_t>::max)() / height ||
 		bitmap.size() != bitmap.stride() * height)
@@ -3597,7 +3597,8 @@ namespace iw::legacy_detail::source_imagingedits
 		row.bottom_up = false;
 		row.pixels = frame.pixels.subspan(static_cast<size_t>(frame.bottom_up ? static_cast<int>(frame.height) - 1 - y : y) *
 			frame.stride, frame.stride);
-		libfiles::copy_bgra(row, pixels, frame.width, false);
+		if (const auto copied = libfiles::copy_bgra(row, pixels, frame.width, false); !copied)
+			throw std::invalid_argument(std::string(copied.message()));
 	}
 }
 using namespace iw::legacy_detail::source_imagingedits;
@@ -7473,10 +7474,9 @@ inline MetadataXMP::MetadataXMP(const IW::MetaData& data) : _meta(std::make_uniq
 inline MetadataXMP::~MetadataXMP() = default;
 
 // A namespace the packet never declared is unregistered, and asking about one is
-// misuse that libfiles reports by throwing, as the toolkit does: here it is a
-// property the image does not have.
+// misuse that libfiles answers as a property the packet does not have, keeping
+// the fault in the packet's status(): here it is a property the image does not have.
 inline bool MetadataXMP::Read(const CString& schemaNS, const CString& propName, CString& value) const
-try
 {
 	const auto schema = Narrow(schemaNS);
 	const auto name = Narrow(propName);
@@ -7501,13 +7501,8 @@ try
 	value = Wide(text);
 	return true;
 }
-catch (const xmp::error&)
-{
-	return false;
-}
 
 inline bool MetadataXMP::ReadArray(const CString& schemaNS, const CString& propName, CString& value) const
-try
 {
 	const auto schema = Narrow(schemaNS);
 	const auto name = Narrow(propName);
@@ -7529,13 +7524,8 @@ try
 	value = Wide(text);
 	return !value.IsEmpty();
 }
-catch (const xmp::error&)
-{
-	return false;
-}
 
 inline bool MetadataXMP::ReadAltText(const CString& schemaNS, const CString& propName, CString& value) const
-try
 {
 	const auto schema = Narrow(schemaNS);
 	const auto name = Narrow(propName);
@@ -7552,13 +7542,8 @@ try
 	value = Wide(text);
 	return true;
 }
-catch (const xmp::error&)
-{
-	return false;
-}
 
 inline void MetadataXMP::Load(IW::MetadataProperties& propertiesOut) const
-try
 {
 	const auto nodes = _meta->properties();
 	const std::string* pending = nullptr;
@@ -7593,10 +7578,6 @@ try
 		propertiesOut.Add(Wide(node.path.substr(node.path.find(':') + 1)),
 		                  Wide(Shown(*_meta, nodes, i)));
 	}
-}
-catch (const xmp::error&)
-{
-	// What was listed before the fault stays listed.
 }
 
 // ---- Support ----

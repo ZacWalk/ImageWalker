@@ -7,7 +7,7 @@
 #undef max
 
 #include <iw/imaging/Document.h>
-#include <iw/imaging/detail/PlatformFileStream.h>
+#include <iw/imaging/detail/FileStream.h>
 #include <libfiles/identify.h>
 #include <libfiles/scan.h>
 #include <algorithm>
@@ -101,7 +101,8 @@ namespace iw::imaging
 				if (document.frames.empty() || y >= source_.height) return;
 				libfiles::pixel_rows source{source_.width, 1,     source_.storage, bytes.size(),
 				                            false,         bytes, source_.palette, source_.transparent};
-				libfiles::copy_bgra(source, row_pixels_, source_.width, false);
+				if (const auto copied = libfiles::copy_bgra(source, row_pixels_, source_.width, false); !copied)
+					throw std::invalid_argument(std::string(copied.message()));
 				auto& output = document.frames.back();
 				const auto output_y = (std::min)(output.height - 1,
 				                                 static_cast<std::uint32_t>(static_cast<double>(y) * scale_));
@@ -302,7 +303,8 @@ namespace iw::imaging
 		result.width = result.originalWidth = static_cast<int>(rows.width);
 		result.height = result.originalHeight = static_cast<int>(rows.height);
 		result.pixels.resize(static_cast<std::size_t>(rows.width) * rows.height);
-		libfiles::copy_bgra(rows, result.pixels, rows.width, false);
+		if (const auto copied = libfiles::copy_bgra(rows, result.pixels, rows.width, false); !copied)
+			throw std::invalid_argument(std::string(copied.message()));
 		return result;
 	}
 
@@ -361,14 +363,14 @@ namespace iw::imaging
 	{
 		using namespace document_detail;
 		DocumentResult result;
-		PlatformFileStream source(path);
-		if (!source.is_open())
+		const auto source = open_file_stream(path);
+		if (!source)
 		{
 			result.error = ImageError::read_failed;
 			result.message = L"The image file could not be opened.";
 			return result;
 		}
-		libfiles::reader input(source);
+		libfiles::reader input(*source);
 		if (decode_libfiles_document(input, lowercase_extension(path), options, result)) return result;
 		if (result.error != ImageError::unsupported) return result;
 		if (!supports_extension(lowercase_extension(path)))

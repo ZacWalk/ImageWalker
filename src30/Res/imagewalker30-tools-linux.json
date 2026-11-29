@@ -1,0 +1,37 @@
+{
+  "tools": {
+    "folders": [
+      "/usr/bin",
+      "/usr/local/bin",
+      "/snap/bin"
+    ],
+    "apps": [
+      {
+        "exe": "gimp",
+        "invoke": "{exe-path} {item-path}",
+        "extensions": "jpg,jpeg,png,tif,tiff,bmp,webp,avif",
+        "group": "photo",
+        "text": "GIMP"
+      },
+      {
+        "exe": "krita",
+        "invoke": "{exe-path} {item-path}",
+        "extensions": "jpg,jpeg,png,tif,tiff,bmp,webp",
+        "group": "photo",
+        "text": "Krita"
+      },
+      {
+        "exe": "inkscape",
+        "invoke": "{exe-path} {item-path}",
+        "extensions": "svg",
+        "text": "Inkscape"
+      },
+      {
+        "exe": "vlc",
+        "invoke": "{exe-path} {item-path}",
+        "group": "video",
+        "text": "VLC"
+      }
+    ]
+  }
+}

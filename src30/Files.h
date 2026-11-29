@@ -44,6 +44,7 @@ namespace iw::files
 		std::uintmax_t size{};
 		std::filesystem::file_time_type modified{};
 		std::wstring camera;
+		// The capture date as EXIF writes it, "2024:05:01 14:30:00", which rename tokens read.
 		std::wstring dateTaken;
 		std::wstring exposure;
 		std::wstring aperture;
@@ -60,6 +61,28 @@ namespace iw::files
 		std::wstring codec;
 		std::wstring mediaError;
 		bool hasDuration{};
+		bool hasVideo{};
+		bool hasAudio{};
+		// What the file says of what it holds, as libfiles reads it for photos and recordings alike.
+		std::wstring title;
+		// 1 to 5 stars, 0 for none and -1 for rejected; absent where the file keeps none.
+		std::optional<int> rating;
+		std::wstring lens;
+		// Where it was taken: the position, and the place's names, city first.
+		std::optional<double> latitude;
+		std::optional<double> longitude;
+		std::wstring place;
+		std::vector<std::wstring> keywords;
+		std::wstring description;
+		std::wstring artist;
+		std::wstring album;
+		std::wstring genre;
+		int year{};
+		// A photo's own pixels, upright; zero where they were not read.
+		int width{};
+		int height{};
+		// When it was taken, as the camera's clock read it: seconds from 1970, for ordering and ranges; zero unknown.
+		std::int64_t taken{};
 	};
 
 	struct FolderItem
@@ -89,7 +112,15 @@ namespace iw::files
 		std::uint64_t identity{};
 		std::uint64_t size{};
 		std::uint64_t modified{};
-		bool operator==(const FileSnapshot&) const = default;
+		// When the file was made, which a commit published over it holds it to as well. == leaves it out: a copy Undo
+		// restores is made anew, with the content, size and times the file had.
+		std::uint64_t created{};
+		bool operator==(const FileSnapshot& other) const
+		{
+			return exists == other.exists && directory == other.directory && readOnly == other.readOnly &&
+			       reparse == other.reparse && volume == other.volume && identity == other.identity &&
+			       size == other.size && modified == other.modified;
+		}
 	};
 
 	std::optional<FileSnapshot> snapshot_file(const std::filesystem::path& path);
@@ -110,6 +141,11 @@ namespace iw::files
 	                                          const std::function<void(size_t, size_t)>& progress = {},
 	                                          std::error_code* error = nullptr);
 	void sort_items(std::vector<FolderItem>& items, SortField field, bool ascending = true);
+	// The groups Browse lists a folder's items in, as Diffractor groups a folder by type: folders, photos, videos,
+	// sounds, documents, then everything else. sort_items orders items by their group before anything else.
+	int group_rank(ItemKind kind);
+	// A group's heading, as Diffractor names it, in UTF-8.
+	std::string_view group_name(ItemKind kind);
 	std::vector<std::filesystem::path> scan_folder(const std::filesystem::path& folder, const std::stop_token& stop,
 	                                               const std::function<void(size_t, size_t)>& progress = {});
 	Metadata read_metadata(const std::filesystem::path& path);
@@ -123,8 +159,13 @@ namespace iw::files
 	// dimensions for orientations 5 to 8. Other values change nothing. False, leaving the image
 	// unchanged, when the turned copy cannot be allocated or the image is malformed.
 	using imaging::orient_upright;
+	// The pixels as the file holds them, for an editor or a converter that carries the photo's profile into what it
+	// writes.
 	DecodedImage load_image(const std::filesystem::path& path);
 	DecodedImage load_image_for_area(const std::filesystem::path& path, int maximumWidth, int maximumHeight);
+	// The photo as it is shown, within maximumWidth by maximumHeight, or whole where both are 0: its colours mapped to
+	// sRGB where its profile describes others. Thumbnails are shown the same way.
+	DecodedImage load_shown_image(const std::filesystem::path& path, int maximumWidth, int maximumHeight);
 	DecodedImage load_thumbnail(const std::filesystem::path& path, int maximumWidth, int maximumHeight);
 	using imaging::downsample_bgra_2x;
 	using imaging::writable_image_formats;
@@ -166,12 +207,29 @@ namespace iw::files
 	std::error_code move_file_to(const std::filesystem::path& source, const std::filesystem::path& destination,
 	                             bool overwrite, const std::function<bool()>& beforeCommit = {});
 
-	// Copies a file aside before an irreversible in-place overwrite. Returns the backup path, or
-	// an empty path when nothing was written. It never replaces an existing backup.
-	std::filesystem::path create_original_backup(const std::filesystem::path& path);
-
 	// Expands a rename template into a bare name, without an extension. A run of '#' is the
 	// zero-padded sequence number; "{token}" is a metadata substitution and an unknown token is empty.
 	std::wstring expand_tokens(std::wstring_view templateText, const Metadata& metadata,
 	                           const std::filesystem::path& path, int sequence);
+
+	// What the file system says of a name itself, not of what a link points at: whether it is hidden, a folder,
+	// or a link or other reparse point. known is false where nothing could be read.
+	struct Attributes
+	{
+		bool known{};
+		bool hidden{};
+		bool directory{};
+		bool reparse{};
+	};
+
+	Attributes read_attributes(const std::filesystem::path& path);
+
+	// A name no concurrently running instance will pick: 32 random hexadecimal digits.
+	std::wstring unique_suffix();
+	// A temporary folder of that name no concurrently running instance will pick; empty where there is none.
+	std::filesystem::path unique_temp_folder(std::wstring_view name);
+
+	// A 32-bit BMP the executable embeds, by its file name, as straight-alpha BGRA rows from the top; empty where
+	// it is not there or not such a bitmap.
+	DecodedImage embedded_bitmap(std::string_view name, bool* hasAlpha = nullptr);
 }

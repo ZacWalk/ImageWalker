@@ -3,8 +3,9 @@
 
 #include "Tools.h"
 
+#include "DesktopServices.h"
 #include "Paths.h"
-#include "Platform.h"
+#include "DiagnosticLog.h"
 
 #include <algorithm>
 #include <cwctype>
@@ -99,7 +100,7 @@ namespace iw::tools
 						continue;
 					}
 					if (position_ >= text_.size()) break;
-					switch (const wchar_t escaped = text_[position_++])
+					switch (text_[position_++])
 					{
 					case L'n': result.push_back(L'\n'); break;
 					case L't': result.push_back(L'\t'); break;
@@ -131,7 +132,13 @@ namespace iw::tools
 							}
 							value = value * 16 + static_cast<unsigned int>(number);
 						}
-						result.push_back(static_cast<wchar_t>(value));
+						// Where wchar_t holds whole code points, an escaped low surrogate joins the high one before it.
+						if (sizeof(wchar_t) == 4 && value >= 0xdc00 && value <= 0xdfff && !result.empty() &&
+						    result.back() >= 0xd800 && result.back() <= 0xdbff)
+							result.back() = static_cast<wchar_t>(
+								0x10000 + ((static_cast<unsigned int>(result.back()) - 0xd800) << 10) +
+								(value - 0xdc00));
+						else result.push_back(static_cast<wchar_t>(value));
 						break;
 					}
 					default: failed_ = true; return {};
@@ -296,8 +303,7 @@ namespace iw::tools
 			if (name.empty() || name.find_first_of(L"\\/:\"<>|?*\r\n\t") != std::wstring::npos ||
 			    name.find(L'\0') != std::wstring::npos || name.back() == L'.' || name.back() == L' ')
 				return {};
-			if (std::filesystem::path(name).extension().empty()) name += L".exe";
-			return paths::iequals(std::filesystem::path(name).extension().wstring(), L".exe") ? name : L"";
+			return desktop::wide(::platform::executable_file_name(desktop::utf8(name)));
 		}
 
 		std::optional<std::wstring> decode_utf8(const std::string_view bytes)
@@ -323,7 +329,7 @@ namespace iw::tools
 					value = (value << 6) | (next & 0x3f);
 				}
 				if (value < minimum || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) return {};
-				if (value > 0xffff)
+				if (value > 0xffff && sizeof(wchar_t) == 2)
 				{
 					value -= 0x10000;
 					result.push_back(static_cast<wchar_t>(0xd800 + (value >> 10)));
@@ -470,11 +476,13 @@ namespace iw::tools
 		for (const auto& root : configuration.folders)
 		{
 			std::error_code error;
-			if (!root.is_absolute() || !std::filesystem::is_directory(files::native_path(root), error))
+			if (!root.is_absolute())
 			{
-				if (issues) issues->push_back(L"Tool search folder is unavailable or not absolute: " + root.wstring());
+				if (issues) issues->push_back(L"Tool search folder is not absolute: " + root.wstring());
 				continue;
 			}
+			// A folder this computer lacks - Snap's, a second Program Files - is no fault of the configuration.
+			if (!std::filesystem::is_directory(files::native_path(root), error)) continue;
 			std::vector<std::pair<std::filesystem::path, size_t>> pending{{root, 0}};
 			while (!pending.empty() && scanned < maximumScannedEntries && !stop.stop_requested())
 			{
@@ -492,8 +500,11 @@ namespace iw::tools
 					iterator.increment(error);
 					++scanned;
 					std::error_code entryError;
-					const auto attributes = platform::read_file_attributes(entry.path());
-					if (!attributes.known || attributes.reparse) continue;
+					const auto attributes = files::read_attributes(entry.path());
+					if (!attributes.known) continue;
+					// A linked program is taken - the alternatives system's, Snap's - but a linked folder is never
+					// descended through.
+					if (attributes.reparse && entry.is_directory(entryError)) continue;
 					if (entry.is_directory(entryError))
 					{
 						if (depth < (std::min)(maximumDepth, size_t{4})) pending.emplace_back(entry.path(), depth + 1);
@@ -510,13 +521,9 @@ namespace iw::tools
 		for (const auto& declaration : configuration.apps)
 		{
 			if (!declaration_is_usable(declaration)) continue;
+			// A tool that is not installed is not offered; the table lists it as not found.
 			const auto executable = found.find(executable_name(declaration.exe));
-			if (executable == found.end())
-			{
-				if (issues)
-					issues->push_back(L"Executable was not found in the configured search folders: " + declaration.exe);
-				continue;
-			}
+			if (executable == found.end()) continue;
 			InstalledTool tool;
 			tool.name = declaration.text.empty() ? declaration.exe : declaration.text;
 			tool.executable = executable->second;
@@ -575,7 +582,7 @@ namespace iw::tools
 		return result;
 	}
 
-	std::wstring build_arguments(const InstalledTool& tool, const std::filesystem::path& item)
+	std::vector<std::wstring> build_arguments(const InstalledTool& tool, const std::filesystem::path& item)
 	{
 		return build_arguments(tool, std::span<const std::filesystem::path>(&item, 1));
 	}
@@ -585,83 +592,61 @@ namespace iw::tools
 		return tool.invoke.find(L"{item-paths}") != std::wstring::npos;
 	}
 
-	std::wstring build_arguments(const InstalledTool& tool, const std::span<const std::filesystem::path> items)
+	std::vector<std::wstring> build_arguments(const InstalledTool& tool,
+	                                          const std::span<const std::filesystem::path> items)
 	{
-		const auto quote = [](const std::wstring& value)
-		{
-			std::wstring quoted{L"\""};
-			size_t backslashes = 0;
-			for (const auto character : value)
-			{
-				if (character == L'\\')
-				{
-					++backslashes;
-					continue;
-				}
-				quoted.append(character == L'"' ? backslashes * 2 + 1 : backslashes, L'\\');
-				backslashes = 0;
-				quoted.push_back(character);
-			}
-			quoted.append(backslashes * 2, L'\\');
-			quoted.push_back(L'"');
-			return quoted;
-		};
-		std::wstring result;
-		const std::wstring executable = quote(tool.executable.wstring());
 		if (!declaration_is_usable({tool.executable.filename().wstring(), tool.invoke}) ||
 		    !tool.executable.is_absolute() || items.empty() ||
 		    std::ranges::any_of(items, [](const auto& item) { return item.empty(); }) ||
 		    (items.size() > 1 && !accepts_multiple_items(tool)))
 			return {};
-		const std::wstring itemPath = quote(items.front().wstring());
-		std::wstring itemPaths;
-		for (const auto& item : items)
+
+		// The template's words after its program, a double-quoted run being part of one word and its quotes
+		// dropped, as a shell would read them; each is given to the tool as it is, so nothing is quoted for it.
+		std::vector<std::wstring> words;
+		std::wstring word;
+		bool inWord = false;
+		bool quoted = false;
+		for (const auto character : std::wstring_view(tool.invoke))
 		{
-			if (!itemPaths.empty()) itemPaths.push_back(L' ');
-			itemPaths += quote(item.wstring());
+			if (character == L'"')
+			{
+				quoted = !quoted;
+				inWord = true;
+				continue;
+			}
+			if (!quoted && (character == L' ' || character == L'\t'))
+			{
+				if (inWord) words.push_back(std::exchange(word, {}));
+				inWord = false;
+				continue;
+			}
+			word.push_back(character);
+			inWord = true;
 		}
-		size_t index = tool.invoke.find_first_not_of(L" \t");
-		index += tool.invoke.compare(index, 12, L"\"{exe-path}\"") == 0 ? 12 : 10;
-		while (index < tool.invoke.size() && iswspace(tool.invoke[index])) ++index;
-		for (; index < tool.invoke.size();)
+		if (inWord) words.push_back(std::move(word));
+		if (words.empty()) return {};
+
+		const auto replace = [](std::wstring text, const std::wstring_view placeholder, const std::wstring& value)
 		{
-			if (tool.invoke.compare(index, 14, L"\"{item-paths}\"") == 0)
+			for (auto at = text.find(placeholder); at != std::wstring::npos;
+			     at = text.find(placeholder, at + value.size()))
+				text.replace(at, placeholder.size(), value);
+			return text;
+		};
+		const auto executable = tool.executable.wstring();
+		const auto itemPath = items.front().wstring();
+		std::vector<std::wstring> result;
+		for (auto& value : std::span(words).subspan(1))
+		{
+			value = replace(replace(std::move(value), L"{exe-path}", executable), L"{item-path}", itemPath);
+			// Each selected item is a word of its own, so a quoted placeholder still gives each its own argument.
+			if (value.find(L"{item-paths}") == std::wstring::npos)
 			{
-				result += itemPaths;
-				index += 14;
+				result.push_back(std::move(value));
 				continue;
 			}
-			if (tool.invoke.compare(index, 12, L"{item-paths}") == 0)
-			{
-				result += itemPaths;
-				index += 12;
-				continue;
-			}
-			if (tool.invoke.compare(index, 12, L"\"{exe-path}\"") == 0)
-			{
-				result += executable;
-				index += 12;
-				continue;
-			}
-			if (tool.invoke.compare(index, 13, L"\"{item-path}\"") == 0)
-			{
-				result += itemPath;
-				index += 13;
-				continue;
-			}
-			if (tool.invoke.compare(index, 10, L"{exe-path}") == 0)
-			{
-				result += executable;
-				index += 10;
-				continue;
-			}
-			if (tool.invoke.compare(index, 11, L"{item-path}") == 0)
-			{
-				result += itemPath;
-				index += 11;
-				continue;
-			}
-			result.push_back(tool.invoke[index++]);
+			for (const auto& item : items) result.push_back(replace(value, L"{item-paths}", item.wstring()));
 		}
 		return result;
 	}
@@ -671,10 +656,11 @@ namespace iw::tools
 	{
 		installed_.clear();
 		issues_.clear();
+		missing_.clear();
 		const auto report = [this, &configurationFile](std::wstring message)
 		{
 			issues_.push_back(std::move(message) + L"\n" + configurationFile.wstring());
-			platform::write_diagnostic(issues_.back() + L"\n");
+			diagnostics::write(issues_.back() + L"\n");
 		};
 		std::error_code error;
 		const auto native = files::native_path(configurationFile);
@@ -716,25 +702,46 @@ namespace iw::tools
 		issues_ = configuration.issues;
 		installed_ = discover(configuration, 4, &issues_, stop);
 		if (stop.stop_requested()) return;
-		for (const auto& issue : issues_) platform::write_diagnostic(L"tools: " + issue + L"\n");
+		for (const auto& declaration : configuration.apps)
+		{
+			const auto name = executable_name(declaration.exe);
+			if (std::ranges::none_of(installed_, [&name](const InstalledTool& tool)
+			{ return paths::iequals(tool.executable.filename().wstring(), name); }))
+				missing_.push_back(declaration.text.empty() ? declaration.exe : declaration.text);
+		}
+		for (const auto& issue : issues_) diagnostics::write(L"tools: " + issue + L"\n");
 	}
 	catch (const std::filesystem::filesystem_error& error)
 	{
 		installed_.clear();
+		missing_.clear();
 		issues_.push_back(L"Tool configuration discovery failed: " + error.path1().wstring());
-		platform::write_diagnostic(issues_.back() + L"\n");
+		diagnostics::write(issues_.back() + L"\n");
 	}
 
 	std::wstring ToolTable::issue_summary() const
 	{
-		if (issues_.empty()) return L"No tool configuration problems were detected.";
-		std::wstring result = L"Tool configuration needs attention:\n";
-		const size_t shown = (std::min)(issues_.size(), size_t{20});
-		for (size_t i = 0; i < shown; ++i) result += L"\n" + issues_[i] + L"\n";
-		if (shown != issues_.size())
-			result += std::format(
-				L"\nShowing {} of {} issues. See the diagnostic log beside the executable for the complete list.",
-				shown, issues_.size());
+		std::wstring result = L"No tool configuration problems were detected.";
+		if (!issues_.empty())
+		{
+			result = L"Tool configuration needs attention:\n";
+			const size_t shown = (std::min)(issues_.size(), size_t{20});
+			for (size_t i = 0; i < shown; ++i) result += L"\n" + issues_[i] + L"\n";
+			if (shown != issues_.size())
+				result += std::format(
+					L"\nShowing {} of {} issues. See the diagnostic log beside the executable for the complete list.",
+					shown, issues_.size());
+		}
+		if (!installed_.empty())
+		{
+			result += L"\n\nFound:";
+			for (const auto& tool : installed_) result += L"\n" + tool.name + L": " + tool.executable.wstring();
+		}
+		if (!missing_.empty())
+		{
+			result += L"\n\nNot found on this computer:";
+			for (const auto& name : missing_) result += L"\n" + name;
+		}
 		return result;
 	}
 }

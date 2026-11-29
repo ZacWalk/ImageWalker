@@ -5,6 +5,7 @@
 
 #include "ImageEdits.h"
 #include "TaskEdit.h"
+#include "TestSystem.h"
 #include <iw/imaging/WebPCodec.h>
 
 #include <algorithm>
@@ -25,10 +26,10 @@ namespace iw::tests
 			task.targets_ = {task.path_};
 			task.imageBounds_ = {10, 10, 200, 160};
 		}
-		static bool mouse(TaskEdit& task, const platform::MouseMessage message, const app::pointi point,
+		static bool mouse(TaskEdit& task, const ui::MouseMessage message, const app::pointi point,
 		                  const bool down = false)
 		{
-			platform::MouseInput input;
+			ui::MouseInput input;
 			input.point = point;
 			input.leftButton = down;
 			return task.content_mouse(message, input);
@@ -40,8 +41,8 @@ namespace iw::tests
 		static bool can_undo(const TaskEdit& task) { return task.history_.can_undo(); }
 		static void cancel(TaskEdit& task)
 		{
-			platform::KeyInput input;
-			input.key = platform::KeyCode::escape;
+			ui::KeyInput input;
+			input.key = ::platform::keys::ESCAPE;
 			task.content_key(input);
 		}
 	};
@@ -183,14 +184,14 @@ namespace iw::tests
 		uiImage.pixels.assign(200 * 160, 0xffeeeeeeu);
 		TaskEdit task;
 		PhotoGeometryAccess::prepare(task, uiImage);
-		PhotoGeometryAccess::mouse(task, platform::MouseMessage::leftButtonDown, {210, 170});
-		PhotoGeometryAccess::mouse(task, platform::MouseMessage::leftButtonUp, {210, 170});
+		PhotoGeometryAccess::mouse(task, ui::MouseMessage::leftButtonDown, {210, 170});
+		PhotoGeometryAccess::mouse(task, ui::MouseMessage::leftButtonUp, {210, 170});
 		reporter.check(PhotoGeometryAccess::draft(task).empty() && !PhotoGeometryAccess::can_undo(task),
 		               L"clicking a crop handle without moving does not dirty the draft or create undo history");
-		PhotoGeometryAccess::mouse(task, platform::MouseMessage::leftButtonDown, {210, 170});
-		PhotoGeometryAccess::mouse(task, platform::MouseMessage::move, {160, 130}, true);
-		PhotoGeometryAccess::mouse(task, platform::MouseMessage::move, {110, 90}, true);
-		PhotoGeometryAccess::mouse(task, platform::MouseMessage::leftButtonUp, {110, 90});
+		PhotoGeometryAccess::mouse(task, ui::MouseMessage::leftButtonDown, {210, 170});
+		PhotoGeometryAccess::mouse(task, ui::MouseMessage::move, {160, 130}, true);
+		PhotoGeometryAccess::mouse(task, ui::MouseMessage::move, {110, 90}, true);
+		PhotoGeometryAccess::mouse(task, ui::MouseMessage::leftButtonUp, {110, 90});
 		reporter.check(app::recti{PhotoGeometryAccess::draft(task).crop} == app::recti{0, 0, 1000, 800} &&
 		                   !PhotoGeometryAccess::dragging(task),
 		               L"interactive crop drags convert preview distance into full-resolution pixels");
@@ -199,15 +200,15 @@ namespace iw::tests
 		               L"a complete drag is exactly one undo step, not one step per mouse move");
 		PhotoGeometryAccess::undo(task, true);
 		const auto reviewed = PhotoGeometryAccess::draft(task);
-		PhotoGeometryAccess::mouse(task, platform::MouseMessage::leftButtonDown, {110, 90});
-		PhotoGeometryAccess::mouse(task, platform::MouseMessage::move, {50, 50}, true);
+		PhotoGeometryAccess::mouse(task, ui::MouseMessage::leftButtonDown, {110, 90});
+		PhotoGeometryAccess::mouse(task, ui::MouseMessage::move, {50, 50}, true);
 		PhotoGeometryAccess::cancel(task);
 		reporter.check(PhotoGeometryAccess::draft(task) == reviewed && !PhotoGeometryAccess::dragging(task),
 		               L"Escape cancels a drag without losing the prior reviewed crop");
 		PhotoGeometryAccess::corners(task);
-		PhotoGeometryAccess::mouse(task, platform::MouseMessage::leftButtonDown, {10, 10});
-		PhotoGeometryAccess::mouse(task, platform::MouseMessage::move, {30, 30}, true);
-		PhotoGeometryAccess::mouse(task, platform::MouseMessage::leftButtonUp, {30, 30});
+		PhotoGeometryAccess::mouse(task, ui::MouseMessage::leftButtonDown, {10, 10});
+		PhotoGeometryAccess::mouse(task, ui::MouseMessage::move, {30, 30}, true);
+		PhotoGeometryAccess::mouse(task, ui::MouseMessage::leftButtonUp, {30, 30});
 		reporter.check(PhotoGeometryAccess::draft(task).perspective.has_value() &&
 		                   !PhotoGeometryAccess::draft(task).has_crop(),
 		               L"dragging a perspective corner records a new source-normalized quad and resets crop");
@@ -391,17 +392,23 @@ namespace iw::tests
 		reporter.check(saved, L"Files publishes bundled WebP through its temporary sibling protocol");
 		if (!saved) return;
 		const auto snapshot = files::snapshot_file(path);
+		const auto digest = files::file_digest(path);
+		// Where libdesktop reports no file identities, the target is held to its bytes alone.
+		const auto unchanged = [&]
+		{
+			return system_fixtures::file_identities_known() ? snapshot && files::matches_snapshot(path, *snapshot)
+			                                                : digest && files::file_digest(path) == digest;
+		};
 		reporter.check(files::load_image(path).pixels == image.pixels,
 		               L"normal file loading uses the bundled decoder for an exact lossless round trip");
 		int width = 0, height = 0;
 		reporter.check(files::read_dimensions(path, width, height) && width == 64 && height == 48,
 		               L"normal dimension probing recognises bundled WebP");
-		reporter.check(!files::save_image(invalid, path, files::ImageSaveFormat::webp, {90, true}) && snapshot &&
-		                   files::matches_snapshot(path, *snapshot),
+		reporter.check(!files::save_image(invalid, path, files::ImageSaveFormat::webp, {90, true}) && unchanged(),
 		               L"failed encoding leaves existing target identity and bytes unchanged");
 		reporter.check(!files::save_image(image, path, files::ImageSaveFormat::webp, {90, true}, true,
 		                                  [] { return false; }) &&
-		                   snapshot && files::matches_snapshot(path, *snapshot),
+		                   unchanged(),
 		               L"a refused commit discards temporary WebP without touching its destination");
 		const auto absent = root / L"refused.webp";
 		reporter.check(!files::save_image(image, absent, files::ImageSaveFormat::webp, {}, false,
@@ -420,7 +427,7 @@ namespace iw::tests
 		               L"a failed temporary write never publishes a target");
 		bool leaked = false;
 		for (const auto& entry : std::filesystem::directory_iterator(root))
-			leaked = leaked || entry.path().filename().wstring().starts_with(L".iw30-");
+			leaked = leaked || entry.path().filename().wstring().starts_with(L".libdesktop-");
 		reporter.check(!leaked, L"failed and refused WebP saves leave no temporary sibling behind");
 	}
 }

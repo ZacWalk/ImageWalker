@@ -28,4 +28,5 @@ def draw(canvas: Canvas) -> None:
 
 
 if __name__ == "__main__":
-    raise SystemExit(generate(draw, ROOT / "src30/Res/ImageWalker.ico"))
+    # The ICO is the Windows icon; the 32-bit BMP is the title bar's logo everywhere and the X11 window's icon.
+    raise SystemExit(generate(draw, ROOT / "src30/Res/ImageWalker.ico", {ROOT / "src30/Res/app-icon.bmp": 128}))

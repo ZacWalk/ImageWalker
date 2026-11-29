@@ -22,6 +22,8 @@ namespace iw
 	{
 	public:
 		std::wstring title() const override { return L"Edit"; }
+		icon_index icon() const override { return icon_index::edit; }
+		std::wstring heading() const override { return L"Edit"; }
 		void set_photo(const std::filesystem::path& path);
 		bool request_close() override;
 		bool can_undo_draft() const override
@@ -37,15 +39,19 @@ namespace iw
 
 	protected:
 		bool uses_plan() const override { return false; }
-		int tool_panel_width() const override { return 354; }
+		std::wstring description() const override
+		{
+			return L"Adjust the crop, rotation, perspective, and colour of a photo. Nothing is written to disk until "
+				   L"you save.";
+		}
 		void build_controls() override;
 		std::vector<Column> review_columns() const override { return {}; }
 		tasks::TaskRunner::AnalyzeFunction make_analyzer() override;
 		tasks::RunOptions build_run_options() override { return {}; }
-		std::vector<platform::ToolbarItem> toolbar_items() override;
+		std::vector<CommandPtr> commands() override;
 		void draw_content(const ui::CanvasRenderer& renderer, app::recti bounds) override;
-		bool content_mouse(platform::MouseMessage message, const platform::MouseInput& input) override;
-		bool content_key(const platform::KeyInput& input) override;
+		bool content_mouse(ui::MouseMessage message, const ui::MouseInput& input) override;
+		bool content_key(const ui::KeyInput& input) override;
 		bool content_dragging() const override
 		{
 			return draggingCompare_ || cropDrag_ != edits::CropHandle::none || cornerDrag_ >= 0;
@@ -84,11 +90,31 @@ namespace iw
 		void open_adjustment(ui::Control& control);
 		void dismiss_adjustment(bool accept);
 		void draw_histogram(const ui::CanvasRenderer& renderer, app::recti bounds) const;
-		bool tone_mouse(platform::MouseMessage message, app::recti bounds, app::pointi point);
+		bool tone_mouse(ui::MouseMessage message, app::recti bounds, app::pointi point);
 		void update_histogram(const files::DecodedImage& image);
+		// The filmstrip under the photo, as Diffractor's: each photo's picture with its name under it.
+		void draw_strip(const ui::CanvasRenderer& renderer);
+		size_t strip_capacity() const;
+		// The photo whose tile is at point, or -1.
+		int strip_item_at(app::pointi point) const;
+		void request_strip_picture(size_t item);
 		app::sizei original_size() const;
 		app::recti displayed_crop() const;
 		bool dirty() const { return !edits_.empty(); }
+		void toggle_preview();
+		void toggle_compare();
+		bool can_view() const;
+		bool previewing() const;
+		bool comparing() const;
+		void undo_step();
+		void redo_step();
+		bool can_undo_step() const;
+		bool can_redo_step() const;
+		void previous_photo();
+		void next_photo();
+		bool can_step() const;
+		bool can_save_as() const;
+		bool can_save() const;
 
 		std::filesystem::path path_;
 		size_t index_{};
@@ -121,7 +147,8 @@ namespace iw
 		int toneHandle_{-1};
 		edits::ImageEdits beforeTone_;
 		std::array<std::array<unsigned, 64>, 3> histogram_{};
-		platform::TextInputPtr adjustmentInput_;
+		ui::TextFieldPtr adjustmentInput_;
+		std::vector<CommandPtr> commands_;
 		bool perspectiveHandles_{};
 		edits::CropHandle cropDrag_{edits::CropHandle::none};
 		int cornerDrag_{-1};
@@ -132,5 +159,19 @@ namespace iw
 		app::recti photoBounds_;
 		app::recti compareHandleBounds_;
 		app::recti stripBounds_;
+		// The filmstrip's pictures, one for each photo it offers, decoded as their tiles come into view.
+		struct StripPicture
+		{
+			int width{};
+			int height{};
+			std::vector<std::uint32_t> pixels;
+			bool requested{};
+		};
+		std::vector<StripPicture> stripPictures_;
+		std::uint64_t stripGeneration_{};
+		size_t stripFirst_{};
+		// The photo the strip last brought into view, so a scrolled strip stays where it was put.
+		size_t stripShown_{static_cast<size_t>(-1)};
+		int stripHot_{-1};
 	};
 }

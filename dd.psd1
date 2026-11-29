@@ -11,8 +11,12 @@
             release = 'x64-release'
             ide = 'vs'
         }
+        'x64-linux' = @{
+            debug = 'linux-debug'
+            release = 'linux-release'
+        }
     }
-    dependencies = @{ owner = 'application' }
+    dependencies = @{ owner = 'dd' }
     requirements = @{
         tools = @{
             cmake = @{ minimum = '3.28.0' }

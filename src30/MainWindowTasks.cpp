@@ -3,12 +3,14 @@
 
 #include "MainWindow.h"
 
+#include "DesktopServices.h"
 #include "Paths.h"
+#include "Retro.h"
+#include "Settings.h"
 #include "TaskConvert.h"
 #include "TaskEdit.h"
 #include "TaskMedia.h"
 #include "TaskRename.h"
-#include "TaskSync.h"
 
 #include <algorithm>
 #include <array>
@@ -18,7 +20,7 @@ namespace iw
 {
 	namespace
 	{
-		constexpr std::wstring_view shortcutSection = L"Shortcuts";
+		constexpr std::string_view shortcutSection = "Shortcuts";
 		constexpr size_t maximumShortcuts = 12;
 
 		std::wstring shortcut_caption(const std::filesystem::path& path)
@@ -27,18 +29,32 @@ namespace iw
 			if (name.empty()) name = path.root_name().wstring();
 			return name.empty() ? path.wstring() : name;
 		}
+
+		ModeBar::Glyph place_glyph(const ::platform::known_folder folder)
+		{
+			switch (folder)
+			{
+			case ::platform::known_folder::pictures: return ModeBar::Glyph::pictures;
+			case ::platform::known_folder::video: return ModeBar::Glyph::videos;
+			case ::platform::known_folder::music: return ModeBar::Glyph::music;
+			case ::platform::known_folder::documents: return ModeBar::Glyph::documents;
+			case ::platform::known_folder::desktop: return ModeBar::Glyph::desktop;
+			case ::platform::known_folder::downloads: return ModeBar::Glyph::downloads;
+			default: return ModeBar::Glyph::folder;
+			}
+		}
 	}
 
 	void MainWindow::load_shortcuts()
 	{
+		places_ = paths::places();
 		shortcuts_.clear();
+		for (const auto& place : places_) shortcuts_.push_back(place.path);
 		std::error_code error;
-		for (const auto folder : {platform::KnownFolder::pictures, platform::KnownFolder::documents,
-		                          platform::KnownFolder::desktop, platform::KnownFolder::downloads})
-			if (auto path = platform::known_folder(folder); !path.empty()) shortcuts_.push_back(std::move(path));
+		const auto store = ::platform::settings();
 		for (size_t index = 0; index < maximumShortcuts; ++index)
 		{
-			const auto text = platform::read_text_setting(shortcutSection, std::format(L"Path{}", index));
+			const auto text = desktop::wide(store->get(shortcutSection, std::format("Path{}", index), std::string{}));
 			if (text.empty()) continue;
 			std::filesystem::path path(text);
 			error.clear();
@@ -51,22 +67,15 @@ namespace iw
 
 	void MainWindow::save_shortcuts() const
 	{
-		// Only the pinned folders are stored; the known folders are rediscovered each run.
+		// Only the pinned folders are stored; the places are rediscovered each run.
 		std::vector<std::filesystem::path> pinned;
 		for (const auto& path : shortcuts_)
-		{
-			bool known = false;
-			for (const auto folder : {platform::KnownFolder::pictures, platform::KnownFolder::documents,
-			                          platform::KnownFolder::desktop, platform::KnownFolder::downloads})
-				known = known || paths::equal(platform::known_folder(folder), path);
-			if (!known) pinned.push_back(path);
-		}
-		platform::clear_settings_section(shortcutSection);
-		std::vector<platform::TextSetting> values;
-		values.reserve(pinned.size());
+			if (std::ranges::none_of(places_, [&path](const auto& place) { return paths::equal(place.path, path); }))
+				pinned.push_back(path);
+		settings::clear_section(shortcutSection);
+		const auto store = ::platform::settings();
 		for (size_t index = 0; index < pinned.size() && index < maximumShortcuts; ++index)
-			values.push_back({std::format(L"Path{}", index), pinned[index].wstring()});
-		platform::write_text_settings(shortcutSection, values);
+			store->write(shortcutSection, std::format("Path{}", index), desktop::utf8(pinned[index].wstring()));
 	}
 
 	void MainWindow::configure_mode_bar()
@@ -78,7 +87,6 @@ namespace iw
 			{modeConvert, ModeBar::Glyph::convert, L"Convert"},
 			{modeRename, ModeBar::Glyph::rename, L"Rename"},
 			{modeEdit, ModeBar::Glyph::edit, L"Edit"},
-			{modeSync, ModeBar::Glyph::sync, L"Sync"},
 			{modeFullscreen, ModeBar::Glyph::fullscreen, L"Full", {}, fullscreen_},
 		});
 		update_mode_bar();
@@ -95,10 +103,14 @@ namespace iw
 			ModeBar::Button button;
 			button.id = id++;
 			button.glyph = ModeBar::Glyph::folder;
+			// The system's places are always listed; the folders pinned beside them can be taken off again.
+			const auto place = std::ranges::find_if(places_, [&path](const auto& known)
+			{ return paths::equal(known.path, path); });
+			if (place != places_.end()) button.glyph = place_glyph(place->folder);
 			button.caption = shortcut_caption(path);
 			button.path = path;
 			button.checked = paths::equal(path, folder_);
-			button.removable = true;
+			button.removable = place == places_.end();
 			buttons.push_back(std::move(button));
 		}
 		ModeBar::Button pin;
@@ -115,7 +127,6 @@ namespace iw
 		modeBar_->set_enabled(modeConvert, has_photo_selection());
 		modeBar_->set_enabled(modeRename, canvas_.selection_count() > 0);
 		modeBar_->set_enabled(modeEdit, !editable_item().empty());
-		modeBar_->set_enabled(modeSync, true);
 	}
 
 	void MainWindow::mode_bar_command(const ModeBar::Button& button)
@@ -126,9 +137,8 @@ namespace iw
 
 		case modeFolders:
 			showTree_ = !showTree_;
-			update_visibility();
 			configure_mode_bar();
-			update_toolbar_state();
+			update_visibility();
 			return;
 
 		case modeConvert:
@@ -139,11 +149,6 @@ namespace iw
 		case modeRename:
 			if (task_ && task_->mode_id() == modeRename) close_task();
 			else open_rename_task();
-			return;
-
-		case modeSync:
-			if (task_ && task_->mode_id() == modeSync) close_task();
-			else open_sync_task();
 			return;
 
 		case modeEdit:
@@ -205,6 +210,8 @@ namespace iw
 		{
 			const auto kind = files::classify(path);
 			if (kind != files::ItemKind::audio && kind != files::ItemKind::video) return files::is_editable_image(path);
+			// A tune ImageWalker renders is played, never trimmed: its file holds a program, not sound.
+			if (retro::is_rendered(path)) return false;
 			std::error_code error;
 			return std::filesystem::is_regular_file(files::native_path(path), error);
 		};
@@ -226,7 +233,7 @@ namespace iw
 		host.closed = [weak]
 		{
 			if (const auto self = weak.lock())
-				if (self->close_task() && self->closeApplicationAfterTask_) self->frame_->close();
+				if (self->close_task() && self->closeApplicationAfterTask_ && self->frame_) self->frame_->close();
 		};
 		host.status = [this](std::wstring text)
 		{
@@ -237,9 +244,9 @@ namespace iw
 		{
 			update_progress(complete, total);
 		};
-		host.refreshChrome = [this]
+		host.refreshChrome = [weak]
 		{
-			update_toolbar_state();
+			if (const auto self = weak.lock()) self->refresh_commands();
 		};
 		host.completed = [weak](const tasks::TaskPlan& plan)
 		{
@@ -258,7 +265,7 @@ namespace iw
 		{
 			const auto self = weak.lock();
 			const auto savedTask = taskWeak.lock();
-			if (!self || !self->frame_->native_handle() || (self->task_ && self->task_ != savedTask)) return;
+			if (!self || !self->frame_ || (self->task_ && self->task_ != savedTask)) return;
 			self->canvas_.invalidate_file(path);
 			if (saveAs)
 			{
@@ -266,36 +273,28 @@ namespace iw
 			}
 			else self->open_folder(self->folder_, false);
 		};
-		host.toggleMaximize = [weak]
-		{
-			if (const auto self = weak.lock())
-			{
-				if (self->fullscreen_) self->set_fullscreen(false);
-				self->frame_->set_maximized(!self->frame_->placement().maximized);
-				self->update_toolbar_state();
-			}
-		};
-		host.maximized = [weak]
-		{
-			const auto self = weak.lock();
-			return self && self->frame_->placement().maximized;
-		};
 		canvas_.stop_media();
-		if (!task->create(canvas_.frame(), std::move(host), true)) return false;
+		if (editingAddress_) finish_address_edit(false);
+		if (!task->create(frame_, std::move(host))) return false;
 		task_ = std::move(task);
 		informationProgressActive_ = false;
 		scanning_ = false;
 		progressPercent_ = 100;
 		task_->set_dpi(dpi_);
-		task_->set_bounds(centerBounds_);
 		task_->show(true);
-		if (chrome_) chrome_->set_task_toolbar(task_->toolbar_items());
-		update_visibility();
-		frame_->set_title(std::format(L"{} - ImageWalker 3.0", task_->title()));
-		task_->frame()->set_focus();
-		task_->initialize();
+		// The status bar ends with the task's own commands, the one it runs last.
+		taskCommands_ = task_->commands();
+		std::vector<::ui::command_ptr> buttons;
+		for (const auto& command : taskCommands_)
+			if (command) buttons.push_back(command->command());
+		taskBar_ = ::ui::make_toolbar({}, buttons);
+		update_bars();
+		update_title();
 		configure_mode_bar();
-		update_toolbar_state();
+		update_visibility();
+		if (task_ && task_->frame()) task_->frame()->focus();
+		if (task_) task_->initialize();
+		refresh_commands();
 		return true;
 	}
 
@@ -305,31 +304,38 @@ namespace iw
 		if (!task_->request_close()) return false;
 		auto closing = std::move(task_);
 		task_.reset();
-		if (chrome_) chrome_->clear_task_toolbar();
+		if (taskBar_) taskBar_->is_visible(false);
+		taskBar_.reset();
+		taskCommands_.clear();
+		taskRegion_->child = nullptr;
+		update_bars();
 		closing->dispose();
 		if (canvas_.frame())
 		{
 			canvas_.restore_surface();
-			canvas_.frame()->set_focus();
+			canvas_.frame()->focus();
 		}
 		progressPercent_ = 100;
-		update_visibility();
-		frame_->set_title(std::format(L"{} - ImageWalker 3.0", folder_.filename().wstring()));
-		update_breadcrumb();
+		update_title();
 		update_selection_status();
 		configure_mode_bar();
-		update_toolbar_state();
+		update_visibility();
 		return true;
 	}
 
 	bool MainWindow::can_exit()
 	{
-		return !task_ || close_task();
+		if (task_ && !close_task()) return false;
+		save_settings();
+		return true;
 	}
 
 	void MainWindow::request_exit()
 	{
-		if (close_task()) frame_->close();
+		if (close_task())
+		{
+			if (frame_) frame_->close();
+		}
 		else closeApplicationAfterTask_ = task_ && task_->closing();
 	}
 
@@ -337,15 +343,15 @@ namespace iw
 	{
 		if (canvas_.selection_count() == 0)
 		{
-			platform::show_error(L"Select one or more photos before converting.", L"Convert or Resize", frame_);
+			show_error(L"Select one or more photos before converting.", L"Convert or Resize", frame_);
 			return;
 		}
 		auto selected = photo_selection();
 		if (selected.empty())
 		{
-			platform::show_error(L"The selection contains a folder, non-photo, missing file, or unreadable file. "
-			                     L"Select only local photo files before converting.",
-			                     L"Convert or Resize", frame_);
+			show_error(L"The selection contains a folder, non-photo, missing file, or unreadable file. "
+			           L"Select only local photo files before converting.",
+			           L"Convert or Resize", frame_);
 			return;
 		}
 		auto task = std::make_shared<TaskConvert>();
@@ -360,7 +366,7 @@ namespace iw
 		auto selected = canvas_.selected_paths();
 		if (selected.empty())
 		{
-			platform::show_error(L"Select one or more items before renaming.", L"Batch Rename", frame_);
+			show_error(L"Select one or more items before renaming.", L"Batch Rename", frame_);
 			return;
 		}
 		auto task = std::make_shared<TaskRename>();
@@ -369,20 +375,12 @@ namespace iw
 		set_task(std::move(task));
 	}
 
-	void MainWindow::open_sync_task()
-	{
-		auto task = std::make_shared<TaskSync>();
-		task->set_mode_id(modeSync);
-		task->set_local_folder(folder_);
-		set_task(std::move(task));
-	}
-
 	void MainWindow::open_edit_task()
 	{
 		const auto photo = editable_item();
 		if (photo.empty())
 		{
-			platform::show_error(L"Select a photo, video or audio file to edit.", L"Edit", frame_);
+			show_error(L"Select a photo, video or audio file to edit.", L"Edit", frame_);
 			return;
 		}
 		if (const auto kind = files::classify(photo); kind == files::ItemKind::video || kind == files::ItemKind::audio)

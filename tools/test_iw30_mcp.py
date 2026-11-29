@@ -1,0 +1,385 @@
+#!/usr/bin/env python3
+# Purpose: Drives ImageWalker 3.0's agent session (-mcp), served by libdesktop's agent host, end to end over its pipes
+# as an MCP client does: a command line it refuses and a tier it does not know, the handshake, the tools a session
+# withholds until its client grants them, the window's state, views and selection, commands refused without write, the
+# bars' controls and the mode bar, the main menu opened and chosen from, folders opened and left, the Options dialog
+# cancelled, and the Convert task read and set through its panel. A second session, which may write and take pictures,
+# works the controls as a user does - a breadcrumb's subfolders, the mode bar, the Options button - converts a photo,
+# reads back the file it wrote, takes a screenshot and reads the log. Each session draws its window out of sight and
+# starts from the settings in a profile of its own. Give the program's path: CTest runs it against the program it built.
+
+import base64
+import json
+import os
+import queue
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import zlib
+
+
+def png_chunk(kind, data):
+    body = kind + data
+    return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
+
+
+def write_png(path, width, height, colour):
+    """A small photograph-sized picture, made without an imaging library."""
+    rows = b"".join(b"\x00" + bytes(colour) * width for _ in range(height))
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", header) + png_chunk(b"IDAT", zlib.compress(rows)) +
+                png_chunk(b"IEND", b""))
+
+
+class Session:
+    def __init__(self, arguments, stderr_path):
+        self._stderr = open(stderr_path, "w", encoding="utf-8", errors="replace")
+        self.process = subprocess.Popen(arguments, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr)
+        self._lines = queue.Queue()
+        self._next = 1
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        for raw in self.process.stdout:
+            self._lines.put(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
+        self._lines.put(None)
+
+    def send(self, message):
+        self.process.stdin.write((json.dumps(message) + "\n").encode("utf-8"))
+        self.process.stdin.flush()
+
+    def request(self, method, params=None, timeout=120):
+        request_id = self._next
+        self._next += 1
+        self.send({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params or {}})
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise AssertionError(f"{method}: no answer in {timeout} s")
+            line = self._lines.get(timeout=remaining)
+            if line is None:
+                raise AssertionError(f"{method}: the session ended without answering")
+            try:
+                message = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if message.get("id") == request_id:
+                return message
+
+    def start(self):
+        answer = self.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                             "clientInfo": {"name": "iw30-mcp-test", "version": "1"}})
+        self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        return answer
+
+    def call(self, name, arguments=None, timeout=120):
+        """The tool's result: its structured content where it has some, else its text, and whether it failed."""
+        answer = self.request("tools/call", {"name": name, "arguments": arguments or {}}, timeout)
+        if "error" in answer:
+            return {"error": answer["error"].get("message", "")}, True
+        result = answer["result"]
+        return result, bool(result.get("isError"))
+
+    def idle(self, seconds=60):
+        """Waits for the window to settle, then answers with what it shows."""
+        self.call("wait_until_idle", {"timeout_s": seconds}, timeout=seconds + 30)
+        return structured(self.call("ui_state")[0])
+
+    def control_ids(self, scope):
+        controls, _ = self.call("ui_controls", {"scope": scope})
+        return [c["id"] for c in structured(controls).get("controls", [])]
+
+    def tools(self):
+        return [t["name"] for t in self.request("tools/list").get("result", {}).get("tools", [])]
+
+    def close(self, timeout=60):
+        try:
+            self.process.stdin.close()
+        except OSError:
+            pass
+        try:
+            return self.process.wait(timeout=timeout)
+        finally:
+            self._stderr.close()
+
+
+def text_of(result):
+    return "\n".join(c.get("text", "") for c in result.get("content", []) if c.get("type") == "text")
+
+
+def structured(result):
+    return result.get("structuredContent", {})
+
+
+def menu_rows(answer):
+    """The rows of the open menu's first level an answer shows, and the buttons of its rows of buttons, by text."""
+    menu = structured(answer).get("menu") or {}
+    levels = menu.get("levels") or [{}]
+    texts = []
+    for row in levels[0].get("rows", []):
+        if "text" in row:
+            texts.append(row["text"])
+        texts += [cell.get("text") for cell in row.get("buttons", [])]
+    return texts
+
+
+def same_path(a, b):
+    return os.path.normcase(os.path.normpath(a or "")) == os.path.normcase(os.path.normpath(b or ""))
+
+
+class Checks:
+    def __init__(self):
+        self.failures = 0
+        self.total = 0
+
+    def check(self, condition, message):
+        self.total += 1
+        if condition:
+            print(f"  ok   {message}")
+        else:
+            self.failures += 1
+            print(f"  FAIL {message}")
+        return condition
+
+
+def main():
+    if len(sys.argv) != 2:
+        print("usage: test_iw30_mcp.py <imagewalker30 executable>")
+        return 2
+    exe = os.path.abspath(sys.argv[1])
+    checks = Checks()
+    work = os.path.realpath(tempfile.mkdtemp(prefix="iw30-mcp-"))
+    try:
+        photos = os.path.join(work, "Photos")
+        holiday = os.path.join(photos, "Holiday")
+        os.makedirs(holiday)
+        for name, colour in (("a.png", (200, 40, 40)), ("b.png", (40, 160, 40)), ("c.png", (40, 40, 200))):
+            write_png(os.path.join(photos, name), 96, 64, colour)
+        write_png(os.path.join(holiday, "beach.png"), 64, 48, (220, 200, 120))
+        # Taller than the window: what zooming past fitting is seen with.
+        tall = os.path.join(work, "Tall")
+        os.makedirs(tall)
+        write_png(os.path.join(tall, "tall.png"), 1200, 1800, (90, 140, 200))
+
+        print("A command line the session cannot read")
+        refused = subprocess.run([exe, "-mcp", "-profile:"], stdin=subprocess.DEVNULL, capture_output=True,
+                                 timeout=60)
+        checks.check(refused.returncode != 0 and b"profile" in refused.stderr,
+                     "a profile with no folder ends the run at once, saying why on stderr")
+        unknown = subprocess.run([exe, "-tool:status", "-mcp-allow:everything"], stdin=subprocess.DEVNULL,
+                                 capture_output=True, timeout=60)
+        try:
+            problems = json.loads(unknown.stdout.decode("utf-8", errors="replace")).get("problems", [])
+        except json.JSONDecodeError:
+            problems = []
+        checks.check(unknown.returncode == 0 and any("everything" in p for p in problems),
+                     "a tier the session does not know is reported by status, not guessed at")
+
+        print("A session that may only read")
+        session = Session([exe, "-mcp", "-profile:" + os.path.join(work, "profile-read"), photos],
+                          os.path.join(work, "read.stderr.txt"))
+        try:
+            started = session.start()
+            checks.check(started.get("result", {}).get("serverInfo", {}).get("name") == "ImageWalker 3.0",
+                         "the handshake names ImageWalker 3.0")
+            tools = session.tools()
+            checks.check({"status", "help", "ui_state", "command_list", "command_run", "ui_controls",
+                          "dialog_respond", "menu_respond", "navigate", "select", "task_state", "task_set",
+                          "wait_until_idle", "log_read"} <= set(tools),
+                         "the session offers libdesktop's tools and ImageWalker's own")
+            checks.check("screenshot" not in tools and "ui_act" not in tools,
+                         "a session granted nothing has no screenshot and no input of its own")
+            status, _ = session.call("status")
+            withheld = structured(status).get("withheld", [])
+            checks.check({"tool": "screenshot", "needs": "-mcp-allow:capture"} in withheld and
+                         {"tool": "ui_act", "needs": "-mcp-allow:write"} in withheld,
+                         "status names the tools withheld and the tier each needs")
+
+            state = session.idle()
+            checks.check(same_path(state.get("folder"), photos) and state.get("items") == 4 and
+                         "Holiday" in state.get("shown", []),
+                         "the folder given on the command line is shown with its photos and subfolder")
+
+            details, _ = session.call("command_run", {"command": "view_details"})
+            checks.check(structured(details).get("view") == "details", "a command runs by its name")
+            session.call("command_run", {"command": "view_thumbnails"})
+
+            selected, _ = session.call("select", {"names": ["b.png"]})
+            checks.check(structured(selected).get("selection") == ["b.png"] and
+                         structured(selected).get("display") == "photo" and
+                         structured(selected).get("shown_picture", "").endswith("b.png"),
+                         "selecting a photo shows it, as a click does")
+
+            deleted, failed = session.call("command_run", {"command": "delete"})
+            checks.check(failed and "write" in text_of(deleted) and os.path.exists(os.path.join(photos, "b.png")),
+                         "a command that changes files is refused without write, and changes nothing")
+
+            title = session.control_ids("title")
+            checks.check("title/button/Settings and more" in title and "title/crumb/Photos" in title and
+                         "title/crumb-menu/Photos" in title and "title/button/Folder tree" not in title,
+                         "ui_controls lists the title bar's buttons and breadcrumbs; the folder tree's button is the "
+                         "side bar's alone")
+            checks.check("mode/button/Convert" in session.control_ids("mode") and
+                         "status/button/Options..." in session.control_ids("status"),
+                         "ui_controls lists the mode bar's modes and the status bar's buttons")
+
+            menu, _ = session.call("command_run", {"command": "menu"})
+            rows = menu_rows(menu)
+            checks.check(all(row in rows for row in ("Open folder...", "Cut", "Copy", "Paste", "Zoom in", "Play",
+                                                     "Organize", "Settings", "Help", "Exit")),
+                         "\"...\" opens the main menu: the Edit and Zoom rows, playing, tools, Organize, settings, "
+                         "help and Exit")
+            chosen, _ = session.call("menu_respond", {"choose": "Settings > Folder tree"})
+            checks.check(structured(chosen).get("window", {}).get("folder_tree") is False and
+                         not structured(chosen).get("menu"),
+                         "choosing from the main menu runs the row and closes the menu")
+            session.call("menu_respond", {"cancel": True})
+            session.call("command_run", {"command": "folder_tree"})
+
+            opened, _ = session.call("navigate", {"path": holiday})
+            checks.check(same_path(structured(opened).get("folder"), holiday) and
+                         structured(opened).get("shown") == ["beach.png"], "navigate opens a folder")
+            session.call("command_run", {"command": "back"})
+            checks.check(same_path(session.idle().get("folder"), photos), "Back returns to the folder before")
+
+            options, _ = session.call("command_run", {"command": "options"})
+            dialogs = structured(options).get("dialogs", [])
+            checks.check(len(dialogs) == 1 and dialogs[0].get("title") == "Options",
+                         "Options opens its dialog, which the call answers with")
+            pressed, failed = session.call("dialog_respond", {"button": "OK"})
+            checks.check(failed and "write" in text_of(pressed), "accepting a dialog needs write")
+            cancelled, _ = session.call("dialog_respond", {"cancel": True})
+            checks.check(not structured(cancelled).get("dialogs"), "cancelling closes the dialog")
+
+            session.call("select", {"names": ["a.png"]})
+            session.call("command_run", {"command": "convert"})
+            session.idle()
+            task, _ = session.call("task_state")
+            checks.check(structured(task).get("title") == "Convert or Resize" and
+                         any(c.get("name") == "task_run" for c in structured(task).get("commands", [])),
+                         "Convert opens its task with Run among its commands")
+            checks.check("task/slider/Quality" in session.control_ids("task"),
+                         "ui_controls lists the task's panel by its labels")
+            _, failed = session.call("task_set", {"label": "Quality", "value": "70"})
+            task, _ = session.call("task_state")
+            quality = [c for c in structured(task).get("panel", []) if c.get("label") == "Quality"]
+            checks.check(not failed and quality and quality[0].get("value") == 70,
+                         "the task's panel is set by its labels")
+            run, failed = session.call("command_run", {"command": "task_run"})
+            checks.check(failed and "write" in text_of(run), "running a task needs write")
+            closed, _ = session.call("command_run", {"command": "task_close"})
+            checks.check("task" not in structured(closed), "Close leaves the task")
+
+            session.call("navigate", {"path": tall})
+            session.call("select", {"names": ["tall.png"]})
+            fitted = session.idle().get("zoom") or {}
+            zooms = []
+            for _ in range(3):
+                session.call("command_run", {"command": "zoom_in"})
+                zooms.append(session.idle().get("zoom") or {})
+            percents = [fitted.get("percent", 0)] + [z.get("percent", 0) for z in zooms]
+            whole_steps = all(later > earlier * 1.05 for earlier, later in zip(percents, percents[1:]))
+            checks.check(fitted.get("fit") and whole_steps and percents[-1] >= percents[0] * 1.5 and
+                         all(z.get("zoomed_in") for z in zooms),
+                         f"Zoom in steps a tall picture up by whole steps, the window given to it ({percents})")
+            for _ in range(3):
+                session.call("command_run", {"command": "zoom_out"})
+            unzoomed = session.idle().get("zoom") or {}
+            checks.check(unzoomed.get("fit") and not unzoomed.get("zoomed_in"),
+                         f"and Zoom out fits it in its pane again, the bars back ({unzoomed})")
+        finally:
+            checks.check(session.close() == 0, "closing the session's input ends it cleanly")
+
+        print("A session that may write and take pictures")
+        session = Session([exe, "-mcp", "-mcp-allow:write,capture", "-profile:" + os.path.join(work, "profile-write"),
+                           photos], os.path.join(work, "write.stderr.txt"))
+        try:
+            session.start()
+            session.idle()
+            subfolders, _ = session.call("ui_act", {"id": "title/crumb-menu/Photos"})
+            checks.check("Holiday" in menu_rows(subfolders), "a breadcrumb's chevron, pressed, drops down its subfolders")
+            session.call("menu_respond", {"choose": "Holiday"})
+            opened = session.idle()
+            checks.check(same_path(opened.get("folder"), holiday) and opened.get("shown") == ["beach.png"],
+                         "choosing a subfolder opens it")
+            session.call("command_run", {"command": "back"})
+            session.idle()
+
+            options, _ = session.call("ui_act", {"id": "status/button/Options..."})
+            dialogs = structured(options).get("dialogs", [])
+            checks.check(len(dialogs) == 1 and dialogs[0].get("title") == "Options",
+                         "the Options button, pressed, opens its dialog")
+            session.call("dialog_respond", {"cancel": True})
+
+            session.call("select", {"names": ["c.png"]})
+            session.call("ui_act", {"id": "mode/button/Convert"})
+            session.idle()
+            task, _ = session.call("task_state")
+            checks.check(structured(task).get("title") == "Convert or Resize", "the Convert mode, pressed, opens its task")
+            _, failed = session.call("command_run", {"command": "task_run"})
+            session.idle(120)
+            converted = os.path.join(photos, "c.jpg")
+            with open(converted, "rb") if os.path.exists(converted) else open(os.devnull, "rb") as f:
+                head = f.read(3)
+            checks.check(not failed and head == b"\xff\xd8\xff", "Convert writes the photo as a JPEG beside it")
+            session.call("command_run", {"command": "task_close"})
+
+            picture, failed = session.call("screenshot", {"max_size": 800})
+            images = [c for c in picture.get("content", []) if c.get("type") == "image"]
+            data = base64.b64decode(images[0]["data"]) if images else b""
+            checks.check(not failed and data.startswith(b"\x89PNG") and len(data) > 1000,
+                         "a screenshot is a PNG of the window")
+            log, _ = session.call("log_read", {"lines": 50})
+            checks.check(bool(text_of(log)), "log_read answers with the run's latest lines")
+
+            print("Another screen, where there is one")
+            session.call("navigate", {"path": tall})
+            session.call("select", {"names": ["tall.png"]})
+            session.idle()
+            session.call("command_run", {"command": "other_screen"})
+            other = session.idle().get("other_screen")
+            if not other:
+                print("  (one screen: skipped)")
+            else:
+                checks.check(not other.get("zoomed_in") and not other.get("frames_window"),
+                             "another screen shows the photo fitted, framing nothing while the window shows it all")
+                for _ in range(3):
+                    session.call("command_run", {"command": "zoom_in"})
+                other = session.idle().get("other_screen") or {}
+                checks.check(not other.get("zoomed_in") and other.get("frames_window"),
+                             f"zooming the window leaves it fitted, framing what the window shows ({other})")
+                session.call("command_run", {"command": "fit"})
+                session.call("ui_input", {"steps": "point presentation 0.5 0.5\nwheel up 2"})
+                state = session.idle()
+                other = state.get("other_screen") or {}
+                checks.check(other.get("zoomed_in") and (state.get("zoom") or {}).get("fit") and
+                             other.get("framed_in_window"),
+                             f"its wheel zooms it alone, and the window frames what it shows ({state.get('zoom')}, "
+                             f"{other})")
+                session.call("ui_input", {"steps": "point presentation 0.5 0.5\ndouble-click"})
+                other = session.idle().get("other_screen") or {}
+                checks.check(not other.get("zoomed_in") and not other.get("framed_in_window"),
+                             f"a double-click there fits it again ({other})")
+                at = other.get("close_at") or [0, 0]
+                checks.check(0.5 < at[0] < 1 and 0 < at[1] < 0.5,
+                             f"ui_state says where Close is, at its top right ({at})")
+                session.call("ui_input",
+                             {"steps": f"point presentation 0.5 0.5\npoint presentation {at[0]} {at[1]}\nclick"})
+                checks.check(not session.idle().get("other_screen"), "Close, at its top right, turns it off")
+        finally:
+            checks.check(session.close() == 0, "the second session ends cleanly")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+    print(f"{checks.total} checks, {checks.failures} failure(s)")
+    return 1 if checks.failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

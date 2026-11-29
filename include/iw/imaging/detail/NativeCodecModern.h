@@ -30,9 +30,10 @@ namespace iw::imaging::detail
 #include <iw/imaging/Codec.h>
 
 #include <iw/imaging/ImageResampler.h>
-#include <iw/imaging/detail/PlatformFileStream.h>
+#include <iw/imaging/detail/FileStream.h>
 #include <libfiles/decode.h>
 #include <libfiles/document.h>
+#include <libfiles/icc.h>
 #include <libfiles/identify.h>
 #include <libfiles/scan.h>
 
@@ -229,12 +230,18 @@ namespace iw::imaging::detail
 			}
 			void row(std::uint32_t y, std::span<const std::uint8_t> bytes) override { keeper.row(y, bytes); }
 			void end_frame(const libfiles::document_frame&) override { complete = true; }
+			// The colours' profile, kept to show them as sRGB's; the rest of the metadata is the scan's.
+			void metadata(const libfiles::document_metadata kind, const std::span<const std::uint8_t> bytes) override
+			{
+				if (kind == libfiles::document_metadata::icc) icc.assign(bytes.begin(), bytes.end());
+			}
 			void progress(std::uint32_t current, std::uint32_t total) override
 			{
 				if (options.progress) options.progress(static_cast<int>(current), static_cast<int>(total));
 			}
 			libfiles::document_keeper keeper;
 			const DecodeOptions& options;
+			std::vector<std::uint8_t> icc;
 			bool complete{};
 		};
 
@@ -291,6 +298,7 @@ namespace iw::imaging::detail
 				}
 				decode_options.round_webp_size_down = format == libfiles::image_format::webp;
 				decode_options.source_format = format;
+				decode_options.map_to_srgb = options.mapToSrgb;
 				const auto decoded = libfiles::decode(input, sink, decode_options);
 				result = map_decode_result(decoded, sink, options);
 				bound_preview(result, options);
@@ -360,7 +368,21 @@ namespace iw::imaging::detail
 			result.image.originalWidth = scanned.width ? static_cast<int>(scanned.width) : result.image.width;
 			result.image.originalHeight = scanned.height ? static_cast<int>(scanned.height) : result.image.height;
 			result.image.pixels.resize(static_cast<std::size_t>(frame.width) * frame.height);
-			libfiles::copy_bgra(frame.rows(), result.image.pixels, frame.width, false);
+			if (const auto copied = libfiles::copy_bgra(frame.rows(), result.image.pixels, frame.width, false); !copied)
+				throw std::invalid_argument(std::string(copied.message()));
+			// A TIFF's colours are shown as sRGB's where its profile says they are another space's, as libfiles maps
+			// the formats it decodes itself.
+			if (options.mapToSrgb && libfiles::icc_maps_to_srgb(output.icc))
+			{
+				auto* pixels = reinterpret_cast<std::uint8_t*>(result.image.pixels.data());
+				libfiles::image_view view;
+				view.pixels = pixels;
+				view.stride = static_cast<std::ptrdiff_t>(frame.width) * 4;
+				view.width = static_cast<int>(frame.width);
+				view.height = static_cast<int>(frame.height);
+				view.format = libfiles::pixel_format::bgra8;
+				(void)libfiles::map_icc_to_srgb(view, output.icc, {pixels, static_cast<std::size_t>(view.stride)});
+			}
 			for (const auto& warning : decoded.warnings) result.warnings.emplace_back(warning.begin(), warning.end());
 			if (options.applyOrientation && !orient_upright(result.image, result.orientation))
 			{
@@ -434,30 +456,33 @@ namespace iw::imaging::detail
 	inline DecodeResult modern_decode_native(const std::filesystem::path& path, const DecodeOptions& options)
 	{
 		using namespace native_codec_detail;
-		PlatformFileStream source(path);
-		if (!source.is_open())
+		const auto source = open_file_stream(path);
+		if (!source)
 		{
 			DecodeResult result;
 			result.error = ImageError::read_failed;
 			result.message = L"The image file could not be opened.";
 			return result;
 		}
-		libfiles::reader input(source);
+		libfiles::reader input(*source);
 		return read_bounded(input, path.extension().wstring(), options);
 	}
 
-	inline bool modern_native_dimensions(const std::filesystem::path& path, int& width, int& height)
+	inline bool native_dimensions(const libfiles::scan_result& scanned, int& width, int& height)
 	{
-		using namespace native_codec_detail;
-		PlatformFileStream source(path);
-		if (!source.is_open()) return false;
-		libfiles::reader input(source);
-		const auto scanned = libfiles::scan(input);
 		if (scanned.width == 0 || scanned.height == 0) return false;
 		width = static_cast<int>(scanned.width);
 		height = static_cast<int>(scanned.height);
 		if (scanned.orientation && *scanned.orientation >= 5 && *scanned.orientation <= 8) std::swap(width, height);
 		return true;
+	}
+
+	inline bool modern_native_dimensions(const std::filesystem::path& path, int& width, int& height)
+	{
+		const auto source = open_file_stream(path);
+		if (!source) return false;
+		libfiles::reader input(*source);
+		return native_dimensions(libfiles::scan(input), width, height);
 	}
 }
 

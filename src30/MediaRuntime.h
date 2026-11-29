@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "PlatformWin32.h"
+#include "Win32.h"
 
 #include <mfapi.h>
 #include <mfidl.h>

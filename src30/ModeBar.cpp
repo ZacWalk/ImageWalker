@@ -3,21 +3,57 @@
 
 #include "ModeBar.h"
 
+#include "DesktopServices.h"
+#include "Icons.h"
+#include "Theme.h"
+
 #include <algorithm>
 
 namespace iw
 {
-	bool ModeBar::create(const platform::WindowFramePtr& parent)
+	namespace
+	{
+		icon_index glyph_icon(const ModeBar::Glyph glyph)
+		{
+			switch (glyph)
+			{
+			case ModeBar::Glyph::browse: return icon_index::thumbnails;
+			case ModeBar::Glyph::folders: return icon_index::folder_tree;
+			case ModeBar::Glyph::convert: return icon_index::convert;
+			case ModeBar::Glyph::rename: return icon_index::rename;
+			case ModeBar::Glyph::edit: return icon_index::edit;
+			case ModeBar::Glyph::fullscreen: return icon_index::fullscreen;
+			case ModeBar::Glyph::folder: return icon_index::folder;
+			case ModeBar::Glyph::pin: return icon_index::pin;
+			case ModeBar::Glyph::pictures: return icon_index::photos;
+			case ModeBar::Glyph::videos: return icon_index::video;
+			case ModeBar::Glyph::music: return icon_index::music;
+			case ModeBar::Glyph::documents: return icon_index::document;
+			case ModeBar::Glyph::desktop: return icon_index::desktop;
+			case ModeBar::Glyph::downloads: return icon_index::download;
+			}
+			return icon_index::none;
+		}
+	}
+
+	ModeBar::~ModeBar()
+	{
+		if (frame_) frame_->destroy();
+	}
+
+	bool ModeBar::create(const ::ui::frame_ptr& parent)
 	{
 		if (!parent) return false;
-		platform::WindowOptions options;
-		options.className = "ImageWalker30.ModeBar";
-		options.child = true;
-		options.visible = true;
-		options.eraseBackground = false;
-		frame_ = parent->create_child(shared_from_this(), options);
-		if (!frame_) return false;
-		dpi_ = frame_->dpi();
+		auto style = theme::pane_style();
+		style.can_drop = false;
+		style.timer = std::chrono::milliseconds{0};
+		frame_ = parent->create_frame(weak_from_this(), style);
+		if (!frame_ || frame_ == ::ui::no_frame())
+		{
+			frame_.reset();
+			return false;
+		}
+		dpi_ = ui::frame_dpi(frame_);
 		return true;
 	}
 
@@ -63,9 +99,17 @@ namespace iw
 
 	void ModeBar::set_dpi(const unsigned int dpi)
 	{
-		dpi_ = dpi ? dpi : 96;
+		dpi_ = dpi ? dpi : ui::default_dpi;
 		layout();
 		invalidate();
+	}
+
+	void ModeBar::measure(render::measure_context& mc)
+	{
+		const ui::CanvasRenderer renderer(mc);
+		int widest = 0;
+		for (const auto& mode : modes_) widest = (std::max)(widest, renderer.measure_text(mode.caption).width);
+		captionWidth_ = widest;
 	}
 
 	void ModeBar::invalidate()
@@ -77,15 +121,15 @@ namespace iw
 	{
 		modeBounds_.clear();
 		shortcutBounds_.clear();
-		if (!frame_) return;
-		const app::recti client = frame_->client_rect();
 		const int edge = metric(buttonEdge);
-		const int left = (client.width - edge) / 2;
-		int y = metric(2);
+		// The buttons fill the bar's width, which the window sets from width().
+		const int buttonWidth = (std::max)(0, extent_.width - metric(4));
+		const int left = (extent_.width - buttonWidth) / 2;
+		int y = metric(4);
 		modeBounds_.reserve(modes_.size());
 		for (size_t index = 0; index < modes_.size(); ++index)
 		{
-			modeBounds_.push_back({left, y, edge, edge});
+			modeBounds_.push_back({left, y, buttonWidth, edge});
 			y += edge;
 		}
 		separatorY_ = y + metric(4);
@@ -94,67 +138,9 @@ namespace iw
 		for (size_t index = 0; index < shortcuts_.size(); ++index)
 		{
 			// The shortcut list is as long as the user's, so it clips rather than scrolls.
-			if (y + edge > client.bottom()) break;
-			shortcutBounds_.push_back({left, y, edge, edge});
+			if (y + edge > extent_.height) break;
+			shortcutBounds_.push_back({left, y, buttonWidth, edge});
 			y += edge;
-		}
-	}
-
-	void ModeBar::draw_glyph(const ui::CanvasRenderer& renderer, const Glyph glyph, const app::recti bounds,
-	                         const color value) const
-	{
-		const int unit = (std::max)(2, bounds.width / 8);
-		const int thin = (std::max)(1, unit / 2);
-		switch (glyph)
-		{
-		case Glyph::browse:
-			for (int row = 0; row < 2; ++row)
-				for (int column = 0; column < 2; ++column)
-					renderer.fill({bounds.x + column * (unit * 4 + unit), bounds.y + row * (unit * 4 + unit), unit * 3,
-					               unit * 3},
-					              value);
-			break;
-
-		case Glyph::folders:
-		case Glyph::folder:
-			renderer.fill({bounds.x, bounds.y + unit, unit * 3, unit}, value);
-			renderer.outline({bounds.x, bounds.y + unit * 2, bounds.width, bounds.height - unit * 3}, value, thin);
-			break;
-
-		case Glyph::convert:
-			renderer.outline({bounds.x, bounds.y, unit * 4, unit * 4}, value, thin);
-			renderer.fill({bounds.x + unit * 3, bounds.y + unit * 3, unit * 4, unit * 4}, value);
-			break;
-
-		case Glyph::rename:
-			renderer.fill({bounds.x, bounds.y + unit * 2, bounds.width, thin}, value);
-			renderer.fill({bounds.x + unit * 3, bounds.y, thin * 2, bounds.height}, value);
-			renderer.fill({bounds.x, bounds.bottom() - thin, bounds.width, thin}, value);
-			break;
-
-		case Glyph::edit:
-			renderer.fill({bounds.x + unit * 2, bounds.y, thin, bounds.height}, value);
-			renderer.fill({bounds.x, bounds.y + unit * 2, bounds.width, thin}, value);
-			renderer.fill({bounds.x + unit * 5, bounds.y, thin, bounds.height}, value);
-			renderer.fill({bounds.x, bounds.y + unit * 5, bounds.width, thin}, value);
-			break;
-
-		case Glyph::sync:
-			renderer.fill({bounds.x, bounds.y + unit, bounds.width - unit, thin * 2}, value);
-			renderer.fill({bounds.right() - unit * 2, bounds.y, unit * 2, unit * 3}, value);
-			renderer.fill({bounds.x + unit, bounds.bottom() - unit * 3, bounds.width - unit, thin * 2}, value);
-			renderer.fill({bounds.x, bounds.bottom() - unit * 4, unit * 2, unit * 3}, value);
-			break;
-
-		case Glyph::fullscreen:
-			renderer.outline(bounds, value, thin);
-			renderer.fill({bounds.x + unit * 2, bounds.y + unit * 2, unit * 3, unit * 3}, value);
-			break;
-
-		case Glyph::pin:
-			renderer.fill({bounds.x + bounds.width / 2 - thin, bounds.y, thin * 2, bounds.height}, value);
-			renderer.fill({bounds.x, bounds.y + bounds.height / 2 - thin, bounds.width, thin * 2}, value);
-			break;
 		}
 	}
 
@@ -162,45 +148,46 @@ namespace iw
 	                          const bool hot) const
 	{
 		const int captionHeight = (std::max)(metric(12), renderer.measure_text(L"Wg").height);
-		const int glyphEdge = metric(24);
-		if (hot || button.checked) renderer.fill(bounds, platform::calc_hande_color(hot, false, button.checked));
-		if (button.checked) renderer.outline(bounds, platform::system_color(platform::SystemColor::highlight));
-		const app::recti glyph{bounds.x + (bounds.width - glyphEdge) / 2,
-		                       bounds.y + (bounds.height - captionHeight - glyphEdge) / 2, glyphEdge, glyphEdge};
-		const color foreground = button.enabled ? platform::system_color(platform::SystemColor::buttonText)
-		                                        : platform::system_color(platform::SystemColor::grayText);
-		draw_glyph(renderer, button.glyph, glyph, foreground);
+		const auto inner = app::recti{bounds.x + metric(3), bounds.y + metric(2), bounds.width - metric(6),
+		                              bounds.height - metric(4)};
+		if (button.checked) renderer.rounded(inner, theme::color_of(theme::Role::checked), metric(4));
+		else if (hot) renderer.rounded(inner, theme::color_of(theme::Role::hover), metric(4));
+		if (button.checked)
+			renderer.fill({inner.x, inner.y + metric(10), metric(3), inner.height - metric(20)},
+			              theme::color_of(theme::Role::highlight));
+		const color foreground = button.enabled ? theme::color_of(theme::Role::buttonText)
+		                                        : theme::color_of(theme::Role::grayText);
+		const int glyphEdge = metric(28);
+		renderer.icon(glyph_icon(button.glyph),
+		              {bounds.x + (bounds.width - glyphEdge) / 2,
+		               bounds.y + (bounds.height - captionHeight - glyphEdge) / 2, glyphEdge, glyphEdge},
+		              foreground);
 		renderer.text(button.caption,
-		              {bounds.x + metric(2), bounds.bottom() - captionHeight - metric(4), bounds.width - metric(4),
+		              {bounds.x + metric(2), bounds.bottom() - captionHeight - metric(6), bounds.width - metric(4),
 		               captionHeight},
-		              foreground,
-		              platform::TextFormat::center | platform::TextFormat::singleLine |
-		                  platform::TextFormat::endEllipsis);
+		              foreground, ui::TextFormat::center | ui::TextFormat::singleLine | ui::TextFormat::endEllipsis);
 	}
 
-	void ModeBar::paint(const platform::WindowFramePtr& frame, platform::DrawContext& draw)
+	void ModeBar::on_window_layout(render::measure_context&, const core::sizei extent, const bool is_minimized)
 	{
-		if (frame != frame_) return;
-		const ui::CanvasRenderer renderer(draw, platform::create_message_font(dpi_));
-		const app::recti client = frame_->client_rect();
-		renderer.fill(client, platform::system_color(platform::SystemColor::face));
+		if (is_minimized) return;
+		extent_ = {extent.cx, extent.cy};
+		dpi_ = ui::frame_dpi(frame_);
 		layout();
+	}
+
+	void ModeBar::on_window_paint(render::draw_context& dc)
+	{
+		const ui::CanvasRenderer renderer(dc);
+		const app::recti client{0, 0, extent_.width, extent_.height};
+		renderer.fill(client, theme::color_of(theme::Role::face));
 		for (size_t index = 0; index < modeBounds_.size(); ++index)
 			draw_button(renderer, modes_[index], modeBounds_[index], modes_[index].id == hotId_);
 		if (!shortcutBounds_.empty() || !modeBounds_.empty())
-			renderer.outline({metric(6), separatorY_, client.width - metric(12), 1},
-			                 platform::system_color(platform::SystemColor::shadow));
+			renderer.fill({metric(10), separatorY_, client.width - metric(20), 1},
+			              theme::color_of(theme::Role::shadow));
 		for (size_t index = 0; index < shortcutBounds_.size(); ++index)
 			draw_button(renderer, shortcuts_[index], shortcutBounds_[index], shortcuts_[index].id == hotId_);
-		renderer.outline({client.right() - 1, client.y, 1, client.height},
-		                 platform::system_color(platform::SystemColor::shadow));
-	}
-
-	void ModeBar::size(const platform::WindowFramePtr& frame, app::sizei, platform::MeasureContext&)
-	{
-		if (frame != frame_) return;
-		layout();
-		invalidate();
 	}
 
 	const ModeBar::Button* ModeBar::button_at(const app::pointi point) const
@@ -212,58 +199,55 @@ namespace iw
 		return nullptr;
 	}
 
-	platform::MessageResult ModeBar::mouse(const platform::WindowFramePtr& frame, const platform::MouseMessage message,
-	                                       const platform::MouseInput& input)
+	void ModeBar::on_pointer_move(const ::platform::pointer_event& e)
 	{
-		if (frame != frame_) return 0;
-		switch (message)
+		const auto* button = button_at({e.loc.x, e.loc.y});
+		const int hot = button && button->enabled ? button->id : 0;
+		if (hot == hotId_) return;
+		hotId_ = hot;
+		invalidate();
+	}
+
+	void ModeBar::on_pointer_leave(const ::platform::pointer_event& /*e*/)
+	{
+		if (!hotId_) return;
+		hotId_ = 0;
+		invalidate();
+	}
+
+	bool ModeBar::press(const app::pointi point)
+	{
+		const auto* button = button_at(point);
+		if (!button || !button->enabled || !commandHandler_) return false;
+		// Copy first: the handler may rebuild the vector this points into.
+		const Button chosen = *button;
+		commandHandler_(chosen);
+		return true;
+	}
+
+	void ModeBar::on_pointer_down(const ::platform::pointer_event& e)
+	{
+		if (e.button != ::platform::pointer_button::left) return;
+		press({e.loc.x, e.loc.y});
+	}
+
+	void ModeBar::on_double_click(const ::platform::pointer_event& e)
+	{
+		if (e.button != ::platform::pointer_button::left) return;
+		press({e.loc.x, e.loc.y});
+	}
+
+	std::vector<::ui::command_ptr> ModeBar::context_menu(const app::pointi point)
+	{
+		const auto* button = button_at(point);
+		if (!button || !button->removable || !removeHandler_) return {};
+		auto remove = std::make_shared<::ui::command>();
+		remove->text = "&Remove " + desktop::utf8(button->caption) + " from the bar";
+		remove->icon = icon_index::del;
+		remove->invoke = [weak = weak_from_this(), chosen = *button]
 		{
-		case platform::MouseMessage::move:
-		{
-			if (!trackingMouse_)
-			{
-				trackingMouse_ = true;
-				frame_->track_mouse_leave();
-			}
-			const auto* button = button_at(input.point);
-			const int hot = button && button->enabled ? button->id : 0;
-			if (hot != hotId_)
-			{
-				hotId_ = hot;
-				invalidate();
-			}
-			break;
-		}
-
-		case platform::MouseMessage::leave:
-			trackingMouse_ = false;
-			if (hotId_)
-			{
-				hotId_ = 0;
-				invalidate();
-			}
-			break;
-
-		case platform::MouseMessage::leftButtonDown:
-		case platform::MouseMessage::leftButtonDoubleClick:
-			if (const auto* button = button_at(input.point); button && button->enabled && commandHandler_)
-			{
-				// Copy first: the handler may rebuild the vector this points into.
-				const Button chosen = *button;
-				commandHandler_(chosen);
-			}
-			break;
-
-		case platform::MouseMessage::contextMenu:
-			if (const auto* button = button_at(input.point); button && button->removable && removeHandler_)
-			{
-				const Button chosen = *button;
-				removeHandler_(chosen);
-			}
-			break;
-
-		default: break;
-		}
-		return 0;
+			if (const auto self = weak.lock(); self && self->removeHandler_) self->removeHandler_(chosen);
+		};
+		return {remove};
 	}
 }

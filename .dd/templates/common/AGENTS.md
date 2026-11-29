@@ -46,10 +46,9 @@ Use CLI mode for ordinary work; MCP mode is only for an MCP client.
   JSON stdin request and return one JSON response with data/files on stdout. Write
   commands need --yes; dry-runs execute code and are not a sandbox.
 - Use `dd targets --json` for multi-app IDs and defaults, then `dd run ID -- ARGS`.
-  Use `dd launch ID -- ARGS` only when a persistent process is intended; it survives
-  the driver and returns a PID and log paths. `run` remains bounded.
+  Supply `--timeout SECONDS` if the run needs a deadline.
   Preview/apply missing F5 entries via `dd targets --vscode --dry-run` / `--yes`.
-  Targets of kind `library` build, test and answer --app, but never run or launch and
+  Targets of kind `library` build, test and answer --app, but never run and
   get no debugger entry; keep project.default-target on an executable target.
 - Project-local MCP mode is configured in .vscode/mcp.json, which invokes `./dd.ps1 mcp`
   and uses PowerShell 7.4+ with no external packages. Accept the client's trust prompt to

@@ -26,13 +26,15 @@ function Read-DDDependencyManifest([string]$Root) {
         Assert-DDDependencyName $name
         $dependency = $manifest.dependencies[$name]
         if ($dependency -isnot [Collections.IDictionary]) { Stop-DD "Invalid dependency: $name" 5 }
-        foreach ($key in $dependency.Keys) { if ($key -notin @('url', 'commit', 'sha256', 'method')) { Stop-DD "Unknown field on dependency ${name}: $key" 5 } }
+        foreach ($key in $dependency.Keys) { if ($key -notin @('url', 'commit', 'sha256', 'method', 'sibling')) { Stop-DD "Unknown field on dependency ${name}: $key" 5 } }
         if ($dependency.url -isnot [string]) { Stop-DD "Dependency $name requires a URL." 5 }
         Assert-DDGitUrl $dependency.url
         if ($dependency.Contains('sha256')) {
             if ($dependency.Contains('commit') -or $dependency.sha256 -cnotmatch '^[0-9a-f]{64}$' -or -not $dependency.url.StartsWith('https://')) { Stop-DD 'Archives require HTTPS and a full SHA-256 instead of a Git commit.' 5 }
         } elseif ($dependency.commit -isnot [string] -or $dependency.commit -cnotmatch '^[0-9a-f]{40}$') { Stop-DD "Dependency $name requires a full lowercase Git commit, not a floating ref." 5 }
         if ($dependency.method -notin @('fetchcontent', 'externalproject', 'application')) { Stop-DD "Dependency $name requires method fetchcontent, externalproject or application." 5 }
+        # A sibling is a folder beside the project, one level up and no further, and only a Git dependency has one.
+        if ($dependency.Contains('sibling') -and ($dependency.Contains('sha256') -or $dependency.sibling -isnot [string] -or $dependency.sibling -cnotmatch '^\.\./[A-Za-z0-9][A-Za-z0-9._-]*$')) { Stop-DD "Dependency ${name}: a sibling is ../FOLDER, beside the project, and only a Git dependency has one." 5 }
     }
     return $manifest
 }
@@ -45,7 +47,12 @@ function Get-DDDependencies([string]$Root) {
     $manifest = Read-DDDependencyManifest $Root
     foreach ($name in $manifest.dependencies.Keys) {
         $dependency = $manifest.dependencies[$name]
-        @{ name = $name; url = $dependency.url; recordedCommit = $dependency.commit; sha256 = $dependency.sha256; method = $dependency.method; status = 'declared'; path = 'cmake/dd-dependencies.json' }
+        $entry = @{ name = $name; url = $dependency.url; recordedCommit = $dependency.commit; sha256 = $dependency.sha256; method = $dependency.method; status = 'declared'; path = 'cmake/dd-dependencies.json' }
+        if ($dependency.sibling) {
+            $entry.sibling = $dependency.sibling
+            $entry.siblingPresent = Test-Path -LiteralPath (Join-Path (Join-Path $Root $dependency.sibling) 'CMakeLists.txt') -PathType Leaf
+        }
+        $entry
     }
 }
 

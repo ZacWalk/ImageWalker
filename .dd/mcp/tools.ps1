@@ -31,7 +31,6 @@ function Get-DDMcpTools {
     New-McpTool 'dd_run' 'Build Release and run a target with exact arguments and a bounded timeout. Requires --allow-execution (dd mcp).' @{
         project = $project; target = $identifier; args = $arguments; timeout = @{ type = 'integer'; minimum = 1; maximum = 9999; default = 120 }
     } @() $false $true
-    New-McpTool 'dd_launch' 'Build Release and start a persistent app with file-backed logs. Returns PID; app survives request and server exit. Requires --allow-execution (dd mcp).' @{ project = $project; target = $identifier; args = $arguments } @() $false $true
     New-McpTool 'dd_command' 'Run only a declared project script. Requires --allow-execution (dd mcp) even for previews. Writes require dryRun=false and apply=true. Discover via dd_commands first.' @{
         project = $project; name = $command; parameters = @{ type = 'object'; additionalProperties = @{ type = @('string','number','boolean') }; default = @{} }
         dryRun = @{ type = 'boolean'; default = $true }; apply = $apply
@@ -70,8 +69,8 @@ function Convert-DDMcpCall($Parameters, [string]$Root, [bool]$AllowExecution) {
     foreach ($key in $schema.properties.Keys) {
         if (-not $values.Contains($key) -and $schema.properties[$key].ContainsKey('default')) { $values[$key] = $schema.properties[$key].default }
     }
-    if ($Parameters.name -in @('dd_build','dd_test','dd_run','dd_launch','dd_command') -and -not $AllowExecution) { throw 'Project code execution is disabled. Restart with --allow-execution (dd mcp) only for a trusted workspace.' }
-    $needsManifest = $Parameters.name -in @('dd_commands','dd_targets','dd_build','dd_test','dd_run','dd_launch','dd_command') -or ($Parameters.name -eq 'dd_dependencies' -and $values.operation -ne 'available')
+    if ($Parameters.name -in @('dd_build','dd_test','dd_run','dd_command') -and -not $AllowExecution) { throw 'Project code execution is disabled. Restart with --allow-execution (dd mcp) only for a trusted workspace.' }
+    $needsManifest = $Parameters.name -in @('dd_commands','dd_targets','dd_build','dd_test','dd_run','dd_command') -or ($Parameters.name -eq 'dd_dependencies' -and $values.operation -ne 'available')
     $path = Get-DDMcpProject $Root $(if ($values.Contains('project')) { $values.project } else { '.' }) $needsManifest
     $arguments = [Collections.Generic.List[string]]::new()
     switch -CaseSensitive ($Parameters.name) {
@@ -101,10 +100,10 @@ function Convert-DDMcpCall($Parameters, [string]$Root, [bool]$AllowExecution) {
             if ($values.apps) { $arguments.Add('--app=' + ($values.apps -join ',')) }
             foreach ($key in @('label','name')) { if ($values.Contains($key)) { $arguments.Add("--${key}=$($values[$key])") } }
         }
-        { $_ -in @('dd_run','dd_launch') } {
-            $arguments.Add($Parameters.name.Substring(3))
+        'dd_run' {
+            $arguments.Add('run')
             if ($values.target) { $arguments.Add($values.target) }
-            if ($values.Contains('timeout')) { $arguments.Add("--timeout=$($values.timeout)") }
+            $arguments.Add("--timeout=$($values.timeout)")
             $arguments.Add('--'); foreach ($argument in $values.args) { $arguments.Add($argument) }
         }
         'dd_command' {

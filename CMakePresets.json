@@ -6,7 +6,12 @@
       "name": "base",
       "hidden": true,
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build/${presetName}",
+      "binaryDir": "${sourceDir}/build/${presetName}"
+    },
+    {
+      "name": "windows",
+      "hidden": true,
+      "inherits": "base",
       "architecture": { "value": "x64", "strategy": "external" },
       "cacheVariables": {
         "CMAKE_C_COMPILER": "cl",
@@ -20,20 +25,34 @@
       }
     },
     {
-      "name": "x64-debug",
+      "name": "linux",
+      "hidden": true,
       "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "gcc",
+        "CMAKE_CXX_COMPILER": "g++"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      }
+    },
+    {
+      "name": "x64-debug",
+      "inherits": "windows",
       "displayName": "x64 Debug",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
     },
     {
       "name": "x64-release",
-      "inherits": "base",
+      "inherits": "windows",
       "displayName": "x64 Release",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" }
     },
     {
       "name": "x86-release",
-      "inherits": "base",
+      "inherits": "windows",
       "displayName": "x86 Release",
       "architecture": { "value": "x86", "strategy": "external" },
       "cacheVariables": {
@@ -56,6 +75,18 @@
         "lhs": "${hostSystemName}",
         "rhs": "Windows"
       }
+    },
+    {
+      "name": "linux-debug",
+      "inherits": "linux",
+      "displayName": "x64 Linux Debug",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
+      "name": "linux-release",
+      "inherits": "linux",
+      "displayName": "x64 Linux Release",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
     }
   ],
   "buildPresets": [
@@ -63,13 +94,17 @@
     { "name": "x64-release", "configurePreset": "x64-release" },
     { "name": "x86-release", "configurePreset": "x86-release" },
     { "name": "vs-debug", "configurePreset": "vs", "configuration": "Debug" },
-    { "name": "vs-release", "configurePreset": "vs", "configuration": "RelWithDebInfo" }
+    { "name": "vs-release", "configurePreset": "vs", "configuration": "RelWithDebInfo" },
+    { "name": "linux-debug", "configurePreset": "linux-debug" },
+    { "name": "linux-release", "configurePreset": "linux-release" }
   ],
   "testPresets": [
     { "name": "x64-debug", "configurePreset": "x64-debug", "output": { "outputOnFailure": true, "verbosity": "verbose" } },
     { "name": "x64-release", "configurePreset": "x64-release", "output": { "outputOnFailure": true, "verbosity": "verbose" } },
     { "name": "x86-release", "configurePreset": "x86-release", "output": { "outputOnFailure": true, "verbosity": "verbose" } },
     { "name": "vs-debug", "configurePreset": "vs", "configuration": "Debug", "output": { "outputOnFailure": true, "verbosity": "verbose" } },
-    { "name": "vs-release", "configurePreset": "vs", "configuration": "RelWithDebInfo", "output": { "outputOnFailure": true, "verbosity": "verbose" } }
+    { "name": "vs-release", "configurePreset": "vs", "configuration": "RelWithDebInfo", "output": { "outputOnFailure": true, "verbosity": "verbose" } },
+    { "name": "linux-debug", "configurePreset": "linux-debug", "output": { "outputOnFailure": true, "verbosity": "verbose" } },
+    { "name": "linux-release", "configurePreset": "linux-release", "output": { "outputOnFailure": true, "verbosity": "verbose" } }
   ]
 }

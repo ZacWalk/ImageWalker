@@ -27,7 +27,7 @@ function Invoke-DDStreamingProcess($Process, [string]$Directory, [int]$Timeout, 
                     $stream.task = $stream.reader.ReadLineAsync()
                 }
             }
-            if ($timer.Elapsed.TotalSeconds -ge $Timeout) {
+            if ($Timeout -gt 0 -and $timer.Elapsed.TotalSeconds -ge $Timeout) {
                 $timedOut = $true
                 if (-not $Process.HasExited) { $Process.Kill($true); $null = $Process.WaitForExit(5000) }
                 break
@@ -43,99 +43,6 @@ function Invoke-DDStreamingProcess($Process, [string]$Directory, [int]$Timeout, 
         return @{ exitCode = $Process.ExitCode; stdout = $output.ToString(); stderr = $errors.ToString(); log = $path; timedOut = $false }
     }
     finally { $writer.Dispose() }
-}
-
-function Start-DDApplication([string]$Binary, [string[]]$Arguments, [string]$Directory) {
-    if (-not (Test-Path -LiteralPath $Binary -PathType Leaf)) { Stop-DD "Launch binary not found: $Binary" 3 }
-    $logDir = Join-Path ([IO.Path]::GetTempPath()) 'dd-launch'
-    [IO.Directory]::CreateDirectory($logDir) | Out-Null
-    $id = [guid]::NewGuid().ToString('N')
-    $stdout = Join-Path $logDir "$id.stdout.log"
-    $stderr = Join-Path $logDir "$id.stderr.log"
-    if ($IsWindows) {
-        if (-not ('DD.DetachedApplication' -as [type])) {
-            Add-Type -TypeDefinition @'
-using System;
-using System.ComponentModel;
-using System.Runtime.InteropServices;
-using System.Text;
-namespace DD {
-    public static class DetachedApplication {
-        [StructLayout(LayoutKind.Sequential)] struct Security {
-            public int Size; public IntPtr Descriptor; public int Inherit;
-        }
-        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Startup {
-            public int Size; public string Reserved; public string Desktop; public string Title;
-            public int X, Y, Width, Height, Columns, Rows, Fill, Flags;
-            public short Show, ReservedSize; public IntPtr ReservedBytes, Input, Output, Error;
-        }
-        [StructLayout(LayoutKind.Sequential)] struct StartupEx {
-            public Startup Info; public IntPtr Attributes;
-        }
-        [StructLayout(LayoutKind.Sequential)] struct ProcessInfo {
-            public IntPtr Process, Thread; public int Id, ThreadId;
-        }
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        static extern IntPtr CreateFile(string path, uint access, uint share, ref Security security, uint creation, uint flags, IntPtr template);
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        static extern bool CreateProcess(string application, StringBuilder command, IntPtr processSecurity, IntPtr threadSecurity,
-            bool inherit, uint flags, IntPtr environment, string directory, ref StartupEx startup, out ProcessInfo process);
-        [DllImport("kernel32.dll", SetLastError = true)]
-        static extern bool InitializeProcThreadAttributeList(IntPtr list, int count, int flags, ref IntPtr size);
-        [DllImport("kernel32.dll", SetLastError = true)]
-        static extern bool UpdateProcThreadAttribute(IntPtr list, uint flags, IntPtr attribute, IntPtr value, IntPtr size, IntPtr previous, IntPtr returned);
-        [DllImport("kernel32.dll")] static extern void DeleteProcThreadAttributeList(IntPtr list);
-        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
-        public static int Start(string binary, string arguments, string directory, string stdout, string stderr) {
-            var security = new Security { Size = Marshal.SizeOf<Security>(), Inherit = 1 };
-            var handles = new IntPtr[3];
-            IntPtr attributes = IntPtr.Zero, values = IntPtr.Zero;
-            bool initialized = false;
-            try {
-                handles[0] = CreateFile("NUL", 0x80000000, 3, ref security, 3, 0x80, IntPtr.Zero);
-                handles[1] = CreateFile(stdout, 0x40000000, 3, ref security, 1, 0x80, IntPtr.Zero);
-                handles[2] = CreateFile(stderr, 0x40000000, 3, ref security, 1, 0x80, IntPtr.Zero);
-                foreach (var handle in handles) if (handle == new IntPtr(-1)) throw new Win32Exception();
-                IntPtr size = IntPtr.Zero;
-                InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
-                attributes = Marshal.AllocHGlobal(size);
-                if (!InitializeProcThreadAttributeList(attributes, 1, 0, ref size)) throw new Win32Exception();
-                initialized = true;
-                values = Marshal.AllocHGlobal(3 * IntPtr.Size);
-                Marshal.Copy(handles, 0, values, 3);
-                if (!UpdateProcThreadAttribute(attributes, 0, new IntPtr(0x20002), values, new IntPtr(3 * IntPtr.Size), IntPtr.Zero, IntPtr.Zero)) throw new Win32Exception();
-                var startup = new StartupEx { Attributes = attributes, Info = new Startup {
-                    Size = Marshal.SizeOf<StartupEx>(), Flags = 0x100, Input = handles[0], Output = handles[1], Error = handles[2] } };
-                if (!CreateProcess(binary, new StringBuilder("\"" + binary + "\" " + arguments), IntPtr.Zero, IntPtr.Zero, true,
-                    0x00080208, IntPtr.Zero, directory, ref startup, out var process)) throw new Win32Exception();
-                CloseHandle(process.Thread); CloseHandle(process.Process);
-                return process.Id;
-            } finally {
-                if (initialized) DeleteProcThreadAttributeList(attributes);
-                if (attributes != IntPtr.Zero) Marshal.FreeHGlobal(attributes);
-                if (values != IntPtr.Zero) Marshal.FreeHGlobal(values);
-                foreach (var handle in handles) if (handle != IntPtr.Zero && handle != new IntPtr(-1)) CloseHandle(handle);
-            }
-        }
-    }
-}
-'@
-        }
-        $quoted = foreach ($argument in $Arguments) {
-            '"' + ([regex]::Replace([regex]::Replace($argument, '(\\*)"', '$1$1\"'), '(\\+)$', '$1$1')) + '"'
-        }
-        $processId = [DD.DetachedApplication]::Start($Binary, ($quoted -join ' '), $Directory, $stdout, $stderr)
-        $started = [DateTime]::UtcNow.ToString('o')
-    }
-    else {
-        foreach ($tool in @('setsid','nohup')) { if (-not (Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue)) { Stop-DD "Persistent launch requires $tool." 3 } }
-        $shell = 'out=$1; err=$2; shift 2; nohup setsid "$@" </dev/null >"$out" 2>"$err" & echo $!'
-        $result = Invoke-DDProcess /bin/sh (@('-c', $shell, 'dd-launch', $stdout, $stderr, $Binary) + $Arguments) $Directory 10
-        if ($result.stdout.Trim() -notmatch '^[0-9]+$') { Stop-DD 'Could not identify the launched process.' 1 }
-        $processId = [int]$result.stdout.Trim()
-        $started = [DateTime]::UtcNow.ToString('o')
-    }
-    return @{ status = 'started'; pid = $processId; startedAt = $started; executable = $Binary; stdoutLog = $stdout; stderrLog = $stderr }
 }
 
 function Invoke-DDTests([string]$Root, $Manifest, [string]$Config, $Options, $Applications) {

@@ -6,6 +6,33 @@ target_compile_features(iw_imaging INTERFACE cxx_std_20)
 target_link_libraries(iw_imaging INTERFACE
     libdesktop::core libdesktop::platform libfiles::libfiles)
 
+add_test(NAME imagewalker-boundary COMMAND "${CMAKE_COMMAND}"
+    "-DIW_SOURCE_DIR=${PROJECT_SOURCE_DIR}" -P
+    "${PROJECT_SOURCE_DIR}/tests/imaging/check-boundary.cmake")
+set_tests_properties(imagewalker-boundary PROPERTIES TIMEOUT 120
+    LABELS "imagewalker-imaging;iw20;iw22;iw23;iw30;headless")
+
+if(NOT WIN32)
+    # The historical adapters serve the 2.x releases, which are Windows applications, so Linux
+    # checks the modern contracts alone.
+    add_executable(imagewalker_imaging_tests "${PROJECT_SOURCE_DIR}/tests/imaging/test.cpp")
+    target_link_libraries(imagewalker_imaging_tests PRIVATE iw_imaging iw::tiff)
+    target_compile_options(imagewalker_imaging_tests PRIVATE -Wall -Wextra)
+    add_test(NAME imagewalker-imaging COMMAND imagewalker_imaging_tests)
+    set_tests_properties(imagewalker-imaging PROPERTIES TIMEOUT 120
+        LABELS "imagewalker-imaging;iw30;headless")
+
+    add_executable(imagewalker_headers_tests
+        "${PROJECT_SOURCE_DIR}/tests/imaging/header-main.cpp"
+        "${PROJECT_SOURCE_DIR}/tests/imaging/header-other.cpp")
+    target_link_libraries(imagewalker_headers_tests PRIVATE iw_imaging)
+    target_compile_options(imagewalker_headers_tests PRIVATE -Wall -Wextra)
+    add_test(NAME imagewalker-headers COMMAND imagewalker_headers_tests)
+    set_tests_properties(imagewalker-headers PROPERTIES TIMEOUT 120
+        LABELS "imagewalker-imaging;iw30;headless")
+    return()
+endif()
+
 add_library(iw_legacy INTERFACE)
 target_include_directories(iw_legacy INTERFACE
     "${PROJECT_SOURCE_DIR}/include/iw/legacy")
@@ -42,10 +69,4 @@ set_source_files_properties(
     PROPERTIES COMPILE_OPTIONS "/permissive;/wd4996;/wd4100;/wd4239")
 add_test(NAME imagewalker-headers COMMAND imagewalker_headers_tests)
 set_tests_properties(imagewalker-headers PROPERTIES TIMEOUT 120
-    LABELS "imagewalker-imaging;iw20;iw22;iw23;iw30;headless")
-
-add_test(NAME imagewalker-boundary COMMAND "${CMAKE_COMMAND}"
-    "-DIW_SOURCE_DIR=${PROJECT_SOURCE_DIR}" -P
-    "${PROJECT_SOURCE_DIR}/tests/imaging/check-boundary.cmake")
-set_tests_properties(imagewalker-boundary PROPERTIES TIMEOUT 120
     LABELS "imagewalker-imaging;iw20;iw22;iw23;iw30;headless")

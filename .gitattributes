@@ -5,3 +5,4 @@
 /tools/test_icon.py text eol=lf
 /tools/iconlib.py -text linguist-vendored
 /src30/Res/ImageWalker.ico -text
+/src30/Res/app-icon.bmp -text

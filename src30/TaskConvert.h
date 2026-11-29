@@ -36,10 +36,14 @@ namespace iw
 	public:
 		using TaskView::TaskView;
 		std::wstring title() const override { return L"Convert or Resize"; }
+		icon_index icon() const override { return icon_index::convert; }
+		std::wstring heading() const override { return L"Convert"; }
 		void set_initial_destination(std::filesystem::path folder);
 
 	protected:
 		std::wstring run_label() const override { return L"Convert"; }
+		std::wstring description() const override;
+		std::wstring selection_summary() const override;
 		void build_controls() override;
 		std::vector<Column> review_columns() const override;
 		tasks::TaskRunner::AnalyzeFunction make_analyzer() override;
@@ -58,11 +62,11 @@ namespace iw
 	private:
 		convert::Settings read_settings() const;
 		// Quality and the dimension limit only redraw the Changes column; format, destination and
-		// policy need a fresh filesystem analysis.
+		// policy need a fresh filesystem analysis. Shows the chosen format's own options alone, as Diffractor's.
 		void refresh_changes();
 
 		std::filesystem::path destination_;
 		std::vector<files::ImageSaveFormat> formats_;
-		platform::TextInputPtr limitInput_;
+		ui::TextFieldPtr limitInput_;
 	};
 }

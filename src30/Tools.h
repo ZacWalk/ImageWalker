@@ -19,7 +19,7 @@ namespace iw::tools
 		std::wstring name;
 		std::filesystem::path executable;
 		std::wstring invoke;                  // template using {exe-path} and {item-path}
-		std::vector<std::wstring> extensions; // lowercase, with the leading dot
+		std::vector<std::wstring> extensions{}; // lowercase, with the leading dot
 		files::ItemKind group{files::ItemKind::other};
 		bool hasGroup{};
 	};
@@ -28,9 +28,9 @@ namespace iw::tools
 	{
 		std::wstring exe;
 		std::wstring invoke;
-		std::wstring extensions;
-		std::wstring group;
-		std::wstring text;
+		std::wstring extensions{};
+		std::wstring group{};
+		std::wstring text{};
 	};
 
 	struct Configuration
@@ -53,7 +53,8 @@ namespace iw::tools
 	files::ItemKind parse_group(std::wstring_view text, bool& hasGroup);
 
 	// Scans the configured roots to a bounded depth and keeps only executables the configuration
-	// names, matched case-insensitively on the base name. Once stop is requested it returns
+	// names, matched case-insensitively on the base name. It reports a relative root or an unknown
+	// group, never a root or a tool this computer lacks. Once stop is requested it returns
 	// nothing and reports nothing: no tool was looked for in full.
 	std::vector<InstalledTool> discover(const Configuration& configuration, size_t maximumDepth = 4,
 	                                    std::vector<std::wstring>* issues = nullptr, const std::stop_token& stop = {});
@@ -64,11 +65,12 @@ namespace iw::tools
 	std::vector<const InstalledTool*> tools_for(const std::vector<InstalledTool>& installed,
 	                                            std::span<const std::filesystem::path> paths);
 
-	// Expands the launch template. The executable is always the discovered path, never text from
-	// the configuration, and every path is quoted.
-	std::wstring build_arguments(const InstalledTool& tool, const std::filesystem::path& item);
+	// The arguments the launch template gives the tool after its own name, each a word of the template with its
+	// placeholders filled in: the executable is always the discovered path, never text from the configuration, and
+	// each selected item is an argument of its own. Nothing is quoted, since each goes to the tool as it is.
+	std::vector<std::wstring> build_arguments(const InstalledTool& tool, const std::filesystem::path& item);
 	bool accepts_multiple_items(const InstalledTool& tool);
-	std::wstring build_arguments(const InstalledTool& tool, std::span<const std::filesystem::path> items);
+	std::vector<std::wstring> build_arguments(const InstalledTool& tool, std::span<const std::filesystem::path> items);
 
 	class ToolTable
 	{
@@ -76,12 +78,15 @@ namespace iw::tools
 		// Reads and discovers. Safe to call on a worker; the caller marshals the result.
 		void load(const std::filesystem::path& configurationFile, const std::stop_token& stop = {});
 		const std::vector<InstalledTool>& installed() const { return installed_; }
+		// Faults in the configuration itself; a tool or search folder this computer lacks is not one.
 		const std::vector<std::wstring>& issues() const { return issues_; }
+		// The problems, then the tools found and those not found on this computer.
 		std::wstring issue_summary() const;
 		void set_installed(std::vector<InstalledTool> installed) { installed_ = std::move(installed); }
 
 	private:
 		std::vector<InstalledTool> installed_;
 		std::vector<std::wstring> issues_;
+		std::vector<std::wstring> missing_;
 	};
 }

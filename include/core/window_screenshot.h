@@ -116,9 +116,10 @@ namespace iw::screenshot
 		if (!surface.previous || surface.previous == HGDI_ERROR || !PrintWindow(window, surface.dc, renderFullContent))
 			return false;
 		GdiFlush();
-		const libfiles::image_view image{static_cast<const std::uint8_t*>(pixels), static_cast<std::size_t>(width) * 4,
-		                                 static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height)};
-		return write_new(output, libfiles::encode_png(image, 1, {}).data);
+		const libfiles::image_view image{static_cast<const std::uint8_t*>(pixels),
+		                                 static_cast<std::ptrdiff_t>(width) * 4, width, height};
+		const auto png = libfiles::encode_png(image, {});
+		return png && write_new(output, png->data);
 	}
 
 	class Timer

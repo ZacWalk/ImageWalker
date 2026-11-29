@@ -69,23 +69,14 @@ foreach(path IN LISTS app_headers)
     endif()
 endforeach()
 
-# IW30's active presentation boundary is libdesktop's ui/render layers. Retired
-# Win32/GDI implementations must not remain in source (even behind #if 0),
-# because they are routinely re-enabled by an accidental merge conflict.
-foreach(path IN ITEMS
-    "${source}/src30/Platform.cpp"
-    "${source}/src30/PlatformChrome.cpp"
-    "${source}/src30/PlatformDialog.cpp"
-    "${source}/src30/PlatformShellTree.cpp")
-    if(EXISTS "${path}")
-        file(READ "${path}" text)
-        if(text MATCHES "WinWindowFrame|WinDrawContext|Retired native frame/draw implementation" OR
-           text MATCHES "Retired hidden HWND dispatcher" OR
-           text MATCHES "Retained only as a historical reference")
-            message(FATAL_ERROR "IW30 retains a retired private Win32 GUI implementation: ${path}")
-        endif()
-    endif()
-endforeach()
+# IW30 is written on libdesktop and libfiles directly: its windows, panes, bars,
+# dialogs and agent session are libdesktop's. A private adapter layer between
+# them and the application must not come back.
+file(GLOB iw30_adapters "${source}/src30/Platform*" "${source}/src30/AgentPlatform*"
+    "${source}/src30/AgentSession*" "${source}/src30/TestUiPlatform*")
+if(iw30_adapters)
+    message(FATAL_ERROR "IW30 has a private platform adapter layer again: ${iw30_adapters}")
+endif()
 
 # IW30 draws its folder tree, text fields and video through libdesktop; a native
 # control window or MFPlay's video window must not come back.

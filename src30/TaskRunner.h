@@ -4,6 +4,9 @@
 #pragma once
 
 #include "TaskModel.h"
+#include "Work.h"
+
+#include <libdesktop/platform.h>
 
 #include <atomic>
 #include <cstdint>
@@ -25,25 +28,25 @@ namespace iw::tasks
 	{
 		// Runs on the worker immediately before a row acts. False refuses that row, so a row whose
 		// disk state changed since Review is never written.
-		std::function<bool(TaskRow&)> revalidate;
+		std::function<bool(TaskRow&)> revalidate{};
 
 		// Performs one row. Throwing fails that row and nothing else. The row may set its own
 		// state, which is then left alone.
-		std::function<void(TaskRow&)> act;
+		std::function<void(TaskRow&)> act{};
 
-		ProgressFunction progress;
-		RowProgressFunction rowProgress;
+		ProgressFunction progress{};
+		RowProgressFunction rowProgress{};
 		// Completes worker-owned staging before results are published, including on cancellation.
 		// Recovery failures should classify their affected rows here.
-		std::function<void(TaskPlan&)> finish;
+		std::function<void(TaskPlan&)> finish{};
 
 		// Mutable paths include absent destinations. Rename protects the whole plan before
 		// staging so a cycle cannot destroy an original before its own row is reached.
-		std::wstring undoLabel;
-		std::function<std::vector<std::filesystem::path>(const TaskRow&)> undoPaths;
+		std::wstring undoLabel{};
+		std::function<std::vector<std::filesystem::path>(const TaskRow&)> undoPaths{};
 		// Optional exact mutations of the just-completed row. Omission means every undoPath
 		// was changed; staged operations supply this to avoid accepting edits to older outputs.
-		std::function<std::vector<std::filesystem::path>(const TaskRow&)> undoMutatedPaths;
+		std::function<std::vector<std::filesystem::path>(const TaskRow&)> undoMutatedPaths{};
 		bool undoAllBeforeRun{};
 		// Record only explicitly reported mutations when a row fails partway through.
 		bool undoPartial{};
@@ -66,17 +69,11 @@ namespace iw::tasks
 			running
 		};
 
-		// Both members default to the platform queues. Tests replace them to control ordering.
-		struct Dispatcher
-		{
-			std::function<bool(std::function<void()>)> background;
-			std::function<bool(std::function<void()>)> ui;
-		};
-
 		using AnalyzeFunction = std::function<TaskPlan(const std::stop_token&, const ProgressFunction&)>;
 
-		TaskRunner();
-		explicit TaskRunner(Dispatcher dispatcher);
+		// Work runs where the executor says - by default on the task queue, reporting on the UI thread; a test's, to
+		// control ordering. One without both of its members runs nothing.
+		explicit TaskRunner(::platform::executor executor = work::executor(work::Queue::task));
 		~TaskRunner();
 		TaskRunner(const TaskRunner&) = delete;
 		TaskRunner& operator=(const TaskRunner&) = delete;
@@ -106,7 +103,7 @@ namespace iw::tasks
 			std::uint64_t generation{};
 			Phase phase{Phase::idle};
 			// Held by the job, not read through the runner, so a worker never dereferences it.
-			std::function<bool(std::function<void()>)> postUi;
+			std::function<bool(std::function<void()>)> foreground;
 		};
 
 		// Lets a completion posted from a worker discover that its runner has gone.
@@ -117,7 +114,7 @@ namespace iw::tasks
 		bool accepts(const std::shared_ptr<Job>& job) const;
 		void complete(const std::shared_ptr<Job>& job);
 
-		Dispatcher dispatcher_;
+		::platform::executor executor_;
 		Guard alive_;
 		std::shared_ptr<Job> job_;
 		std::atomic<std::uint64_t> generation_{1};

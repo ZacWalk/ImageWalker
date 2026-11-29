@@ -9,7 +9,7 @@
 #include "iw/imaging/Codec.h"
 #include "iw/imaging/Geometry.h"
 #include "iw/imaging/WebPCodec.h"
-#include <iw/imaging/detail/PlatformFileStream.h>
+#include <iw/imaging/detail/FileStream.h>
 
 #include <libdesktop/platform.h>
 #include <libfiles/document.h>
@@ -194,18 +194,24 @@ namespace iw::imaging
 			}
 		}
 
+		inline bool can_encode(const libfiles::image_format format)
+		{
+			return format == libfiles::image_format::webp ? libfiles::supports(libfiles::encode_format::webp)
+			                                             : libfiles::can_encode_document(format);
+		}
+
 		inline void add_source_metadata(libfiles::decoded_document& destination, const std::filesystem::path& source,
 		                                const CarryMetadata carry, std::vector<std::wstring>& warnings,
 		                                std::vector<std::uint8_t>* jpeg_header)
 		{
 			if (carry == CarryMetadata::none || source.empty()) return;
-			PlatformFileStream input(source);
-			if (!input.is_open())
+			const auto input = open_file_stream(source);
+			if (!input)
 			{
 				warnings.emplace_back(L"The metadata source could not be opened; saved pixels only.");
 				return;
 			}
-			libfiles::reader reader(input);
+			libfiles::reader reader(*input);
 			const auto scanned = libfiles::scan(reader);
 			if (jpeg_header && carry == CarryMetadata::all && scanned.format == libfiles::image_format::jpeg)
 			{
@@ -346,16 +352,23 @@ namespace iw::imaging
 		                                                                           : PixelDecoder::wic;
 	}
 
+	namespace detail
+	{
+		inline bool platform_dimensions(const std::filesystem::path& path, int& width, int& height)
+		{
+			using namespace codec_detail;
+			const auto probe = ::platform::probe_image_file(core_path(path));
+			if (!probe || probe->width > INT_MAX || probe->height > INT_MAX) return false;
+			width = static_cast<int>(probe->width);
+			height = static_cast<int>(probe->height);
+			if (sideways(probe->orientation)) std::swap(width, height);
+			return true;
+		}
+	}
+
 	inline bool read_dimensions(const std::filesystem::path& path, int& width, int& height)
 	{
-		using namespace codec_detail;
-		if (detail::modern_native_dimensions(path, width, height)) return true;
-		const auto probe = ::platform::probe_image_file(core_path(path));
-		if (!probe || probe->width > INT_MAX || probe->height > INT_MAX) return false;
-		width = static_cast<int>(probe->width);
-		height = static_cast<int>(probe->height);
-		if (sideways(probe->orientation)) std::swap(width, height);
-		return true;
+		return detail::modern_native_dimensions(path, width, height) || detail::platform_dimensions(path, width, height);
 	}
 
 	inline int read_orientation(const std::filesystem::path& path)
@@ -528,7 +541,7 @@ namespace iw::imaging
 		for (const auto format : {ImageSaveFormat::png, ImageSaveFormat::jpeg, ImageSaveFormat::bmp,
 		                          ImageSaveFormat::tiff, ImageSaveFormat::webp})
 		{
-			if (const auto native = image_format(format); native && libfiles::can_encode_document(*native))
+			if (const auto native = image_format(format); native && can_encode(*native))
 				result.push_back(format);
 		}
 		return result;
@@ -572,6 +585,12 @@ namespace iw::imaging
 			result.message = L"Invalid or unsupported image encode request.";
 			return result;
 		}
+		if (!can_encode(*native))
+		{
+			result.error = ImageError::unsupported;
+			result.message = L"The requested encoder is unavailable.";
+			return result;
+		}
 
 		try
 		{
@@ -588,12 +607,6 @@ namespace iw::imaging
 					result.error = ImageError::encode_failed;
 					result.message = L"The WebP temporary output could not be written.";
 				}
-				return result;
-			}
-			if (!libfiles::can_encode_document(*native))
-			{
-				result.error = ImageError::unsupported;
-				result.message = L"The requested native encoder is unavailable.";
 				return result;
 			}
 			std::vector<std::uint8_t> jpeg_header;

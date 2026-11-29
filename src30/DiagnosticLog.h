@@ -1,45 +1,15 @@
+// ImageWalker by Zac Walker
+// ImageWalker's diagnostics: lines in libdesktop's log of the run, which it keeps beside the executable with the last
+// run's as .previous.log, and on an attached console.
+
 #pragma once
 
-#include <filesystem>
-#include <memory>
 #include <string_view>
-#include <system_error>
 
 namespace iw::diagnostics
 {
-	class LogFile
-	{
-	public:
-		LogFile();
-		~LogFile();
-		LogFile(const LogFile&) = delete;
-		LogFile& operator=(const LogFile&) = delete;
-		std::error_code open(const std::filesystem::path& path);
-		std::error_code write(std::wstring_view text);
-		void close();
-
-	private:
-		struct Impl;
-		std::unique_ptr<Impl> impl_;
-	};
-
-	std::filesystem::path log_path(std::error_code& error);
-	LogFile& run_log();
-
-	// Opens the latest-run log at path. When another live run holds it, which this
-	// run must not truncate, opens <stem>-<processId><ext> beside it instead.
-	std::error_code open_run_log(LogFile& log, const std::filesystem::path& path, unsigned long processId);
-
-	class Session
-	{
-	public:
-		Session();
-		~Session();
-		Session(const Session&) = delete;
-		Session& operator=(const Session&) = delete;
-		const std::error_code& error() const { return error_; }
-
-	private:
-		std::error_code error_;
-	};
+	// Writes text to the run's log, a line of the log for each of its lines, and to an attached console: stdout, or
+	// stderr while an agent session keeps stdout for its protocol.
+	void write(std::wstring_view text);
+	void console_to_stderr(bool stderrOnly);
 }

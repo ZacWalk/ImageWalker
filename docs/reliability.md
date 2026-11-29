@@ -8,11 +8,11 @@ interaction.
 - Encoders write beside the destination through `IW::CFileTemp`. A caller
   commits successful output explicitly with `Close`; destruction aborts
   incomplete output. A new destination is published without replacing any
-  existing item, even if it appeared after preview or confirmation.
-- Batch operations, including Sync and Batch Rename, create new files only.
-  Save As also requires a new name. An explicit single-photo Save checks that
-  the loaded original is still current and retains it under an unused
-  `-original` name before publishing the edit.
+  existing item, even one that appeared after preview or confirmation.
+- Batch operations, including Convert and Batch Rename, create new files only,
+  and Save As requires a new name. An explicit single-photo Save checks that the
+  loaded original is still current and keeps it under an unused `-original`
+  name before publishing the edit.
 - A deliberate move or single-item rename must not overwrite an existing
   destination. Delete requests the Recycle Bin rather than permanent deletion.
 
@@ -37,8 +37,8 @@ interaction.
 - Metadata that cannot be represented losslessly, such as JPEG APP13 chains and
   unsupported structures, is kept as opaque bytes, never reconstructed lossily.
   ImageWalker 3.0 carries a JPEG's metadata segments byte for byte, correcting
-  values in place; EXIF it cannot follow is dropped rather than left stating
-  the old orientation.
+  values in place; EXIF it cannot follow is dropped rather than left stating the
+  old orientation.
 - Other native upright saves use libfiles' metadata normalization. If existing
   EXIF or XMP cannot be verified or corrected, encoding fails before
   publication.
@@ -54,8 +54,8 @@ interaction.
 - Claimed-item state is released on success, failure, cancellation and stale
   completion.
 - Escape cancels a choice dialog; it never accepts a destructive alternative
-  such as Don't Save or Replace. A folder scan failure is an error, not an
-  empty folder.
+  such as Don't Save or Replace. A folder scan failure is an error, not an empty
+  folder.
 - Thumbnail identity distinguishes complete shell items even when their hashes
   collide, and a directory refresh invalidates outstanding thumbnail work.
 - A failed directory notification disarms the watch instead of producing a
@@ -74,5 +74,4 @@ Compressed Undo streams report consumed input bytes and zero-length transfers
 consistently. Cover search negation and self-assignment in each 2.x suite. For
 ImageWalker 3.0, also test reviewed writes, identity changes, cancellation,
 rename copies and sidecars, edit previews, saves and backups, all eight
-orientations, carried and corrected metadata including malformed EXIF, and
-Sync collection settings.
+orientations, and carried and corrected metadata including malformed EXIF.

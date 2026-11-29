@@ -2,13 +2,18 @@
 // Implements the folder tree's lazily listed model and draws it through libdesktop's render context.
 
 #include "FolderTree.h"
+#include "DesktopServices.h"
+#include "DiagnosticLog.h"
+#include "Icons.h"
 #include "Paths.h"
-#include "Platform.h"
+#include "Theme.h"
+#include "Work.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <format>
 #include <limits>
 
 namespace iw::folders
@@ -34,18 +39,19 @@ namespace iw::folders
 		using Node = FolderTreeModel::Node;
 
 		// Windows names a folder without regard to case or a separator after it, but a drive's root keeps one.
-		std::wstring_view trimmed(const std::filesystem::path& path)
+		std::basic_string_view<std::filesystem::path::value_type> trimmed(const std::filesystem::path& path)
 		{
-			std::wstring_view text = path.native();
-			while (text.size() > 1 && (text.back() == L'\\' || text.back() == L'/') &&
-			       !(text.size() == 3 && text[1] == L':'))
+			std::basic_string_view<std::filesystem::path::value_type> text = path.native();
+			while (text.size() > 1 &&
+			       (text.back() == std::filesystem::path::preferred_separator || text.back() == '/') &&
+			       !(text.size() == 3 && text[1] == ':'))
 				text.remove_suffix(1);
 			return text;
 		}
 
 		bool same_folder(const std::filesystem::path& left, const std::filesystem::path& right)
 		{
-			return paths::iequals(trimmed(left), trimmed(right));
+			return paths::equal_native(trimmed(left), trimmed(right));
 		}
 
 		bool holds(const std::filesystem::path& folder, const std::filesystem::path& candidate)
@@ -294,68 +300,13 @@ namespace iw::folders
 			return core::color(core::rgba(value.r, value.g, value.b, value.a));
 		}
 
-		// A glyph scaled to size, averaged with its alpha premultiplied so the transparent pixels around it -
-		// white in the folder bitmap - leave no fringe.
-		core::surface_ptr scaled_glyph(const platform::BitmapResource& image, const core::recti source, const int size)
-		{
-			if (size <= 0 || source.is_empty() || source.left < 0 || source.top < 0 ||
-			    source.right > image.size.width || source.bottom > image.size.height ||
-			    image.pixels.size() < static_cast<size_t>(image.size.width) * image.size.height)
-				return {};
-			auto surface = std::make_shared<core::surface>();
-			surface->alloc({size, size}, core::texture_format::ARGB);
-			const double stepX = static_cast<double>(source.width()) / size;
-			const double stepY = static_cast<double>(source.height()) / size;
-			for (int y = 0; y < size; ++y)
-			{
-				auto* row = reinterpret_cast<std::uint32_t*>(surface->pixels_line(y));
-				const double top = source.top + y * stepY;
-				const double bottom = top + stepY;
-				for (int x = 0; x < size; ++x)
-				{
-					const double left = source.left + x * stepX;
-					const double right = left + stepX;
-					std::array<double, 4> sum{};
-					double area = 0;
-					const int lastY = (std::min)(static_cast<int>(std::ceil(bottom)), source.bottom);
-					const int lastX = (std::min)(static_cast<int>(std::ceil(right)), source.right);
-					for (int sy = static_cast<int>(top); sy < lastY; ++sy)
-					{
-						const double height = (std::min)(bottom, sy + 1.0) - (std::max)(top, static_cast<double>(sy));
-						for (int sx = static_cast<int>(left); sx < lastX; ++sx)
-						{
-							const double weight = height * ((std::min)(right, sx + 1.0) -
-							                                (std::max)(left, static_cast<double>(sx)));
-							if (weight <= 0) continue;
-							const auto pixel = image.pixels[static_cast<size_t>(sy) * image.size.width + sx];
-							const double alpha = (pixel >> 24) * weight;
-							sum[0] += alpha;
-							for (size_t channel = 1; channel < 4; ++channel)
-								sum[channel] += ((pixel >> (24 - 8 * channel)) & 0xff) * alpha;
-							area += weight;
-						}
-					}
-					std::uint32_t value = 0;
-					if (sum[0] > 0 && area > 0)
-					{
-						value = static_cast<std::uint32_t>(std::lround((std::min)(255.0, sum[0] / area))) << 24;
-						for (size_t channel = 1; channel < 4; ++channel)
-							value |= static_cast<std::uint32_t>(std::lround((std::min)(255.0, sum[channel] / sum[0])))
-							         << (24 - 8 * channel);
-					}
-					row[x] = value;
-				}
-			}
-			return surface;
-		}
-
 		std::wstring fitted_label(render::draw_context& dc, const render::font_face font, const std::wstring& label,
 		                          const int width)
 		{
 			const auto measure = [&dc, font](const std::wstring_view text)
 			{
 				return dc
-				    .measure_text(::core::utf16_to_utf8(text), font, render::text_style::single_line,
+				    .measure_text(desktop::utf8(text), font, render::text_style::single_line,
 				                  (std::numeric_limits<int>::max)() / 4)
 				    .cx;
 			};
@@ -418,6 +369,16 @@ namespace iw::folders
 		return model_.rows()[hit.row].folder->path;
 	}
 
+	core::recti FolderTreeView::row_bounds(const size_t row) const
+	{
+		const auto& rows = model_.rows();
+		if (row >= rows.size()) return {};
+		const int top = padding_ + static_cast<int>(row) * rowHeight_ - _scroll_offset.y;
+		// Past the expander, where a press selects the folder rather than opening or closing it.
+		const int left = (std::min)(_view_extent.cx - 1, padding_ + (rows[row].depth + 1) * indent_);
+		return {left, top, _view_extent.cx, top + rowHeight_};
+	}
+
 	void FolderTreeView::on_placed(render::measure_context& mc)
 	{
 		update_metrics(mc);
@@ -429,11 +390,11 @@ namespace iw::folders
 	void FolderTreeView::paint(render::draw_context& dc, const bool focused) const
 	{
 		const auto client = client_rect();
-		const auto background = to_core(platform::system_color(platform::SystemColor::window));
+		const auto background = to_core(theme::color_of(theme::Role::window));
 		auto& theme = tree_theme();
-		theme.handle = platform::system_color(platform::SystemColor::scrollbar).pack();
-		theme.handle_hover = platform::system_color(platform::SystemColor::shadow).pack();
-		theme.handle_tracking = platform::system_color(platform::SystemColor::highlight).pack();
+		theme.handle = theme::color_of(theme::Role::scrollbar).pack();
+		theme.handle_hover = theme::color_of(theme::Role::shadow).pack();
+		theme.handle_tracking = theme::color_of(theme::Role::highlight).pack();
 		dc.draw_rect(client, background);
 		const auto& rows = model_.rows();
 		if (rowHeight_ <= 0 || rows.empty())
@@ -442,9 +403,9 @@ namespace iw::folders
 			return;
 		}
 		const auto selected = model_.selected_row();
-		const auto text = to_core(platform::system_color(platform::SystemColor::windowText));
-		const auto highlightText = to_core(platform::system_color(platform::SystemColor::highlightText));
-		const auto expander = to_core(platform::system_color(platform::SystemColor::grayText));
+		const auto text = to_core(theme::color_of(theme::Role::windowText));
+		const auto highlightText = to_core(theme::color_of(theme::Role::highlightText));
+		const auto expander = to_core(theme::color_of(theme::Role::grayText));
 		const int lineHeight = dc.text_line_height(font_);
 		const int textRight = client.right - padding_ -
 		                      (_vscroll.can_scroll() ? _vscroll.thumb_thickness() + _vscroll.edge_margin() * 2 : 0);
@@ -458,10 +419,9 @@ namespace iw::folders
 			const bool isSelected = selected && *selected == index;
 			const bool emphasised = isSelected && focused;
 			if (isSelected)
-				dc.draw_rect(line, to_core(platform::system_color(emphasised ? platform::SystemColor::highlight
-				                                                             : platform::SystemColor::checked)));
+				dc.draw_rect(line, to_core(theme::color_of(emphasised ? theme::Role::highlight : theme::Role::checked)));
 			else if (static_cast<int>(index) == hot_)
-				dc.draw_rect(line, to_core(platform::system_color(platform::SystemColor::hover)));
+				dc.draw_rect(line, to_core(theme::color_of(theme::Role::hover)));
 
 			const int x = padding_ + row.depth * indent_;
 			const int middle = top + rowHeight_ / 2;
@@ -481,14 +441,22 @@ namespace iw::folders
 
 			const core::recti icon{x + indent_, middle - iconSize_ / 2, x + indent_ + iconSize_,
 			                       middle - iconSize_ / 2 + iconSize_};
-			if (const auto& texture = glyph(dc, row.folder->drive))
-				dc.draw_texture(texture, icon, 1.0f, render::texture_sampler::bilinear);
+			const auto glyph = ::ui::icon_to_utf8(row.folder->drive ? icon_index::hard_drive
+			                                      : row.expanded    ? icon_index::folder_open
+			                                                        : icon_index::folder);
+			const auto glyphExtent = dc.measure_text(glyph, render::font_face::icons, render::text_style::single_line,
+			                                         icon.width() * 2);
+			const core::pointi glyphAt{icon.left + (icon.width() - glyphExtent.cx) / 2,
+			                           icon.top + (icon.height() - glyphExtent.cy) / 2};
+			dc.draw_text(glyph, {glyphAt.x, glyphAt.y, glyphAt.x + glyphExtent.cx, glyphAt.y + glyphExtent.cy},
+			             render::font_face::icons, render::text_style::single_line, emphasised ? highlightText : text,
+			             core::color(0, 0, 0, 0));
 
 			const int left = icon.right + padding_;
 			if (left >= textRight) continue;
 			const auto label = fitted_label(dc, font_, row.folder->label, textRight - left);
 			const int textTop = middle - lineHeight / 2;
-			dc.draw_text(::core::utf16_to_utf8(label), {left, textTop, textRight, textTop + lineHeight}, font_,
+			dc.draw_text(desktop::utf8(label), {left, textTop, textRight, textTop + lineHeight}, font_,
 			             render::text_style::single_line, emphasised ? highlightText : text, core::color(0, 0, 0, 0));
 		}
 		draw_scrollbars(dc);
@@ -522,14 +490,15 @@ namespace iw::folders
 		return true;
 	}
 
-	void FolderTreeView::on_mouse_down(const core::pointi loc, const ::platform::key_state keys)
+	void FolderTreeView::on_pointer_down(const ::platform::pointer_event& e)
 	{
-		if (_vscroll.can_scroll() && loc.x >= _view_extent.cx - _vscroll.thumb_thickness() - _vscroll.edge_margin() * 2)
+		if (_vscroll.can_scroll() &&
+		    e.loc.x >= _view_extent.cx - _vscroll.thumb_thickness() - _vscroll.edge_margin() * 2)
 		{
-			view_base::on_mouse_down(loc, keys);
+			view_base::on_pointer_down(e);
 			return;
 		}
-		const auto hit = hit_test(loc);
+		const auto hit = hit_test(e.loc);
 		if (hit.part == Part::none) return;
 		const auto before = model_.selected_path();
 		if (hit.part == Part::expander) model_.toggle(hit.row);
@@ -538,23 +507,23 @@ namespace iw::folders
 		report_if_changed(before);
 	}
 
-	void FolderTreeView::on_mouse_move(const core::pointi loc, const bool captured)
+	void FolderTreeView::on_pointer_move(const ::platform::pointer_event& e)
 	{
-		view_base::on_mouse_move(loc, captured);
-		if (_vscroll._tracking) return;
-		const auto hit = hit_test(loc);
+		view_base::on_pointer_move(e);
+		if (_vscroll.tracking) return;
+		const auto hit = hit_test(e.loc);
 		const int hot = hit.part == Part::none ? -1 : static_cast<int>(hit.row);
 		if (hot == hot_) return;
 		hot_ = hot;
 		invalidate();
 	}
 
-	void FolderTreeView::on_double_click(const core::pointi loc, const ::platform::key_state keys)
+	void FolderTreeView::on_double_click(const ::platform::pointer_event& e)
 	{
-		const auto hit = hit_test(loc);
+		const auto hit = hit_test(e.loc);
 		if (hit.part != Part::folder)
 		{
-			on_mouse_down(loc, keys);
+			on_pointer_down(e);
 			return;
 		}
 		const auto before = model_.selected_path();
@@ -564,20 +533,20 @@ namespace iw::folders
 		report_if_changed(before);
 	}
 
-	void FolderTreeView::on_mouse_leave()
+	void FolderTreeView::on_pointer_leave(const ::platform::pointer_event& e)
 	{
-		view_base::on_mouse_leave();
+		view_base::on_pointer_leave(e);
 		if (hot_ < 0) return;
 		hot_ = -1;
 		invalidate();
 	}
 
-	bool FolderTreeView::on_wheel(const core::pointi, const int delta, const ::platform::key_state)
+	bool FolderTreeView::on_wheel(const ::platform::wheel_event& e)
 	{
-		if (delta == 0 || !_vscroll.can_scroll()) return false;
+		if (e.delta == 0 || !_vscroll.can_scroll()) return false;
 		const auto before = _scroll_offset;
 		// Three rows a notch, as a native tree scrolls.
-		scroll_to({0, _scroll_offset.y - delta * 3 * rowHeight_ / 120});
+		scroll_to({0, _scroll_offset.y - e.delta * 3 * rowHeight_ / 120});
 		return _scroll_offset != before;
 	}
 
@@ -588,13 +557,6 @@ namespace iw::folders
 		rows_changed();
 	}
 
-	void FolderTreeView::dispatch_event(const ::ui::element_event& event)
-	{
-		if (event.type != ::ui::element_event_type::free_graphics_resources) return;
-		folderGlyph_.reset();
-		driveGlyph_.reset();
-	}
-
 	void FolderTreeView::update_metrics(render::measure_context& mc)
 	{
 		scale_ = mc.scale_factor > 0 ? mc.scale_factor : 1.0;
@@ -602,16 +564,8 @@ namespace iw::folders
 		{
 			return (std::max)(1, static_cast<int>(std::lround(value * scale_)));
 		};
-		if (const auto font = platform::create_message_font(static_cast<unsigned int>(std::lround(96 * scale_)));
-		    font && *font)
-			font_ = static_cast<render::font_face>(font->native_handle());
-		const int icon = scaled(16);
-		if (icon != iconSize_)
-		{
-			folderGlyph_.reset();
-			driveGlyph_.reset();
-		}
-		iconSize_ = icon;
+		font_ = render::font_face::dialog;
+		iconSize_ = scaled(16);
 		indent_ = scaled(16);
 		padding_ = scaled(4);
 		rowHeight_ = (std::max)(mc.text_line_height(font_), iconSize_) + scaled(6);
@@ -658,27 +612,178 @@ namespace iw::folders
 		if (const auto selected = events_.selected) selected(*after);
 	}
 
-	const render::texture_ptr& FolderTreeView::glyph(render::draw_context& dc, const bool drive) const
+	std::vector<Folder> folder_roots()
 	{
-		auto& texture = drive ? driveGlyph_ : folderGlyph_;
-		if (texture) return texture;
-		core::surface_ptr surface;
-		if (drive)
+		std::vector<Folder> result;
+		// Windows' drives hold everything; elsewhere the home folder comes first and the root last.
+		constexpr bool driveLetters = std::filesystem::path::preferred_separator == L'\\';
+		if constexpr (!driveLetters)
 		{
-			// The drive tile of the toolbar strip; see platform::CommandBitmap.
-			constexpr int tile = 24;
-			const auto strip = platform::load_bitmap_resource(platform::BitmapAsset::toolbarSymbols);
-			const int left = static_cast<int>(platform::CommandBitmap::drive) * tile;
-			surface = scaled_glyph(strip, {left, 0, left + tile, tile}, iconSize_);
+			const auto home = ::platform::known_path(::platform::known_folder::home);
+			if (!home.is_empty()) result.push_back({::platform::to_stream_path(home), L"Home", true});
 		}
-		else
+		bool root = false;
+		for (const auto& drive : ::platform::scan_drives())
 		{
-			const auto folder = platform::load_bitmap_resource(platform::BitmapAsset::fileFolder);
-			surface = scaled_glyph(folder, {0, 0, folder.size.width, folder.size.height}, iconSize_);
+			if (drive.name == "/")
+			{
+				root = true;
+				continue;
+			}
+			auto path = ::platform::to_stream_path(core::folder_path(drive.name));
+			if (!result.empty() && paths::equal(path, result.front().path)) continue;
+			std::wstring label;
+			if constexpr (driveLetters)
+			{
+				const auto letter = path.root_name().wstring();
+				label = drive.vol_name.empty() ? letter : std::format(L"{} ({})", desktop::wide(drive.vol_name), letter);
+			}
+			else label = desktop::wide(drive.vol_name.empty() ? drive.name : drive.vol_name);
+			result.push_back({std::move(path), std::move(label), true});
 		}
-		if (!surface) return texture;
-		texture = dc.create_texture();
-		if (texture && texture->update(surface) == render::texture_update_result::failed) texture.reset();
-		return texture;
+		if (root) result.push_back({std::filesystem::path("/"), L"File System", true});
+		return result;
+	}
+
+	std::optional<std::vector<Folder>> list_subfolders(const std::filesystem::path& folder, const std::stop_token& stop)
+	{
+		const auto contents = ::platform::iterate_file_items(desktop::folder_path(folder), false);
+		if (!contents.success) return std::nullopt;
+		std::vector<Folder> result;
+		for (const auto& entry : contents.folders)
+		{
+			if (stop.stop_requested()) return std::nullopt;
+			if (entry.attributes.is_hidden) continue;
+			auto name = desktop::wide(entry.name.sv());
+			result.push_back({folder / name, std::move(name), false});
+		}
+		std::ranges::sort(result, [](const auto& left, const auto& right)
+		{ return paths::icompare(left.label, right.label) < 0; });
+		return result;
+	}
+
+	FolderPane::FolderPane(Events events) : events_(std::move(events)) {}
+
+	FolderPane::~FolderPane()
+	{
+		if (frame_) frame_->destroy();
+	}
+
+	bool FolderPane::create(const ::ui::frame_ptr& parent)
+	{
+		if (!parent) return false;
+		const auto weak = weak_from_this();
+		view_ = std::make_shared<FolderTreeView>(FolderTreeView::Events{[weak](const std::filesystem::path& folder)
+		{
+			const auto self = weak.lock();
+			if (const auto selected = self ? self->events_.selected : nullptr) selected(folder);
+		}, [weak](const std::filesystem::path& folder)
+		{
+			if (const auto self = weak.lock()) self->list(folder);
+		}});
+		auto style = theme::pane_style();
+		style.can_focus = false;
+		frame_ = parent->create_frame(weak, style);
+		if (!frame_ || frame_ == ::ui::no_frame())
+		{
+			frame_.reset();
+			return false;
+		}
+		refresh();
+		return true;
+	}
+
+	void FolderPane::reveal(const std::filesystem::path& path)
+	{
+		if (view_ && !path.empty()) view_->reveal(path);
+	}
+
+	void FolderPane::refresh()
+	{
+		const auto weak = weak_from_this();
+		const auto generation = ++rootsGeneration_;
+		work::queue(work::Queue::shell, [weak, generation]
+		{
+			auto drives = folder_roots();
+			::platform::run_ui([weak, generation, drives = std::move(drives)]() mutable
+			{
+				const auto self = weak.lock();
+				if (self && self->view_ && generation == self->rootsGeneration_) self->view_->set_roots(std::move(drives));
+			});
+		});
+	}
+
+	bool FolderPane::has_focus() const
+	{
+		return view_ && view_->has_focus();
+	}
+
+	void FolderPane::focus()
+	{
+		if (view_) view_->focus();
+	}
+
+	void FolderPane::list(const std::filesystem::path& folder)
+	{
+		const auto weak = weak_from_this();
+		work::queue(work::Queue::shell, [weak, folder]
+		{
+			const auto exiting = work::exit_token();
+			auto subfolders = list_subfolders(folder, exiting);
+			if (exiting.stop_requested()) return;
+			if (!subfolders) diagnostics::write(std::format(L"The folder tree could not list {}.\n", folder.wstring()));
+			::platform::run_ui(
+				[weak, folder, subfolders = std::move(subfolders).value_or(std::vector<Folder>{})]() mutable
+			{
+				if (const auto self = weak.lock(); self && self->view_) self->view_->listed(folder, std::move(subfolders));
+			});
+		});
+	}
+
+	void FolderPane::on_window_layout(render::measure_context& mc, const core::sizei extent, const bool is_minimized)
+	{
+		if (is_minimized || !view_) return;
+		view_->layout(mc, core::recti(extent));
+	}
+
+	void FolderPane::on_window_paint(render::draw_context& dc)
+	{
+		if (!frame_) return;
+		dc.clear(to_core(theme::color_of(theme::Role::window)));
+		if (view_) view_->render(dc, {});
+	}
+
+	void FolderPane::visit_elements(const std::function<void(const ::ui::element_ptr&, core::pointi)>& visit)
+	{
+		if (view_) visit(view_, {});
+	}
+
+	std::optional<std::filesystem::path> FolderPane::drop_target(const core::pointi loc) const
+	{
+		if (!view_) return std::nullopt;
+		// The selected folder takes a drop below the last one.
+		auto target = view_->folder_at(loc);
+		if (!target) target = view_->model().selected_path();
+		return target;
+	}
+
+	::platform::drop_effect FolderPane::drag_over(const ::platform::clipboard_data& data, const ::platform::key_state keys,
+	                                              const core::pointi loc)
+	{
+		if (!data.has_drop_files() || !drop_target(loc)) return ::platform::drop_effect::none;
+		return keys.shift ? ::platform::drop_effect::move : ::platform::drop_effect::copy;
+	}
+
+	::platform::drop_effect FolderPane::drag_drop(::platform::clipboard_data& data, const ::platform::key_state keys,
+	                                              const core::pointi loc)
+	{
+		const auto target = drop_target(loc);
+		if (!data.has_drop_files() || !target) return ::platform::drop_effect::none;
+		std::vector<std::filesystem::path> files;
+		for (const auto& path : data.drop_paths()) files.push_back(::platform::to_stream_path(path));
+		files = paths::outside_folder(files, *target);
+		if (files.empty()) return ::platform::drop_effect::none;
+		if (const auto dropped = events_.dropped) dropped(std::move(files), *target, keys.shift);
+		return keys.shift ? ::platform::drop_effect::move : ::platform::drop_effect::copy;
 	}
 }

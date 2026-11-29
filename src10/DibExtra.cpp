@@ -158,7 +158,8 @@ BOOL CDibScale::Scale(CDib& dibSrc, CSize sizeDst, CStatus* pStatus)
 			auto single = frame;
 			single.height = 1;
 			single.pixels = {dibSrc.GetBitmap(y), frame.stride};
-			libfiles::copy_bgra(single, row, frame.width, false);
+			if (const auto copied = libfiles::copy_bgra(single, row, frame.width, false); !copied)
+				throw std::invalid_argument(std::string(copied.message()));
 		};
 		unsigned first = UINT_MAX, second = UINT_MAX;
 		for (unsigned y = 0; y < result.Height(); ++y)

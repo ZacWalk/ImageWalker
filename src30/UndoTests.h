@@ -8,6 +8,7 @@
 #include "TaskRename.h"
 #include "TaskRunner.h"
 #include "TaskEdit.h"
+#include "TestSystem.h"
 
 #include <filesystem>
 #include <fstream>
@@ -15,21 +16,30 @@
 #include <stdexcept>
 #include <stop_token>
 #include <string>
-#include <windows.h>
 
 namespace iw::tests
 {
 	template <typename Reporter, typename EditorAccess = EditAccess> void test_undo(Reporter& reporter)
 	{
 		reporter.section(L"Application-wide session undo and retained originals");
-		GUID id{};
-		wchar_t text[40]{};
-		if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id, text, static_cast<int>(std::size(text))))
+		if (!system_fixtures::file_identities_known())
+		{
+			system_fixtures::skip_without_identities(L"Session undo");
+			return;
+		}
+		if (!system_fixtures::pinned_moves_known())
+		{
+			diagnostics::write(
+				L"[ SKIP ] Session undo: libdesktop does not rename a file by its pinning handle on this system\n");
+			return;
+		}
+		const auto text = files::unique_suffix();
+		if (text.empty())
 		{
 			reporter.check(false, L"the undo fixture obtains a unique name");
 			return;
 		}
-		const auto root = std::filesystem::current_path() / (std::wstring(L"undo-test-fixture-") + text);
+		const auto root = std::filesystem::current_path() / (L"undo-test-fixture-" + text);
 		if (!std::filesystem::create_directory(root))
 		{
 			reporter.check(false, L"the undo fixture is created in the project-owned working directory");
@@ -80,8 +90,13 @@ namespace iw::tests
 		reporter.check(report.restored == 1 && !report.failed && read(original) == "first edit",
 		               L"Undo restores the most recent replacement from its secured original");
 		report = history.undo();
-		reporter.check(report.restored == 1 && !report.failed && read(original) == "original" &&
-		                   std::filesystem::last_write_time(original) == originalTime,
+		// A file's time is kept in hundreds of nanoseconds, as Windows keeps it; what finer a Linux file system holds
+		// is not restored.
+		const auto restoredTime = std::filesystem::last_write_time(original);
+		const auto timeRestored = (restoredTime > originalTime ? restoredTime - originalTime
+		                                                       : originalTime - restoredTime) <
+		                          std::chrono::nanoseconds(100);
+		reporter.check(report.restored == 1 && !report.failed && read(original) == "original" && timeRestored,
 		               L"repeated Undo safely rebases copied identities and restores the original timestamp");
 		reporter.check(!history.can_undo() && !std::filesystem::is_empty(root / L"history"),
 		               L"completed history leaves its recovery copies on disk rather than evicting them");
@@ -307,11 +322,10 @@ namespace iw::tests
 		caseOptions.undoHistory = &caseHistory;
 		tasks::run_plan(casePlan, {}, caseOptions);
 		report = caseHistory.undo();
-		WIN32_FIND_DATAW foundName{};
-		const HANDLE foundCase = FindFirstFileW(casePath.c_str(), &foundName);
-		if (foundCase != INVALID_HANDLE_VALUE) FindClose(foundCase);
-		reporter.check(report.restored == 1 && foundCase != INVALID_HANDLE_VALUE &&
-		                   std::wstring(foundName.cFileName) == L"case.bin",
+		// Where names that differ only in case are one, the rename keeps its one name; elsewhere it made a second,
+		// and Undo restores both.
+		const size_t caseNames = system_fixtures::names_ignore_case() ? 1 : 2;
+		reporter.check(report.restored == caseNames && system_fixtures::stored_name(casePath) == L"case.bin",
 		               L"a case-only rename is not mistaken for an unchanged file and restores its original spelling");
 
 		undo::History bundleHistory(root / L"bundle-history");

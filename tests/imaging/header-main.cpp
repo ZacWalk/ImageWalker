@@ -11,7 +11,15 @@ namespace iw::platform
 #include <cstdio>
 
 bool check_other_translation_unit();
+// The historical headers serve the 2.x releases, which are Windows applications alone.
+#ifdef _WIN32
 bool check_legacy_headers();
+#else
+constexpr bool check_legacy_headers()
+{
+	return true;
+}
+#endif
 void set_sink_from_other_translation_unit(iw::imaging::DiagnosticSink sink);
 
 namespace

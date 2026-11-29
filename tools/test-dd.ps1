@@ -27,12 +27,18 @@ function Test-Driver([string[]]$DriverArguments, [int]$ExpectedCode = 0) {
 
 $result = Test-Driver @('targets')
 if ($result.data.targets.Count -ne 5 -or $result.data.defaultTarget -ne 'iw30') { throw 'Target configuration changed.' }
-$result = Test-Driver @('dep', 'install')
-if ($result.data.owner -ne 'application' -or $result.data.inventoryKnown -ne $false -or $result.data.changed) {
-    throw 'Dependencies must remain owned by application CMake with unknown inventory.'
+$result = Test-Driver @('dep', 'list')
+$pins = @($result.data.dependencies | Sort-Object name)
+$libraries = @($pins | Where-Object name -ne 'openmpt')
+$archives = @($pins | Where-Object name -eq 'openmpt')
+if (($pins.name -join ',') -cne 'lib64,libdesktop,libfiles,openmpt' -or @($libraries | Where-Object {
+            $_.method -ne 'application' -or $_.sibling -cne "../$($_.name)" -or $_.recordedCommit -notmatch '^[0-9a-f]{40}$' }).Count -or
+    @($archives | Where-Object { $_.method -ne 'application' -or $_.sha256 -notmatch '^[0-9a-f]{64}$' }).Count) {
+    throw "libdesktop, libfiles and lib64 must be pinned in cmake/dd-dependencies.json for ImageWalker's own recipes, each with its sibling, and libopenmpt's archive by its SHA-256."
 }
 $result = Test-Driver @('help')
-if (-not @($result.data.commands | Where-Object { $_ -like 'launch *' }).Count) { throw 'Persistent launch must be provided by the shared driver.' }
+if (-not @($result.data.commands | Where-Object { $_ -like 'run *' }).Count -or
+    @($result.data.commands | Where-Object { $_ -like 'launch *' }).Count) { throw 'The shared driver must offer run without a separate launch command.' }
 $result = Test-Driver @('commands')
 if ($result.data.commands.Count -ne 2 -or @($result.data.commands | Where-Object { -not $_.scriptExists }).Count) {
     throw 'Project commands are missing their implementation.'
@@ -43,8 +49,8 @@ $result = Test-Driver @('check-help', '--dry-run')
 if ($result.data.result.target -ne 'iw_check_help' -or $result.data.files[0] -ne 'exe/ImageWalker.chm') {
     throw 'Help preview is incorrect.'
 }
-$null = Test-Driver @('launch', 'invalid') 2
-$null = Test-Driver @('launch', 'iw30', '--timeout', '1') 2
+$null = Test-Driver @('launch', 'iw30') 2
+$null = Test-Driver @('run', 'iw30', '--timeout', '0') 2
 $null = Test-Driver @('test-app', '--app', 'invalid', '--dry-run') 2
 $null = Test-Driver @('test-app', '--app', 'iw30') 2
 $null = Test-Driver @('dep', 'install', 'zlib') 2

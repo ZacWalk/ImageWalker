@@ -152,8 +152,9 @@ namespace iw::imaging
 		result.originalWidth = original.cx > 0 ? original.cx : result.width;
 		result.originalHeight = original.cy > 0 ? original.cy : result.height;
 		result.pixels.resize(static_cast<std::size_t>(result.width) * result.height);
-		libfiles::copy_bgra(legacy_detail::page_rows(page), result.pixels,
-			static_cast<std::size_t>(result.width), false);
+		if (const auto copied = libfiles::copy_bgra(legacy_detail::page_rows(page), result.pixels,
+			static_cast<std::size_t>(result.width), false); !copied)
+			throw std::invalid_argument(std::string(copied.message()));
 		return result;
 	}
 

@@ -40,8 +40,12 @@ namespace iw::ui
 			fitForCarriedScale_ = !is_fit() && explicitScale_ < fit_scale(viewport);
 		}
 		app::sizei source() const { return source_; }
+		// Whether fitting enlarges a picture smaller than the viewport to fill it, as another screen shows one.
+		void set_enlarge(const bool enlarge) { enlarge_ = enlarge; }
 
-		double fit_scale(const app::recti viewport, const bool enlarge = false) const
+		double fit_scale(const app::recti viewport) const { return fit_scale(viewport, enlarge_); }
+
+		double fit_scale(const app::recti viewport, const bool enlarge) const
 		{
 			if (source_.width <= 0 || source_.height <= 0 || viewport.width <= 0 || viewport.height <= 0) return 1.0;
 			const double scale = (std::min)(static_cast<double>(viewport.width) / source_.width,
@@ -197,7 +201,10 @@ namespace iw::ui
 		{
 			constexpr std::array fixed{0.05, 0.07, 0.10, 0.15, 0.20, 0.25, 0.33, 0.50,  0.67, 0.75,
 			                           1.00, 1.50, 2.00, 3.00, 4.00, 6.00, 8.00, 12.00, 16.00};
-			std::vector<double> result(fixed.begin(), fixed.end());
+			// A fixed stop within a tenth of the fit gives way to it: a step that small barely changes the picture.
+			std::vector<double> result;
+			for (const auto stop : fixed)
+				if (stop * 1.1 <= fitScale || stop >= fitScale * 1.1) result.push_back(stop);
 			result.push_back(fitScale);
 			std::ranges::sort(result);
 			result.erase(std::unique(result.begin(), result.end(), [](const double left, const double right)
@@ -212,5 +219,6 @@ namespace iw::ui
 		double centerX_{0.5};
 		double centerY_{0.5};
 		bool fitForCarriedScale_{};
+		bool enlarge_{};
 	};
 }

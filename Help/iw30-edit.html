@@ -4,11 +4,16 @@
 <body><h1>Photo and Media Edit</h1>
 <h2>Photos</h2>
 <p>Focus a photo and press E or choose Edit. Adjustments change a live preview;
-the original file is untouched until Save. Use the photo strip to select
-another image. Leaving a changed draft offers Save, Don't Save and Cancel.</p>
-<p>Rotate and straighten correct orientation; colour controls adjust the
-appearance. Auto straighten looks for strong straight edges, while Auto colour
-adjusts luminance and white balance. Inspect automatic results before saving.</p>
+the original file is untouched until Save. The filmstrip under the photo shows
+the folder's photos with their names; click one to edit it, or use Save and open
+previous and Save and open next, which save a changed photo first. Leaving a
+changed draft any other way offers Save, Don't Save and Cancel.</p>
+<p>The panel's Straighten section turns and levels the photo; its Colour section
+adjusts the appearance. The symbols under the straighten sliders rotate left and
+right, auto straighten, detect a document, show the corners or the crop, reset
+the crop and reset the geometry; point at one to see its name. Auto straighten
+looks for strong straight edges, while Auto colour adjusts luminance and white
+balance. Inspect automatic results before saving.</p>
 <p>Drag the blue comparison handle to see the original on the left and the
 finished edit on the right. Choose Preview to see them side by side, or
 Compare for a persistent divider. Escape cancels an active drag first;
@@ -27,8 +32,8 @@ BMP and WebP output do not carry photo metadata or a colour profile.</p>
 <p>Photo Edit writes one picture at eight bits per channel. Use Save as to keep
 the original when editing a multi-page TIFF, an animation, an HDR or higher
 bit depth image, or a file whose content does not match its extension.</p>
-<p>Horizontal and Vertical correct perspective. Corners shows four draggable
-points on the original photo for more control. Place them
+<p>Horizontal perspective and Vertical perspective correct perspective. Corners
+shows four draggable points on the original photo for more control. Place them
 clockwise around the document, then inspect Preview. Auto document proposes a
 complete, contrasting quadrilateral; if it cannot find one it reports that
 result and leaves the draft intact. You can always adjust the corners manually.</p>
@@ -38,12 +43,14 @@ the file. Perspective output is bounded to 128 million pixels and four times
 the source area; unsupported geometry is refused.</p>
 <h2>Video and audio</h2>
 <p>Focus a video or audio file and press E. Drag the handles below the
-preview to set a range, or use I and O to mark the playhead. Space plays
-or pauses. Packet-copy trims use packet boundaries and may start at an
-earlier video keyframe, so check the saved range.</p>
-<p>Remove sound from a video or turn a supported video in 90-degree steps.
-Rotation is stored in the MP4 or QuickTime track, not encoded into the
-picture. The index-first option makes these files ready for progressive playback.</p>
+preview to set a range, or use I and O, or Start here and End here, to mark the
+playhead; Keep all restores the whole recording. Space plays or pauses.
+Packet-copy trims use packet boundaries and may start at an earlier video
+keyframe, so check the saved range.</p>
+<p>Remove the sound from a video, or rotate a supported video in 90-degree
+steps with Rotate left and Rotate right. Rotation is stored in the MP4 or
+QuickTime track, not encoded into the picture. Writing MP4 and QuickTime files
+with their index at the front makes them ready for progressive playback.</p>
 <p>ImageWalker copies compressed packets without re-encoding. Save keeps
 the original beside the new file. Save As rebuilds the container under a
 new name, even without edits, and never overwrites an existing file.

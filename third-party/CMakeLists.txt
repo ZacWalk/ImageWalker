@@ -8,12 +8,12 @@ set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
 
 # Every dependency is fetched and built from source, static, no tools/tests/docs. libfiles is
-# pinned by commit; each of the others is the archive of its release tag - the tag's tree - or the
-# release tarball, pinned by SHA-256 here.
+# pinned by commit and libopenmpt's release tarball by SHA-256 in cmake/dd-dependencies.json; each of
+# the others is the archive of its release tag - the tag's tree - or the release tarball, pinned by
+# SHA-256 here.
 set(BUILD_SHARED_LIBS OFF)
 set(BUILD_TESTING OFF)
 
-set(IW_LIBFILES_REVISION 75e5e1dd703f095e08da8a1293aa59c9e3c4f92b)
 set(IW_HUNSPELL_VERSION 1.7.6)
 
 # ------------------------------------------------------------------ libfiles
@@ -23,28 +23,16 @@ set(IW_HUNSPELL_VERSION 1.7.6)
 # through the Windows codecs installed, so libfiles' own are not built. A sibling checkout at
 # ../libfiles is built instead of the pin when one exists, whatever its HEAD; CI and a fresh clone
 # build the pin.
-if(IW_USE_SIBLING_DEPS AND NOT DEFINED FETCHCONTENT_SOURCE_DIR_LIBFILES
-   AND EXISTS "${PROJECT_SOURCE_DIR}/../libfiles/CMakeLists.txt")
-    set(FETCHCONTENT_SOURCE_DIR_LIBFILES "${PROJECT_SOURCE_DIR}/../libfiles" CACHE PATH
-        "A libfiles checkout to build instead of the pinned commit")
-endif()
 set(LIBFILES_HEIF OFF)
 set(LIBFILES_JXL OFF)
 set(LIBFILES_RAW OFF)
 set(LIBFILES_GIF ON)
 set(LIBFILES_TIFF ON)
-FetchContent_Declare(libfiles
-    GIT_REPOSITORY https://github.com/ZacWalk/libfiles.git
-    GIT_TAG        ${IW_LIBFILES_REVISION}
+dd_dependency_arguments("${IW_DEPENDENCIES}" libfiles IW_LIBFILES_ACQUISITION)
+FetchContent_Declare(libfiles ${IW_LIBFILES_ACQUISITION}
     SYSTEM
     EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(libfiles)
-
-if(FETCHCONTENT_SOURCE_DIR_LIBFILES)
-    message(STATUS "libfiles: local checkout ${FETCHCONTENT_SOURCE_DIR_LIBFILES}")
-else()
-    message(STATUS "libfiles: pinned ${IW_LIBFILES_REVISION}")
-endif()
 
 add_library(iw::zlib ALIAS libfiles-zlib)
 add_library(iw::jpeg ALIAS libfiles-jpeg)
@@ -55,6 +43,15 @@ add_library(iw::tiff ALIAS libfiles-tiff)
 
 if(IW_BUILD_10_ONLY)
     add_custom_target(third_party DEPENDS libfiles::libfiles)
+    return()
+endif()
+
+if(NOT WIN32)
+    # Hunspell serves only the 2.x releases, which are Windows applications.
+    include(FFmpeg.cmake)
+    include(openmpt.cmake)
+    add_custom_target(third_party
+        DEPENDS libfiles-zlib libfiles-jpeg libfiles-png libfiles-webp libfiles-gif tiff iw_ffmpeg_build)
     return()
 endif()
 
@@ -72,6 +69,7 @@ FetchContent_MakeAvailable(hunspell)
 add_library(iw::hunspell ALIAS hunspell)
 
 include(FFmpeg.cmake)
+include(openmpt.cmake)
 
 # ---------------------------------------------------------------------------
 add_custom_target(third_party

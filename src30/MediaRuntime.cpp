@@ -2,7 +2,8 @@
 // Loads optional OS media components from System32, never the working directory or PATH.
 
 #include "MediaRuntime.h"
-#include "Platform.h"
+
+#include "DiagnosticLog.h"
 
 #include <bit>
 #include <format>
@@ -21,7 +22,7 @@ namespace iw::media::native
 			if (!module)
 			{
 				const DWORD error = GetLastError();
-				platform::write_diagnostic(
+				diagnostics::write(
 					std::format(L"Optional media component {} is unavailable (Win32 {}).\n", name, error));
 			}
 			return module;
@@ -33,7 +34,7 @@ namespace iw::media::native
 			if (!address)
 			{
 				const std::wstring exportName(name, name + std::char_traits<char>::length(name));
-				platform::write_diagnostic(L"Optional media entry point is unavailable: " + exportName + L"\n");
+				diagnostics::write(L"Optional media entry point is unavailable: " + exportName + L"\n");
 				return nullptr;
 			}
 			return std::bit_cast<Function>(address);
@@ -51,7 +52,7 @@ namespace iw::media::native
 		}
 		if (!length || length >= directory.size())
 		{
-			platform::write_diagnostic(L"Unable to locate System32 for optional media playback.\n");
+			diagnostics::write(L"Unable to locate System32 for optional media playback.\n");
 			return;
 		}
 		directory.resize(length);

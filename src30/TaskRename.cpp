@@ -20,29 +20,24 @@ namespace iw
 	{
 		enum ControlId
 		{
-			idDescription = 1,
-			idTemplateHeading,
-			idTemplate,
+			idTemplate = 1,
 			idStart,
-			idSuggestFile,
-			idSuggestCreated,
-			idSuggestYearMonth,
-			idSuggestName,
-			idHelp,
-			idCollisionHeading,
-			idCollision
+			idCollision,
+			// The collision choice takes the three ids after its question.
+			idHelpDivider = idCollision + 4,
+			idHelpIntro,
+			idHelpNumber,
+			idHelpTokens,
+			idHelpExamples,
+			idExampleFile,
+			idExampleDate,
+			idExampleName,
+			idHelp
 		};
 
-		tasks::CollisionPolicy policy_from_choice(const int value)
-		{
-			switch (value)
-			{
-			case 1: return tasks::CollisionPolicy::skip;
-			case 2: return tasks::CollisionPolicy::autoRename;
-			default: return tasks::CollisionPolicy::block;
-			}
-		}
-
+		// What the button ending the template field offers.
+		constexpr const wchar_t* suggestions[]{L"file-###", L"{created}-###", L"{year}-{month}-###", L"{name}-###",
+		                                       L"{camera}-###"};
 	}
 }
 
@@ -50,7 +45,7 @@ namespace iw::rename
 {
 	namespace
 	{
-		using PathSet = std::set<std::wstring, tasks::detail::PathLess>;
+		using PathSet = tasks::detail::PathSet;
 
 		struct Snapshot
 		{
@@ -543,6 +538,8 @@ namespace iw::rename
 			row.context = std::move(review);
 			if (row.state == tasks::RowState::blocked && plan.blockReason.empty()) plan.blockReason = row.change;
 			if (row.state == tasks::RowState::skipped) ++plan.skips;
+			if (row.change.starts_with(L"Auto-renamed")) ++plan.renames;
+			if (row.change.starts_with(L"Skip -")) ++plan.collisionSkips;
 			if (row.change.starts_with(L"Auto-renamed") || row.change.starts_with(L"Skip -") ||
 			    (row.state == tasks::RowState::blocked && !row.destination.empty()))
 				++plan.collisions;
@@ -688,7 +685,7 @@ namespace iw::rename
 			Staging staging;
 			std::vector<tasks::TaskRow> rows;
 			PathSet active;
-			std::map<std::wstring, Snapshot, tasks::detail::PathLess> originalState;
+			std::map<std::filesystem::path::string_type, Snapshot, tasks::detail::PathLess> originalState;
 			std::vector<std::filesystem::path> mutatedPaths;
 			bool checked{};
 			bool aborted{};
@@ -857,36 +854,54 @@ namespace iw
 		controls_changed();
 	}
 
+	std::wstring TaskRename::description() const
+	{
+		return L"Copy the selected files under new names made from a template that can combine text, an incrementing "
+			   L"number, and metadata properties. The originals stay where they are. Review the new names before you "
+			   L"run.";
+	}
+
+	std::wstring TaskRename::selection_summary() const
+	{
+		if (targets_.size() == 1)
+			return std::format(L"{} will be copied with a new name.", targets_.front().filename().wstring());
+		return std::format(L"{} items will be copied with new names.", targets_.size());
+	}
+
 	void TaskRename::build_controls()
 	{
+		panel_.set_compact(true);
 		const auto changed = [this]
 		{
 			controls_changed();
 		};
-
-		ui::Control description;
-		description.id = idDescription;
-		description.kind = ui::ControlKind::label;
-		description.label = L"Create copies with new names. Originals stay where they are.";
-		panel_.add(std::move(description));
-
-		ui::Control heading;
-		heading.id = idTemplateHeading;
-		heading.kind = ui::ControlKind::heading;
-		heading.label = L"Template";
-		panel_.add(std::move(heading));
+		const auto text = [this](const int id, const wchar_t* label, const int indent = 0)
+		{
+			ui::Control control;
+			control.id = id;
+			control.kind = ui::ControlKind::label;
+			control.label = label;
+			control.indent = indent;
+			panel_.add(std::move(control));
+		};
 
 		ui::Control templateControl;
 		templateControl.id = idTemplate;
 		templateControl.kind = ui::ControlKind::text;
-		templateControl.label = L"Name template: # is the number, {name} is the old name";
+		templateControl.label = L"Template:";
 		templateControl.text = L"file-###";
+		templateControl.icon = icon_index::add;
+		templateControl.pressed = [this]
+		{
+			show_templates();
+		};
 		panel_.add(std::move(templateControl));
 
 		ui::Control start;
 		start.id = idStart;
 		start.kind = ui::ControlKind::text;
-		start.label = L"Start at";
+		start.label = L"Start at:";
+		start.inlineLabel = true;
 		start.minimum = 0;
 		start.maximum = 999999;
 		start.value = 1;
@@ -894,18 +909,22 @@ namespace iw
 		start.changed = changed;
 		panel_.add(std::move(start));
 
-		const auto suggestion = [this](const int id, const wchar_t* text)
-		{
-			ui::Control control;
-			control.id = id;
-			control.kind = ui::ControlKind::button;
-			control.label = text;
-			panel_.add(std::move(control));
-		};
-		suggestion(idSuggestFile, L"file-###");
-		suggestion(idSuggestCreated, L"{created}-###");
-		suggestion(idSuggestYearMonth, L"{year}-{month}-###");
-		suggestion(idSuggestName, L"{name}-###");
+		add_collision_controls(idCollision, changed);
+
+		ui::Control divider;
+		divider.id = idHelpDivider;
+		divider.kind = ui::ControlKind::separator;
+		panel_.add(std::move(divider));
+		text(idHelpIntro, L"When specifying a template:");
+		text(idHelpNumber, L"\u2022  Use '#' to place the sequence number; ### pads it to three digits.", 1);
+		text(idHelpTokens,
+		     L"\u2022  Use metadata tokens such as {name}, {year} or {camera} to include file properties "
+		     L"in the name.",
+		     1);
+		text(idHelpExamples, L"For example:");
+		text(idExampleFile, L"\u2022  photo-###", 1);
+		text(idExampleDate, L"\u2022  {year}-{month}-###", 1);
+		text(idExampleName, L"\u2022  {name}-###", 1);
 
 		ui::Control help;
 		help.id = idHelp;
@@ -913,50 +932,52 @@ namespace iw
 		help.label = L"More about name templates";
 		panel_.add(std::move(help));
 
-		ui::Control collisionHeading;
-		collisionHeading.id = idCollisionHeading;
-		collisionHeading.kind = ui::ControlKind::heading;
-		collisionHeading.label = L"If the new name already exists";
-		panel_.add(std::move(collisionHeading));
-
-		ui::Control collision;
-		collision.id = idCollision;
-		collision.kind = ui::ControlKind::choice;
-		collision.label = L"Existing names";
-		collision.choices = {L"Block run", L"Skip", L"Auto-rename"};
-		collision.value = 2;
-		collision.changed = changed;
-		panel_.add(std::move(collision));
-
 		if (!startInput_ && frame_)
 		{
-			platform::TextInputOptions options;
+			ui::TextField::Options options;
 			options.text = L"1";
 			options.cueBanner = L"Starting sequence number";
-			options.font = platform::create_message_font(dpi_);
-			options.changed = [this](const std::wstring& text)
+			options.changed = [this](const std::wstring& value)
 			{
-				if (auto* control = panel_.find(idStart)) control->text = text;
+				if (auto* control = panel_.find(idStart)) control->text = value;
 				controls_changed();
 			};
-			bind_text_input(idStart, options);
-			startInput_ = platform::create_text_input(frame_, std::move(options));
+			startInput_ = add_text_field(idStart, std::move(options));
 		}
 		if (!templateInput_ && frame_)
 		{
-			platform::TextInputOptions options;
+			ui::TextField::Options options;
 			options.text = L"file-###";
 			options.cueBanner = L"file-###";
-			options.font = platform::create_message_font(dpi_);
-			options.changed = [this](const std::wstring& text)
+			options.changed = [this](const std::wstring& value)
 			{
-				if (auto* control = panel_.find(idTemplate)) control->text = text;
+				if (auto* control = panel_.find(idTemplate)) control->text = value;
 				controls_changed();
 			};
-			bind_text_input(idTemplate, options);
-			templateInput_ = platform::create_text_input(frame_, std::move(options));
+			templateInput_ = add_text_field(idTemplate, std::move(options));
 			if (templateInput_) templateInput_->show(true);
 		}
+	}
+
+	void TaskRename::show_templates()
+	{
+		const auto* control = panel_.find(idTemplate);
+		if (!control || !frame_ || !control->enabled || !panel_.interactive()) return;
+		const auto weak = weak_from_this();
+		std::vector<::ui::command_ptr> rows;
+		for (const auto* suggestion : suggestions)
+		{
+			auto row = std::make_shared<::ui::command>();
+			row->text = desktop::utf8(suggestion);
+			row->invoke = [weak, value = std::wstring(suggestion)]
+			{
+				if (const auto self = std::static_pointer_cast<TaskRename>(weak.lock())) self->set_template(value);
+			};
+			rows.push_back(std::move(row));
+		}
+		const auto button = control->valueHit;
+		const auto origin = frame_->client_to_screen({button.x, button.y});
+		frame_->track_menu({origin.x, origin.y, origin.x + button.width, origin.y + button.height}, rows);
 	}
 
 	void TaskRename::control_activated(ui::Control& control)
@@ -966,26 +987,18 @@ namespace iw
 			// clang-format off
 		case idTemplate: if (templateInput_) templateInput_->set_focus(); return;
 		case idStart: if (startInput_) startInput_->set_focus(); return;
-		case idSuggestFile: set_template(L"file-###"); return;
-		case idSuggestCreated: set_template(L"{created}-###"); return;
-		case idSuggestYearMonth: set_template(L"{year}-{month}-###"); return;
-		case idSuggestName: set_template(L"{name}-###"); return;
 		// clang-format on
 		case idHelp:
 		{
-			platform::ChoiceDefinition help;
-			help.title = L"Rename templates";
-			help.heading = L"Build a name from text, numbers, and metadata";
-			help.message =
+			ask(L"Build a name from text, numbers, and metadata",
 				L"Use # for a sequence number; ### pads it to at least three digits.\n\n"
 				L"{name} keeps the old name without its file extension. File extensions are kept automatically; "
 				L"a folder's dots remain part of its name.\n\n"
 				L"Date tokens: {created}, {year}, {month}, {day}, {time}.\n"
 				L"Other tokens: {folder}, {camera}, {iso}, {aperture}, {exposure}, {focal-length}.\n\n"
-				L"Missing metadata and unknown tokens expand to empty text. Always review the exact names before Rename files.";
-			help.buttons = {{1, L"OK"}};
-			help.defaultButton = 1;
-			platform::show_choice(frame_, help);
+				L"Missing metadata and unknown tokens expand to empty text. Always review the exact names before "
+				L"Create copies.",
+			    {{1, L"OK"}}, 1, false);
 			return;
 		}
 		default: break;
@@ -995,7 +1008,7 @@ namespace iw
 
 	void TaskRename::layout_hosted_controls()
 	{
-		const auto layout = [this](const platform::TextInputPtr& input, const int id)
+		const auto layout = [this](const ui::TextFieldPtr& input, const int id)
 		{
 			if (!input) return;
 			const auto bounds = panel_.text_bounds(id);
@@ -1019,7 +1032,7 @@ namespace iw
 	{
 		for (auto* input : {&templateInput_, &startInput_})
 		{
-			if (*input) (*input)->show(false);
+			remove_text_field(*input);
 			input->reset();
 		}
 	}
@@ -1033,7 +1046,7 @@ namespace iw
 
 	std::vector<TaskView::Column> TaskRename::review_columns() const
 	{
-		return {{L"Old name", 4}, {L"", 1}, {L"New name", 4}};
+		return {{L"Old name"}, {L""}, {L"New name"}};
 	}
 
 	std::wstring TaskRename::review_cell(const tasks::TaskRow& row, const size_t column) const
@@ -1054,6 +1067,18 @@ namespace iw
 		}
 	}
 
+	iw::color TaskRename::review_cell_color(const tasks::TaskRow& row, const size_t column,
+	                                        const iw::color normal) const
+	{
+		// The name each copy will take reads in the accent, as Diffractor's new names do.
+		const bool proposed = row.state == tasks::RowState::ready || row.state == tasks::RowState::pending;
+		return column == 2 && proposed && !finished_ ? ui::accent_text() : normal;
+	}
+
+	icon_index TaskRename::review_cell_icon(const tasks::TaskRow& row, const size_t column) const
+	{
+		return column == 1 && !review_cell(row, 1).empty() ? icon_index::forward : icon_index::none;
+	}
 	tasks::TaskRunner::AnalyzeFunction TaskRename::make_analyzer()
 	{
 		std::wstring templateText = template_text();
@@ -1072,8 +1097,7 @@ namespace iw
 				start = start * 10 + digit - L'0';
 			}
 		}
-		auto policy = tasks::CollisionPolicy::block;
-		if (const auto* control = panel_.find(idCollision)) policy = policy_from_choice(control->value);
+		const auto policy = collision_policy(idCollision);
 		auto sources = targets();
 
 		return [templateText, start, policy, sources = std::move(sources)](const std::stop_token& stop,

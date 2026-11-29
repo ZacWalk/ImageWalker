@@ -23,14 +23,14 @@ commands and indexes every document.
 - Describe each release by its name, year and feature additions, never as a
   presentation of another version or as a snapshot of the code. Write
   development guidance as instructions, not as a record of changes.
-- Never edit `dd.ps1` or `.dd/`: they are the vendored dd runtime, replaced
-  only as a whole ([build.md](docs/build.md#the-dd-driver)). Project commands
-  belong in `tools/dd-project.ps1` and project settings in `dd.psd1`.
-- Format ImageWalker 3.0 and the modern shared code with `.clang-format`;
-  never reformat what `.clang-format-ignore` lists, the preserved releases
-  among it ([porting.md](docs/porting.md#formatting)).
-- Use `.\dd.ps1 launch` for an interactive session; `run` kills the process
-  after 120 seconds.
+- Never edit `dd.ps1` or `.dd/`: they are the vendored dd runtime, replaced only
+  as a whole ([build.md](docs/build.md#the-dd-driver)). Project commands belong
+  in `tools/dd-project.ps1`, project settings in `dd.psd1`.
+- Format ImageWalker 3.0 and the modern shared code with `.clang-format`; never
+  reformat what `.clang-format-ignore` lists, the preserved releases among it
+  ([porting.md](docs/porting.md#formatting)).
+- Use `.\dd.ps1 run` for an interactive session; add `--timeout` only when the
+  run needs a deadline.
 - Preview with `.\dd.ps1 clean --dry-run`, and delete only when deletion is
   explicitly authorised. Never delete `build/` wholesale.
 
@@ -39,9 +39,14 @@ commands and indexes every document.
 Validate a source edit with the narrowest relevant test, such as
 `.\dd.ps1 test --app iw23 --label headless`, then run
 `.\dd.ps1 test --label headless`. The unfiltered gate also opens visible
-application smoke windows; reserve it for an explicit interactive check. Validate help edits with
-`.\dd.ps1 check-help --yes`. [build.md](docs/build.md#tests) describes the
-suites and the environment some of them need.
+application smoke windows; keep it for an explicit interactive check. Validate
+help edits with `.\dd.ps1 check-help --yes`. Validate a change to ImageWalker
+3.0 or the shared imaging code on Linux too, with the `linux-debug` and
+`linux-release` presets' build and CTest ([build.md](docs/build.md#linux)).
+[build.md](docs/build.md#tests) describes the suites and the environment some of
+them need. To check what ImageWalker 3.0's window shows, drive it through its own
+agent session, `-mcp`, which draws it out of sight
+([build.md](docs/build.md#imagewalker-30-agent-sessions)).
 
 dd documents its
 [two modes](https://github.com/ZacWalk/dd/blob/main/docs/mcp.md#two-modes) -

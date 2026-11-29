@@ -71,15 +71,22 @@ namespace iw
 	class TaskRename final : public TaskView
 	{
 	public:
+		using TaskView::TaskView;
 		std::wstring title() const override { return L"Batch Rename"; }
+		icon_index icon() const override { return icon_index::rename; }
+		std::wstring heading() const override { return L"Rename files"; }
 
 	protected:
 		std::wstring run_label() const override { return L"Create copies"; }
+		std::wstring description() const override;
+		std::wstring selection_summary() const override;
 		void build_controls() override;
 		std::vector<Column> review_columns() const override;
 		tasks::TaskRunner::AnalyzeFunction make_analyzer() override;
 		tasks::RunOptions build_run_options() override;
 		std::wstring review_cell(const tasks::TaskRow& row, size_t column) const override;
+		iw::color review_cell_color(const tasks::TaskRow& row, size_t column, iw::color normal) const override;
+		icon_index review_cell_icon(const tasks::TaskRow& row, size_t column) const override;
 		void control_activated(ui::Control& control) override;
 		void layout_hosted_controls() override;
 		void release_hosted_controls() override;
@@ -88,9 +95,11 @@ namespace iw
 	private:
 		std::wstring template_text() const;
 		void set_template(const std::wstring& text);
+		// The templates the button ending the field offers, as Diffractor's list beside its template.
+		void show_templates();
 
-		platform::TextInputPtr templateInput_;
-		platform::TextInputPtr startInput_;
+		ui::TextFieldPtr templateInput_;
+		ui::TextFieldPtr startInput_;
 		bool templateNeedsFocus_{true};
 	};
 }

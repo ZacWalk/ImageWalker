@@ -5,49 +5,29 @@
 
 #include "MediaEdit.h"
 
-#include "PlatformWin32.h"
 #include "Media.h"
-#include "PlatformMedia.h"
-#include "MediaRuntime.h"
+#include "MediaDecode.h"
+#include "MediaPlayer.h"
+#include "Subtitles.h"
+#include "TestSystem.h"
+#include "TestUi.h"
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <limits>
+#include <numbers>
+#include <span>
+#include <string_view>
 
 namespace iw::tests
 {
 	namespace media_fixtures
 	{
 		using Bytes = std::vector<unsigned char>;
-
-		inline bool has_no_normal_media_imports()
-		{
-			const auto* image = reinterpret_cast<const unsigned char*>(GetModuleHandleW(nullptr));
-			if (!image) return false;
-			const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
-			if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) return false;
-			const auto* header = reinterpret_cast<const IMAGE_NT_HEADERS*>(image + dos->e_lfanew);
-			if (header->Signature != IMAGE_NT_SIGNATURE || header->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR_MAGIC)
-				return false;
-			const auto size = header->OptionalHeader.SizeOfImage;
-			const auto directory = header->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-			if (!directory.VirtualAddress) return true;
-			if (directory.VirtualAddress >= size || directory.Size > size - directory.VirtualAddress) return false;
-			const auto* imports = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(image + directory.VirtualAddress);
-			for (size_t index = 0; index < directory.Size / sizeof(IMAGE_IMPORT_DESCRIPTOR); ++index)
-			{
-				const auto nameRva = imports[index].Name;
-				if (!nameRva) return true;
-				if (nameRva >= size) return false;
-				const auto* name = reinterpret_cast<const char*>(image + nameRva);
-				if (!std::memchr(name, '\0', size - nameRva)) return false;
-				for (const auto* optional : {"mfplat.dll", "mfreadwrite.dll", "mfplay.dll", "mf.dll"})
-					if (_stricmp(name, optional) == 0) return false;
-			}
-			return false;
-		}
 
 		inline void u16(Bytes& bytes, const std::uint16_t value)
 		{
@@ -183,43 +163,14 @@ namespace iw::tests
 			std::memcpy(&pixel, picture->pixels_line(y) + static_cast<size_t>(x) * 4, sizeof(pixel));
 			return pixel & 0x00ffffffu;
 		}
-
-		// Waits on the test thread, which stands in for the UI thread: posted UI work runs here.
-		inline bool wait_until(const std::function<bool()>& ready, const std::chrono::milliseconds timeout)
-		{
-			const auto end = std::chrono::steady_clock::now() + timeout;
-			do
-			{
-				MSG message{};
-				while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
-				{
-					if (message.message == WM_QUIT)
-					{
-						PostQuitMessage(static_cast<int>(message.wParam));
-						return false;
-					}
-					TranslateMessage(&message);
-					DispatchMessageW(&message);
-				}
-				::platform::pump_ui_tasks();
-				if (ready()) return true;
-				Sleep(10);
-			} while (std::chrono::steady_clock::now() < end);
-			return ready();
-		}
 	}
 
 	template <class Reporter>
 	void test_media_unavailable(Reporter& reporter, const std::filesystem::path& root,
 	                            const std::filesystem::path& video, const std::filesystem::path& imagePath)
 	{
-		media::native::testing::ScopedUnavailableBackend unavailable;
-		reporter.check(!media::native::acquire(), L"unavailable-backend injection blocks native API acquisition");
-		{
-			media::native::testing::ScopedUnavailableBackend nested;
-			reporter.check(!media::native::acquire(), L"nested availability overrides remain unavailable");
-		}
-		reporter.check(!media::native::acquire(), L"nested availability override restores its prior state");
+		[[maybe_unused]] media_fixtures::WithoutSystemMedia unavailable;
+		media_fixtures::check_unavailable_injection(reporter);
 		const auto info = media::probe(video);
 		reporter.check(info.hasVideo && !info.hasAudio && info.duration == media::ticksPerSecond,
 		               L"media metadata works without Media Foundation");
@@ -239,22 +190,8 @@ namespace iw::tests
 		reporter.check(scanned.size() == 4 && std::ranges::count(scanned, true, &files::FolderItem::hasDuration) == 2,
 		               L"folder browsing still sorts media durations without Media Foundation");
 
-		platform::WindowOptions options;
-		options.className = "ImageWalker30.UnavailableMediaTests";
-		options.visible = false;
-		options.showCommand = 0;
-		const auto window = platform::create_top_level_frame({}, options);
-		reporter.check(window != nullptr, L"the unavailable-backend fixture creates a non-media window");
-		if (!window) return;
-		struct CloseWindow
-		{
-			platform::WindowFramePtr frame;
-			~CloseWindow()
-			{
-				frame->set_reactor({});
-				frame->close();
-			}
-		} closeWindow{window};
+		// A frame libdesktop does not draw: the player decodes, and leaves the video undrawn.
+		const auto window = std::make_shared<RecordingFrame>();
 		media::PlaybackStatus latest;
 		size_t callbacks{};
 		auto player = media::create_player(window, [&](const auto& status)
@@ -292,7 +229,7 @@ namespace iw::tests
 		const auto first = video.read_video(frame);
 		reporter.check(first == media::ReadResult::sample && frame.picture && frame.time == 0 &&
 		                   frame.picture->dimensions() == ::core::sizei{16, 16} &&
-		                   frame.picture->format() == ::core::texture_format::RGB,
+		                   frame.picture->format() == ::core::pixel_format::bgrx8,
 		               L"the first video frame decodes to an opaque 16 x 16 picture at time zero");
 		reporter.check(first == media::ReadResult::sample && picture_pixel(frame.picture, 3, 0) == 0x00224400 &&
 		                   picture_pixel(frame.picture, 3, 15) == 0x00884400,
@@ -308,6 +245,17 @@ namespace iw::tests
 		                   frame.time == media::ticksPerSecond / 2 &&
 		                   picture_pixel(frame.picture, 0, 0) == (0x00224400u | 5 * 16),
 		               L"a seek lands on the frame showing at the time asked for");
+		media::VideoReader previews;
+		const auto at = [&previews](const std::int64_t time)
+		{
+			const auto picture = media::picture_at(previews, time, {8, 8});
+			return picture && picture->dimensions() == ::core::sizei{8, 8} ? picture_pixel(picture, 0, 0) & 0xffu
+			                                                               : 0xffffffffu;
+		};
+		reporter.check(previews.open(frames) && at(media::ticksPerSecond * 55 / 100) == 5 * 16 &&
+		                   at(media::ticksPerSecond * 15 / 100) == 1 * 16 && at(media::ticksPerSecond * 5) == 9 * 16,
+		               L"the scrubber's preview is the frame showing at a time, back or forward, and the last one "
+		               L"after the end");
 
 		media::Decoder sound;
 		const media::AudioFormat format{48000, 2, 3, media::SampleFormat::float32};
@@ -330,7 +278,7 @@ namespace iw::tests
 		reporter.check(!damaged.open(broken) && !damaged.error().empty(),
 		               L"the playback decoder refuses malformed media with a reason");
 		{
-			media::native::testing::ScopedUnavailableBackend unavailable;
+			[[maybe_unused]] media_fixtures::WithoutSystemMedia unavailable;
 			media::Decoder absent;
 			reporter.check(absent.open(frames) && absent.has_video(),
 			               L"the playback decoder opens a supported video without Windows media components");
@@ -338,7 +286,7 @@ namespace iw::tests
 	}
 
 	template <class Reporter>
-	void test_media_playback(Reporter& reporter, const platform::WindowFramePtr& window,
+	void test_media_playback(Reporter& reporter, const ::ui::frame_ptr& window,
 	                         const std::filesystem::path& frames, const std::filesystem::path& audio)
 	{
 		using media_fixtures::picture_pixel;
@@ -361,7 +309,7 @@ namespace iw::tests
 		               L"video plays without a window, its frames decoded to pictures");
 		if (!playing)
 		{
-			platform::write_diagnostic(player->status().error + L"\n");
+			diagnostics::write(player->status().error + L"\n");
 			return;
 		}
 		player->pause();
@@ -377,6 +325,21 @@ namespace iw::tests
 		const auto paused = player->status().position;
 		wait_until([] { return false; }, std::chrono::milliseconds(150));
 		reporter.check(player->status().position == paused && blue() == 5 * 16, L"a paused clock holds still");
+		player->seek(media::ticksPerSecond * 25 / 100, true);
+		reporter.check(wait_until([&] { return blue() == 2 * 16; }, std::chrono::seconds(2)) &&
+		                   player->status().scrubbing,
+		               L"a scrub shows the frame it passes");
+		player->seek(media::ticksPerSecond * 75 / 100);
+		reporter.check(wait_until(
+						   [&]
+		{
+			return player->status().position == media::ticksPerSecond * 75 / 100 && blue() == 7 * 16 &&
+			       !player->status().scrubbing;
+		}, std::chrono::seconds(2)) &&
+		                   player->status().state == media::PlaybackState::paused,
+		               L"the seek that ends a scrub finds its frame exactly, still paused");
+		player->seek(media::ticksPerSecond * 55 / 100);
+		wait_until([&] { return blue() == 5 * 16; }, std::chrono::seconds(2));
 		player->play();
 		reporter.check(wait_until([&] { return player->status().state == media::PlaybackState::ended; },
 		                          std::chrono::seconds(3)) &&
@@ -398,6 +361,17 @@ namespace iw::tests
 			       blue() == 0;
 		}, std::chrono::seconds(2)),
 		               L"Stop rewinds to the first frame");
+		media::OpenOptions from;
+		from.autoplay = false;
+		from.start = media::ticksPerSecond * 35 / 100;
+		player->open(frames, from);
+		reporter.check(wait_until(
+						   [&]
+		{
+			return player->status().state == media::PlaybackState::ready &&
+			       player->status().position == media::ticksPerSecond * 35 / 100 && blue() == 3 * 16;
+		}, std::chrono::seconds(3)),
+		               L"a file opens paused where it is asked to start");
 		player->close();
 		const auto closedCallbacks = callbacks;
 		wait_until([] { return false; }, std::chrono::milliseconds(150));
@@ -407,20 +381,22 @@ namespace iw::tests
 
 		player->volume(0.0f);
 		player->open(audio);
-		const bool settled = wait_until([&]
-		{
-			return player->status().state == media::PlaybackState::playing ||
-			       player->status().state == media::PlaybackState::error;
-		}, std::chrono::seconds(5));
 		if (::platform::list_audio_playback_devices().empty())
 		{
-			reporter.check(settled && player->status().state == media::PlaybackState::error &&
+			// Playing is reported at once, and the missing output only once the sound thread looks for it.
+			reporter.check(wait_until([&] { return player->status().state == media::PlaybackState::error; },
+			                          std::chrono::seconds(5)) &&
 			                   player->status().error.find(L"audio output") != std::wstring::npos,
 			               L"sound with no audio output fails visibly");
-			platform::write_diagnostic(L"[ SKIP ] Audio output playback needs an audio endpoint.\n");
+			diagnostics::write(L"[ SKIP ] Audio output playback needs an audio endpoint.\n");
 		}
 		else
 		{
+			const bool settled = wait_until([&]
+			{
+				return player->status().state == media::PlaybackState::playing ||
+				       player->status().state == media::PlaybackState::error;
+			}, std::chrono::seconds(5));
 			reporter.check(settled && player->status().state == media::PlaybackState::playing &&
 			                   !player->status().hasVideo && player->status().hasDuration,
 			               L"sound plays through the audio output");
@@ -466,7 +442,7 @@ namespace iw::tests
 			return files::write_staged_file(destination, expected, [&](const files::StagedStream& stream)
 			{
 				copy = media::edit::copy(in, destination.extension().wstring(), draft, true, stream, stop);
-				if (!copy) platform::write_diagnostic(copy.error + L"\n");
+				if (!copy) diagnostics::write(copy.error + L"\n");
 				return static_cast<bool>(copy);
 			}, [&] { return !stop.stop_requested(); });
 		};
@@ -507,11 +483,96 @@ namespace iw::tests
 		}
 	}
 
+	// The subtitle files beside a video, as Diffractor pairs them, the ones it shows by themselves, and their lines.
+	template <class Reporter> void test_subtitle_files(Reporter& reporter)
+	{
+		constexpr auto second = media::ticksPerSecond;
+		const auto folder = std::filesystem::path(L"films");
+		const std::vector<std::filesystem::path> names{L"Movie.mkv",           L"Movie.srt",
+		                                               L"Movie.en.forced.srt", L"Movie.English.vtt",
+		                                               L"Movie.idx",           L"Movie.sub",
+		                                               L"Movie.de.sup",        L"Other.srt",
+		                                               L"Johnny.mkv",          L"Johnny.English.mkv",
+		                                               L"Johnny.English.srt"};
+		const auto found = media::subtitle_files(folder / L"Movie.mkv", names);
+		reporter.check(found.size() == 3 && found[0].path == folder / L"Movie.en.forced.srt" &&
+		                   found[0].language == L"en" && found[0].forced && found[1].language == L"English" &&
+		                   !found[1].forced && found[2].path == folder / L"Movie.srt" && found[2].language.empty(),
+		               L"a video's subtitle files are named as it is, or with a language or forced after its name; a "
+		               L"VobSub's .sub and a picture file are not text, and another name is another video's");
+		reporter.check(media::subtitle_files(folder / L"Johnny.mkv", names).empty() &&
+		                   media::subtitle_files(folder / L"Johnny.English.mkv", names).size() == 1,
+		               L"Johnny.English.srt is Johnny.English.mkv's, not Johnny.mkv's in English");
+		reporter.check(found.size() == 3 &&
+		                   media::subtitle_file_name(found[0]) == L"English, forced \u00b7 Movie.en.forced.srt" &&
+		                   media::subtitle_file_name(found[2]) == L"Movie.srt",
+		               L"the streams menu names a subtitle file by its language and its name");
+
+		const std::vector<media::SubtitleOffer> offers{{2, {}, L"eng", false},
+		                                               {3, {}, L"eng", true},
+		                                               {-1, folder / L"Movie.de.srt", L"de", false}};
+		const auto stream = [&offers](const std::wstring_view speech)
+		{
+			const auto chosen = media::choose_subtitles(offers, speech);
+			return chosen ? chosen->stream : -2;
+		};
+		const std::vector<media::SubtitleOffer> unnamed{{-1, folder / L"Movie.srt", {}, false}};
+		reporter.check(stream(L"fre") == 2 && stream(L"eng") == 3 && stream({}) == 3 &&
+		                   !media::choose_subtitles(unnamed, {}) && media::choose_subtitles(unnamed, L"jpn"),
+		               L"English subtitles show by themselves for speech in another language, or the one file there "
+		               L"is; for English speech, or speech of no stated language, only what is forced");
+		reporter.check(media::same_language(L"en", L"eng") && media::same_language(L"English", L"en-GB") &&
+		                   media::same_language(L"pt-BR", L"por") && !media::same_language(L"en", L"de") &&
+		                   media::language_name(L"fre") == L"French" && media::language_name(L"und").empty(),
+		               L"a language's codes and its name are one language");
+
+		const auto lines = [](const std::string_view bytes, const std::wstring_view extension)
+		{
+			return media::parse_subtitles(bytes, extension, 25);
+		};
+		const auto srt = lines("1\r\n00:00:01,000 --> 00:00:02,500\r\nHello <i>world</i>\r\n\r\n2\r\n"
+		                       "00:00:03,000 --> 00:00:04,000 X1:10\r\nSecond line\r\ncaf\xE9\r\n",
+		                       L".srt");
+		reporter.check(srt.size() == 2 && srt[0].start == second && srt[0].end == second * 5 / 2 &&
+		                   srt[0].text == L"Hello world" && srt[1].text == L"Second line\ncaf\u00e9",
+		               L"SubRip's cues are timed and their tags taken out, read as Windows-1252 where not UTF-8");
+		const auto vtt = lines("WEBVTT\n\nNOTE timed --> not\n\nintro\n00:01.000 --> 00:02.000 line:0\n"
+		                       "<v Joe>Fish &amp; chips</v>\n",
+		                       L"vtt");
+		std::string wide{"\xFF\xFE", 2};
+		for (const char c : std::string_view("1\n00:00:01,000 --> 00:00:02,000\nHi\n")) wide += {c, '\0'};
+		const auto utf16 = lines(wide, L"srt");
+		reporter.check(vtt.size() == 1 && vtt[0].start == second && vtt[0].text == L"Fish & chips" &&
+		                   utf16.size() == 1 && utf16[0].text == L"Hi",
+		               L"WebVTT's notes are passed over and its references read, and UTF-16 by its byte order mark");
+		const auto ass =
+			lines("[Script Info]\nScriptType: v4.00+\n\n[Events]\nFormat: Layer, Start, End, Style, Name, "
+		          "MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:03.50,Top,,0,0,0,,"
+		          "{\\an8\\b1}Sign{\\b0}, with a comma\\Nand a line\nComment: 0,0:00:01.00,0:00:02.00,"
+		          "Default,,0,0,0,,unseen\nDialogue: 0,0:00:04.00,0:00:05.00,Default,,0,0,0,,{\\p1}m 0 0 l 9 "
+		          "9{\\p0}\n",
+		          L"ass");
+		reporter.check(ass.size() == 1 && ass[0].start == second && ass[0].end == second * 7 / 2 &&
+		                   ass[0].text == L"Sign, with a comma\nand a line",
+		               L"SubStation's lines keep their commas and breaks, without overrides, comments or drawings");
+		const auto sami = lines("<SAMI><BODY>\n<SYNC Start=1000><P Class=ENCC>One<br>two\n"
+		                        "<SYNC Start=2500><P Class=ENCC>&nbsp;\n<SYNC Start=3000><P>Three\n</BODY></SAMI>",
+		                        L"smi");
+		const auto mpl2 = lines("[10][25]/Slanted|Upright\n", L"mpl2");
+		const auto microdvd = lines("{1}{1}25\n{25}{50}{y:i}Frames|counted\n", L"sub");
+		reporter.check(sami.size() == 2 && sami[0].start == second && sami[0].end == second * 5 / 2 &&
+		                   sami[0].text == L"One\ntwo" && sami[1].text == L"Three" && mpl2.size() == 1 &&
+		                   mpl2[0].start == second && mpl2[0].end == second * 5 / 2 &&
+		                   mpl2[0].text == L"Slanted\nUpright" && microdvd.size() == 1 && microdvd[0].start == second &&
+		                   microdvd[0].end == 2 * second && microdvd[0].text == L"Frames\ncounted",
+		               L"SAMI's lines last to the next, MPL2's are timed in tenths and MicroDVD's in frames, at the "
+		               L"rate its first line gives");
+	}
+
 	template <class Reporter> void test_media(Reporter& reporter)
 	{
 		reporter.section(L"Media metadata, posters, duration sorting, decoding and headless playback");
-		reporter.check(media_fixtures::has_no_normal_media_imports(),
-		               L"the executable has no normal imports from optional Windows Media Foundation DLLs");
+		media_fixtures::check_media_imports(reporter);
 		reporter.check(media::duration_text(-1) == L"0:00" &&
 		                   media::duration_text(3661 * media::ticksPerSecond) == L"1:01:01",
 		               L"duration formatting clamps negatives");
@@ -528,14 +589,106 @@ namespace iw::tests
 		                   media::can_play(media::PlaybackState::paused) &&
 		                   media::can_play(media::PlaybackState::ended),
 		               L"transport availability reflects completed lifecycle transitions");
+		{
+			// The visualizer's bars: a tone fills the bars of its pitch - a higher tone higher bars - and silence none;
+			// fed, they rise to what is heard, and they fall once nothing more is.
+			constexpr std::uint32_t rate = 48000;
+			const auto tone = [](const double hertz, const size_t frame)
+			{
+				return 0.5f *
+				       static_cast<float>(std::sin(2.0 * std::numbers::pi * hertz * static_cast<double>(frame) / rate));
+			};
+			const auto loudest_bar = [&tone](const double hertz)
+			{
+				std::vector<float> window(media::AudioScope::window);
+				for (size_t i = 0; i < window.size(); ++i) window[i] = tone(hertz, i);
+				const auto bars = media::AudioScope::measure(window);
+				const auto loudest = std::ranges::max_element(bars);
+				return std::pair{static_cast<size_t>(loudest - bars.begin()), *loudest};
+			};
+			const auto [low, lowLevel] = loudest_bar(1500.0);
+			const auto [high, highLevel] = loudest_bar(6000.0);
+			const auto silent = media::AudioScope::measure(std::vector<float>(media::AudioScope::window));
+			reporter.check(lowLevel > 0.5f && highLevel > 0.5f && low < high &&
+			                   std::ranges::all_of(silent, [](const float bar) { return bar == 0.0f; }),
+			               L"a tone fills the visualizer's bars of its pitch, and silence none");
 
-		GUID id{};
-		const HRESULT guidResult = CoCreateGuid(&id);
-		wchar_t unique[40]{};
-		StringFromGUID2(id, unique, static_cast<int>(std::size(unique)));
-		const auto root = std::filesystem::current_path() / (std::wstring(L"iw30-media-tests-") + unique);
+			media::AudioScope scope;
+			media::AudioFormat format;
+			format.sampleRate = rate;
+			format.channels = 2;
+			format.format = media::SampleFormat::float32;
+			std::vector<float> stereo;
+			for (size_t i = 0; i < 4096; ++i) stereo.insert(stereo.end(), {tone(1500.0, i), tone(1500.0, i)});
+			const bool rested = scope.at_rest();
+			scope.feed({reinterpret_cast<const std::uint8_t*>(stereo.data()), stereo.size() * sizeof(float)}, format,
+			           0);
+			for (int i = 0; i < 4; ++i) scope.step(media::ticksPerSecond / 20, 0.05);
+			const bool rose = scope.levels()[0][low] > 0.3f && scope.levels()[1][low] > 0.3f;
+			for (int i = 0; i < 60; ++i) scope.step(2 * media::ticksPerSecond, 0.1);
+			reporter.check(rested && rose && scope.at_rest(),
+			               L"the visualizer's bars rise to what is heard and fall once nothing more is");
+		}
+		{
+			constexpr auto second = media::ticksPerSecond;
+			reporter.check(!media::should_resume_at(10 * second, 5 * second) &&
+			                   !media::should_resume_at(60 * second, 2 * second) &&
+			                   media::should_resume_at(60 * second, 3 * second) &&
+			                   media::should_resume_at(60 * second, 54 * second) &&
+			                   !media::should_resume_at(60 * second, 55 * second),
+			               L"playback resumes only in what is over ten seconds long, from more than two seconds in and "
+			               L"five before the end");
+			media::ResumePositions saved;
+			saved.remember(L"walk.mp4", 30 * second, 60 * second);
+			saved.remember(L"talk.mp4", second, 60 * second);
+			const bool kept = saved.resume_at(L"walk.mp4", 60 * second) == 30 * second &&
+			                  !saved.resume_at(L"talk.mp4", 60 * second) && saved.size() == 1;
+			saved.remember(L"walk.mp4", 58 * second, 60 * second);
+			reporter.check(kept && !saved.resume_at(L"walk.mp4", 60 * second) && saved.size() == 0,
+			               L"where a file stopped is kept to resume from, and forgotten once it is played through");
+		}
+		{
+			const auto bytes = [](const std::string_view text)
+			{
+				return std::span(reinterpret_cast<const std::uint8_t*>(text.data()), text.size());
+			};
+			constexpr std::uint8_t timed[]{0, 5, 'H', 'e', 'l', 'l', 'o', 0, 0};
+			reporter.check(media::subtitle_text("subrip", bytes("<i>Hello</i>\r\nworld")) == L"Hello\nworld" &&
+			                   media::subtitle_text("ass", bytes("0,0,Default,,0,0,0,,{\\an8}Top\\Nline")) ==
+			                       L"Top\nline" &&
+			                   media::subtitle_text("mov_text", timed) == L"Hello" &&
+			                   media::subtitle_text("dvd_subtitle", bytes("picture")).empty(),
+			               L"subtitles' text is read without its markup, and a picture subtitle is not read as text");
+		}
+		test_subtitle_files(reporter);
+		{
+			media::SequenceEnd ended;
+			ended.playable = ended.mediaEnded = ended.canNext = ended.hasNext = true;
+			const bool stops = media::advance(ended) == media::Advance::stop;
+			ended.autoAdvance = true;
+			reporter.check(stops && media::advance(ended) == media::Advance::advance,
+			               L"a clip that ends while browsing stops there, unless the next item is to follow it");
+			auto last = ended;
+			last.hasNext = false;
+			last.hasWrapped = true;
+			const bool lastStops = media::advance(last) == media::Advance::stop;
+			last.repeat = media::Repeat::all;
+			const bool wraps = media::advance(last) == media::Advance::advance;
+			last.wrappedIsCurrent = true;
+			reporter.check(lastStops && wraps && media::advance(last) == media::Advance::hold,
+			               L"after the last, Repeat all alone goes round to the first, or plays the only one again");
+			ended.repeat = media::Repeat::one;
+			media::SequenceEnd photo;
+			photo.slideshow = photo.photo = photo.photoElapsed = photo.canNext = photo.hasNext = true;
+			reporter.check(media::advance(ended) == media::Advance::hold &&
+			                   media::advance(photo) == media::Advance::advance,
+			               L"Repeat one plays the same clip again, and a slideshow goes on whatever Continue says");
+		}
+
+		const auto unique = files::unique_suffix();
+		const auto root = std::filesystem::current_path() / (L"iw30-media-tests-" + unique);
 		std::error_code error;
-		const bool owned = SUCCEEDED(guidResult) && std::filesystem::create_directory(root, error);
+		const bool owned = !unique.empty() && std::filesystem::create_directory(root, error);
 		reporter.check(owned && !error, L"media tests own a unique folder beneath the working directory");
 		if (!owned || error) return;
 		const auto audio = root / L"tone.wav";
@@ -588,8 +741,10 @@ namespace iw::tests
 		reporter.check(!media::probe(video, cancelled.get_token()).hasVideo &&
 		                   media::poster(video, 8, 8, cancelled.get_token()).pixels.empty(),
 		               L"cancelled metadata and poster requests do not publish results");
-		reporter.check(original && files::matches_snapshot(video, *original),
-		               L"probing and poster decoding never modify their source file");
+		if (system_fixtures::file_identities_known())
+			reporter.check(original && files::matches_snapshot(video, *original),
+			               L"probing and poster decoding never modify their source file");
+		else system_fixtures::skip_without_identities(L"Media source snapshots");
 
 		files::FolderItem shortItem, longItem, unknown, folder;
 		shortItem.path = L"clip2.wav";
@@ -620,7 +775,7 @@ namespace iw::tests
 		test_media_decoder(reporter, frames, audio, broken);
 		reporter.check(media_fixtures::save(tone, media_fixtures::wave(true)), L"a voiced G.711 test file is written");
 		{
-			media::native::testing::ScopedUnavailableBackend unavailable;
+			[[maybe_unused]] media_fixtures::WithoutSystemMedia unavailable;
 			media::Decoder speech;
 			const media::AudioFormat format{48000, 2, 3, media::SampleFormat::float32};
 			media::AudioBlock block;
@@ -634,22 +789,7 @@ namespace iw::tests
 			               L"seeking compressed audio drops the old resampler state and resumes at the requested time");
 		}
 
-		platform::WindowOptions options;
-		options.className = "ImageWalker30.MediaTests";
-		options.visible = false;
-		options.showCommand = 0;
-		const auto window = platform::create_top_level_frame({}, options);
-		reporter.check(window != nullptr, L"the playback fixture creates a hidden owner window");
-		if (!window) return;
-		struct CloseWindow
-		{
-			platform::WindowFramePtr frame;
-			~CloseWindow()
-			{
-				frame->set_reactor({});
-				frame->close();
-			}
-		} closeWindow{window};
+		const auto window = std::make_shared<RecordingFrame>();
 		size_t callbacks{};
 		auto player = media::create_player(window, [&callbacks](const auto&) { ++callbacks; });
 		reporter.check(player != nullptr, L"a player attaches to its owner window");
@@ -675,8 +815,8 @@ namespace iw::tests
 		               L"close drops stale callbacks and releases transport resources");
 		player->volume(-2.0f);
 		reporter.check(player->status().volume == 0.0f, L"negative volume is clamped");
-		player->volume(2.0f);
-		reporter.check(player->status().volume == 1.0f, L"excess volume is clamped");
+		player->volume(5.0f);
+		reporter.check(player->status().volume == media::loudestVolume, L"excess volume is clamped at 200%");
 		player->open(broken);
 		reporter.check(media_fixtures::wait_until([&] { return player->status().state == media::PlaybackState::error; },
 		                                          std::chrono::seconds(5)),

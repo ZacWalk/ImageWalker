@@ -1,59 +1,59 @@
 // ImageWalker by Zac Walker
-// Selects test or interactive startup through libdesktop's ui application lifecycle.
+// Starts ImageWalker 3.0 through libdesktop's application lifecycle: its window, its self-tests, the timed screenshot,
+// or an agent session over MCP.
 
-#include "Platform.h"
-#include "MainWindow.h"
-#include "Tests.h"
+#include "Agent.h"
+#include "DesktopServices.h"
 #include "DiagnosticLog.h"
-#include <iw/imaging/Diagnostics.h>
+#include "Icons.h"
+#include "MainWindow.h"
+#include "MediaDecode.h"
+#include "Screenshot.h"
+#include "Settings.h"
+#include "Tests.h"
+#include "Theme.h"
 #include "Undo.h"
-#include "PlatformWin32.h"
-#include "window_screenshot.h"
-#include "Appearance.h"
-#include "AgentSession.h"
+#include "Work.h"
 
-#include <filesystem>
+#include <iw/imaging/Diagnostics.h>
+
 #include <cctype>
+#include <filesystem>
+#include <optional>
+#include <string>
 #include <thread>
 
 namespace
 {
-	std::vector<std::string> split_command_line(const std::string_view text)
+	// Where '/' separates the folders of a path, an argument it starts is a path, and switches take '-' alone.
+	constexpr bool slashSwitches = std::filesystem::path::preferred_separator != '/';
+
+	bool is_switch(const std::string_view argument)
 	{
-		std::vector<std::string> result;
-		std::string current;
-		bool quoted = false;
-		for (size_t i = 0; i < text.size(); ++i)
-		{
-			const char c = text[i];
-			if (c == '"')
-			{
-				quoted = !quoted;
-				continue;
-			}
-			if (!quoted && (c == ' ' || c == '\t'))
-			{
-				if (!current.empty())
-				{
-					result.push_back(std::move(current));
-					current.clear();
-				}
-				continue;
-			}
-			current.push_back(c);
-		}
-		if (!current.empty()) result.push_back(std::move(current));
-		return result;
+		return !argument.empty() && (argument.front() == '-' || (slashSwitches && argument.front() == '/'));
 	}
 
-	bool switch_is(std::string_view value, std::string_view name)
+	bool switch_is(std::string_view value, const std::string_view name)
 	{
-		while (value.size() > 1 && (value.front() == '/' || value.front() == '-')) value.remove_prefix(1);
+		while (value.size() > 1 && is_switch(value)) value.remove_prefix(1);
 		if (value.size() != name.size()) return false;
 		for (size_t i = 0; i < value.size(); ++i)
 			if (std::tolower(static_cast<unsigned char>(value[i])) != std::tolower(static_cast<unsigned char>(name[i])))
 				return false;
 		return true;
+	}
+
+	// The folder -profile:<folder> names, empty where it names none; nothing for any other argument.
+	std::optional<std::string> profile_of(std::string_view argument)
+	{
+		constexpr std::string_view name = "profile";
+		if (!is_switch(argument)) return std::nullopt;
+		while (argument.size() > 1 && is_switch(argument)) argument.remove_prefix(1);
+		if (switch_is(argument, name)) return std::string{};
+		if (argument.size() <= name.size() || !switch_is(argument.substr(0, name.size()), name) ||
+		    (argument[name.size()] != ':' && argument[name.size()] != '='))
+			return std::nullopt;
+		return std::string(argument.substr(name.size() + 1));
 	}
 }
 
@@ -62,216 +62,198 @@ namespace iw
 	class ImageWalkerApp final : public ::ui::app, public std::enable_shared_from_this<ImageWalkerApp>
 	{
 	public:
-		explicit ImageWalkerApp(const screenshot::Request& screenshot, std::unique_ptr<AgentSession> agent = {}) :
-			initialPath_(screenshot.input), capture_(screenshot), agent_(std::move(agent)),
-			screenshotMode_(screenshot.enabled)
+		int result(const int code) const { return capture_.result(code); }
+
+		explicit ImageWalkerApp(const capture::Request& screenshot) :
+			initialPath_(screenshot.input), capture_(screenshot), screenshotMode_(screenshot.enabled)
 		{
 		}
-
-		int result(int code) const { return agent_ && !agentStarted_ && code == 0 ? 1 : capture_.result(code); }
 
 		bool pre_init() override
 		{
-			if (agent_) return true;
-			diagnostic_session_ = std::make_unique<diagnostics::Session>();
-			imaging::set_diagnostic_sink([](std::wstring_view message) { iw::platform::write_diagnostic(message); });
+			imaging::set_diagnostic_sink([](const std::wstring_view message) { diagnostics::write(message); });
+			media::install_ffmpeg_log();
+			icons::install();
 			return true;
 		}
 
-		bool parse_command_line(std::string_view commandLine) override
+		bool parse_command_line(const std::string_view commandLine) override
 		{
-			if (screenshotMode_ || agent_) return false;
-			const auto arguments = split_command_line(commandLine);
-			for (const auto& argument : arguments)
+			const auto arguments = ::platform::command_line_arguments();
+			for (size_t index = 1; index < arguments.size() && !screenshotMode_; ++index)
 			{
-				if (switch_is(argument, "test"))
-				{
-					runTests_ = true;
-				}
-				else if (argument == "/test-no-clipboard" || argument == "--test-no-clipboard" ||
-				         argument == "-test-no-clipboard")
+				const auto& argument = arguments[index];
+				if (switch_is(argument, "test")) runTests_ = true;
+				else if (switch_is(argument, "test-no-clipboard"))
 				{
 					runTests_ = true;
 					skipClipboardTests_ = true;
 				}
-				else if (initialPath_.empty() && !argument.empty() && argument.front() != '/' &&
-				         argument.front() != '-')
-					initialPath_ = std::filesystem::path(::core::utf8_to_utf16(argument));
+				else if (const auto profile = profile_of(argument))
+				{
+					if (profile->empty())
+					{
+						// No window opens: the run ends at once, as a console run does, with the reason on stderr.
+						std::fputs("ImageWalker: -profile names a folder: -profile:<folder>.\n", stderr);
+						commandLineRefused_ = true;
+						return true;
+					}
+					profile_ = desktop::path_from_utf8(*profile);
+					std::error_code error;
+					if (auto full = std::filesystem::absolute(profile_, error); !error) profile_ = std::move(full);
+				}
+				else if (initialPath_.empty() && !argument.empty() && !is_switch(argument))
+					initialPath_ = desktop::path_from_utf8(argument);
 			}
-			return runTests_;
+			// The settings beside the executable, or a profile's apart from the user's.
+			::platform::use_settings_folder(profile_.empty() ? settings::folder() : desktop::folder_path(profile_));
+			// An agent's session, or one of its tools called from the command line, which the console answers.
+			host_ = ::ui::agent_host::from_command_line(agent_, commandLine);
+			if (host_)
+			{
+				// stdout is the protocol's, or the tool's answer's, alone.
+				diagnostics::console_to_stderr(true);
+				agent_.profile(profile_);
+				agent_.add_tools(*host_);
+				if (host_->is_console()) return true;
+			}
+			return runTests_ && !host_;
 		}
 
 		int run_console_mode() override
 		{
-			// platform::run has already initialized the UI apartment.  The
-			// old standalone entry point needed its own MTA Runtime; re-entering COM
-			// here would report RPC_E_CHANGED_MODE and skip the suite.
-			if (!runTests_) return 0;
+			if (commandLineRefused_) return 2;
+			if (host_ && host_->is_console()) return host_->run_tool_once();
 			int result = 1;
+			// The suite runs on a worker of its own, as the window's work does, readied for libdesktop.
 			std::thread tests([this, &result]
 			{
-				const iw::platform::Runtime runtime(iw::platform::RuntimeMode::multithreaded);
-				result = runtime ? tests::run_all(skipClipboardTests_) : 1;
+				const ::platform::thread_init init(::platform::thread_purpose::worker);
+				result = tests::run_all(skipClipboardTests_);
 			});
 			tests.join();
-			diagnostic_session_.reset();
+			work::shutdown();
 			return result;
 		}
 
-		bool load_settings(const ::platform::setting_file_ptr&) override { return true; }
-		::core::mcp::server_ptr agent_server() override { return agent_ ? agent_->server() : nullptr; }
+		::core::mcp::server_ptr agent_server() override { return ::ui::agent_server(host_); }
 
-		bool can_exit() override { return agent_ || !main_window_ || main_window_->can_exit(); }
+		bool load_settings(const ::platform::setting_file_ptr&) override { return true; }
+
+		bool can_exit() override { return !mainWindow_ || mainWindow_->can_exit(); }
 
 		bool init(std::string_view) override
 		{
-			platform::win32::refresh_appearance();
-			::platform::setting_file_ptr store;
-			if (agent_) main_window_ = std::make_shared<MainWindow>();
-			else
+			theme::apply(static_cast<theme::Appearance>(
+				std::clamp(::platform::settings()->get("ImageWalker30", "Appearance", 0), 0, 2)));
+
+			// Undo records what the window changes; a session that may not change files has nothing to record.
+			if (!host_ || host_->options().allow.write)
 			{
-				iw::undo::initialize_live_history();
-				main_window_ = std::make_shared<MainWindow>(&iw::undo::history());
-				auto folder = ::platform::running_app_path().folder();
-				if (folder.is_empty()) folder = ::platform::current_directory();
-				store = ::platform::create_ini_file_settings(folder);
+				undo::initialize_live_history();
+				mainWindow_ = std::make_shared<MainWindow>(&undo::history());
 			}
-			auto host = iw::platform::create_frame_host(agent_ ? nullptr : main_window_);
+			else mainWindow_ = std::make_shared<MainWindow>();
+
+			// A session's window is out of sight unless the session asks to see it.
+			const bool hidden = host_ && host_->options().presence != ::ui::agent_presence::visible;
 			::ui::frame_style style;
-			style.drawn_caption = false;
+			style.drawn_caption = true;
 			style.client_size = {1280, 800};
 			style.minimum_client = {640, 480};
 			style.resizable = true;
-			style.can_drop = !agent_;
-			style.hardware_accelerated = !agent_;
-			style.offscreen = agent_ != nullptr;
-			style.no_focus = agent_ != nullptr;
-			style.timer_milliseconds = 50;
-			style.colors = platform::frame_colors();
-			const auto frame = ::ui::create_app_frame(shared_from_this(), store, host, style);
-			if (!frame)
+			style.can_drop = !host_;
+			style.hardware_accelerated = wants_gpu();
+			style.offscreen = hidden;
+			style.no_focus = hidden;
+			style.colors = theme::frame_colors();
+			const auto frame = ::ui::create_app_frame(shared_from_this(), ::platform::settings(), mainWindow_, style);
+			if (!frame || !mainWindow_->attach(frame, initialPath_))
 			{
-				if (agent_) platform::agent::report_error("Could not create the fixture frame.");
-				iw::platform::write_diagnostic(L"ImageWalker 3.0 could not create its main frame.\n");
+				diagnostics::write(L"ImageWalker 3.0 could not create its main window.\n");
+				if (frame) frame->destroy();
 				return false;
 			}
-			if (agent_ && !platform::agent::secure_window(frame->handle()))
+			frame->show(true);
+			if (host_)
 			{
-				frame->destroy();
-				platform::agent::report_error("A cloaked, non-interactive window is not available on this desktop.");
-				return false;
+				agent_.attach(mainWindow_);
+				// From here on the session's tiers hold however a command is reached: a key, a button, a menu row.
+				host_->started();
 			}
-			iw::platform::bind_main_frame(frame, host);
-			if (agent_)
+			if (!capture_.start(frame))
 			{
-				agentStarted_ = agent_->start(main_window_);
-				if (!agentStarted_) platform::agent::report_error("Could not initialize the isolated fixture window.");
-				return agentStarted_;
-			}
-			if (diagnostic_session_ && diagnostic_session_->error())
-			{
-				iw::platform::write_diagnostic(L"Unable to create the ImageWalker diagnostic log.\n");
-				iw::platform::show_error(L"The diagnostic log could not be created beside the executable. Check that "
-				                         L"the application folder is writable.",
-				                         L"ImageWalker 3.0 logging");
-			}
-			if (!main_window_->create(screenshotMode_ ? SW_SHOWNOACTIVATE : SW_SHOWNORMAL, initialPath_))
-			{
-				iw::platform::show_error(L"ImageWalker 3.0 could not create its main window.", L"ImageWalker 3.0");
-				return false;
-			}
-			platform::win32::refresh_appearance(platform::win32::owner_window(main_window_->frame()));
-			if (!capture_.start(platform::win32::owner_window(main_window_->frame())))
-			{
-				screenshot::report(L"could not start the capture timer.");
+				capture::report(L"could not start the capture timer.");
 				return false;
 			}
 			return true;
 		}
 
-		bool wants_gpu() const override { return !agent_; }
+		bool wants_gpu() const override { return !host_ || host_->options().presence == ::ui::agent_presence::visible; }
 
 		void system_event(const ::platform::os_event_type event) override
 		{
-			if (event == ::platform::os_event_type::graphics_device_lost) iw::platform::release_graphics();
-			if (event == ::platform::os_event_type::options_changed && main_window_)
-				platform::win32::refresh_appearance(platform::win32::owner_window(main_window_->frame()));
+			if (!mainWindow_) return;
+			if (event == ::platform::os_event_type::graphics_device_lost) mainWindow_->release_graphics();
+			if (event == ::platform::os_event_type::options_changed)
+			{
+				// Following the system, the window changes with it.
+				theme::apply(theme::choice());
+				mainWindow_->appearance_changed();
+			}
 		}
 
-		bool key_down(char32_t key, ::platform::key_state keys) override
+		bool key_down(const char32_t key, const ::platform::key_state keys) override
 		{
-			if (agent_) return false;
-			if (key == ::platform::keys::ESCAPE && !keys.control && !keys.alt && !keys.shift && main_window_ &&
-			    main_window_->escape_active_view())
-				return true;
-			if (main_window_ && main_window_->view_shortcut(key, keys.control, keys.shift, keys.alt)) return true;
-			return iw::platform::dispatch_menu_accelerator(key, keys);
+			return mainWindow_ && mainWindow_->key(key, keys);
 		}
 
 		bool text_input(std::string_view) override { return false; }
 
 		::ui::focus_mode focus_mode() const override { return ::ui::focus_mode::view; }
 
-		void track_menu(const ::ui::frame_ptr& parent, core::recti bounds,
+		void track_menu(const ::ui::frame_ptr& parent, const core::recti bounds,
 		                const std::vector<::ui::command_ptr>& commands) override
 		{
-			if (parent && !agent_) parent->track_menu(bounds, commands);
+			if (parent) parent->track_menu(bounds, commands);
 		}
 
 		void final_exit() override
 		{
-			iw::platform::shutdown_runtime();
-			if (agent_) agent_->stop();
-			if (main_window_ && main_window_->frame()) main_window_->frame()->set_reactor({});
-			main_window_.reset();
-			diagnostic_session_.reset();
+			mainWindow_.reset();
+			work::shutdown();
 		}
 
 	private:
-		std::shared_ptr<MainWindow> main_window_;
-		std::unique_ptr<diagnostics::Session> diagnostic_session_;
+		std::shared_ptr<MainWindow> mainWindow_;
+		// Declared before the host, which answers through it, so it outlives the host.
+		Agent agent_;
+		::ui::agent_host_ptr host_;
+		std::filesystem::path profile_;
 		std::filesystem::path initialPath_;
-		screenshot::Timer capture_;
-		std::unique_ptr<AgentSession> agent_;
-		bool agentStarted_{};
+		capture::Timer capture_;
 		bool screenshotMode_{};
 		bool runTests_{};
 		bool skipClipboardTests_{};
+		bool commandLineRefused_{};
 	};
 }
 
 int main(int argc, char* argv[])
 {
-	const auto request = iw::platform::agent::command_line();
-	if (request.enabled)
-	{
-		if (!request.error.empty())
-		{
-			iw::platform::agent::report_error(request.error);
-			return 2;
-		}
-		std::string error;
-		auto fixture = iw::platform::agent::Fixture::open(request.root, error);
-		if (!fixture)
-		{
-			iw::platform::agent::report_error(error);
-			return 2;
-		}
-		// libdesktop::run opens its default INI and log before any app hook can bypass them.
-		// Give even those runtime files a different identity from the interactive application.
-		::core::set_app_name("imagewalker30-mcp");
-		const iw::screenshot::Request noTimedCapture;
-		auto agent = std::make_unique<iw::AgentSession>(std::move(fixture), request.capture);
-		const auto app = std::make_shared<iw::ImageWalkerApp>(noTimedCapture, std::move(agent));
-		return app->result(::platform::run(app, argc, argv));
-	}
+	// The settings file and the log are named after the application; a debug build keeps its own beside a release
+	// build's, as its executable's d suffix does.
+#ifdef NDEBUG
 	::core::set_app_name("imagewalker30");
-	const auto screenshot = iw::screenshot::command_line();
+#else
+	::core::set_app_name("imagewalker30d");
+#endif
+	const auto screenshot = iw::capture::command_line();
 	if (screenshot.enabled && screenshot.output.empty())
 	{
-		iw::screenshot::report_usage();
+		iw::capture::report_usage();
 		return 2;
 	}
-	auto app = std::make_shared<iw::ImageWalkerApp>(screenshot);
+	const auto app = std::make_shared<iw::ImageWalkerApp>(screenshot);
 	return app->result(::platform::run(app, argc, argv));
 }

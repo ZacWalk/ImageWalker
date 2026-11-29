@@ -8,9 +8,7 @@
 #include "TaskConvert.h"
 #include "TaskEdit.h"
 #include "TaskRunner.h"
-
-#include <objbase.h>
-#include <wincodec.h>
+#include "TestSystem.h"
 
 #include <array>
 #include <cstring>
@@ -25,324 +23,6 @@
 
 namespace iw::tests
 {
-	namespace orientation_fixtures
-	{
-		inline void release_all(const std::initializer_list<IUnknown*> values)
-		{
-			for (auto* value : values)
-				if (value) value->Release();
-		}
-
-		inline std::filesystem::path system_profile(const wchar_t* name)
-		{
-			wchar_t folder[MAX_PATH]{};
-			const UINT length = GetSystemDirectoryW(folder, MAX_PATH);
-			if (!length || length >= MAX_PATH) return {};
-			auto path = std::filesystem::path(folder) / L"spool" / L"drivers" / L"color" / name;
-			std::error_code error;
-			return std::filesystem::is_regular_file(path, error) ? path : std::filesystem::path{};
-		}
-
-		// What a fixture photo carries besides its stored pixels.
-		struct Photo
-		{
-			GUID container{GUID_ContainerFormatJpeg};
-			int orientation{}; // 0 writes no orientation tag
-			bool camera{};     // EXIF camera, date, GPS, maker note and pixel size, and XMP orientation
-			bool cmyk{};
-			std::filesystem::path profile;
-			const char* pngText{};
-		};
-
-		inline const std::vector<std::uint8_t>& maker_note()
-		{
-			static const std::vector<std::uint8_t> bytes{'T', 'e', 's', 't', 'C', 'a', 'm', 0,
-			                                             1,   2,   3,   4,   250, 251, 252, 253};
-			return bytes;
-		}
-
-		inline bool write_photo(const std::filesystem::path& path, const files::DecodedImage& stored,
-		                        const Photo& photo)
-		{
-			IWICImagingFactory* factory = nullptr;
-			IWICBitmap* bitmap = nullptr;
-			IWICStream* stream = nullptr;
-			IWICBitmapEncoder* encoder = nullptr;
-			IWICBitmapFrameEncode* frame = nullptr;
-			IPropertyBag2* properties = nullptr;
-			IWICMetadataQueryWriter* writer = nullptr;
-			IWICColorContext* profile = nullptr;
-			const UINT stride = static_cast<UINT>(stored.width) * 4;
-			bool written = SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-			                                          IID_PPV_ARGS(&factory))) &&
-			               SUCCEEDED(factory->CreateBitmapFromMemory(stored.width, stored.height,
-			                                                         GUID_WICPixelFormat32bppBGRA, stride,
-			                                                         stride * static_cast<UINT>(stored.height),
-			                                                         reinterpret_cast<BYTE*>(const_cast<std::uint32_t*>(
-																		 stored.pixels.data())),
-			                                                         &bitmap)) &&
-			               SUCCEEDED(factory->CreateStream(&stream)) &&
-			               SUCCEEDED(stream->InitializeFromFilename(path.c_str(), GENERIC_WRITE)) &&
-			               SUCCEEDED(factory->CreateEncoder(photo.container, nullptr, &encoder)) &&
-			               SUCCEEDED(encoder->Initialize(stream, WICBitmapEncoderNoCache)) &&
-			               SUCCEEDED(encoder->CreateNewFrame(&frame, &properties)) &&
-			               SUCCEEDED(frame->Initialize(properties)) &&
-			               SUCCEEDED(frame->SetSize(stored.width, stored.height));
-			const bool jpeg = IsEqualGUID(photo.container, GUID_ContainerFormatJpeg) != FALSE;
-			WICPixelFormatGUID format = photo.cmyk ? GUID_WICPixelFormat32bppCMYK
-			                            : jpeg     ? GUID_WICPixelFormat24bppBGR
-			                                       : GUID_WICPixelFormat32bppBGRA;
-			written = written && SUCCEEDED(frame->SetPixelFormat(&format));
-			if (written && !photo.profile.empty())
-				written = SUCCEEDED(factory->CreateColorContext(&profile)) &&
-				          SUCCEEDED(profile->InitializeFromFilename(photo.profile.c_str())) &&
-				          SUCCEEDED(frame->SetColorContexts(1, &profile));
-			if (written && (photo.orientation || photo.camera || photo.pngText))
-				written = SUCCEEDED(frame->GetMetadataQueryWriter(&writer));
-			const auto set = [&writer](const std::wstring& query, PROPVARIANT value)
-			{
-				return SUCCEEDED(writer->SetMetadataByName(query.c_str(), &value));
-			};
-			const auto text = [&set](const std::wstring& query, const char* value)
-			{
-				PROPVARIANT property{};
-				property.vt = VT_LPSTR;
-				property.pszVal = const_cast<char*>(value);
-				return set(query, property);
-			};
-			const auto number = [&set](const std::wstring& query, const int value)
-			{
-				PROPVARIANT property{};
-				property.vt = VT_UI2;
-				property.uiVal = static_cast<USHORT>(value);
-				return set(query, property);
-			};
-			const std::wstring ifd = jpeg ? L"/app1/ifd" : L"/ifd";
-			if (written && photo.orientation) written = number(ifd + L"/{ushort=274}", photo.orientation);
-			if (written && photo.camera)
-			{
-				PROPVARIANT note{};
-				note.vt = VT_BLOB;
-				note.blob.cbSize = static_cast<ULONG>(maker_note().size());
-				note.blob.pBlobData = const_cast<BYTE*>(maker_note().data());
-				written = text(ifd + L"/{ushort=271}", "TestCam") && text(ifd + L"/{ushort=272}", "QA-9000") &&
-				          text(ifd + L"/exif/{ushort=36867}", "2025:07:14 10:20:30") &&
-				          text(ifd + L"/gps/{ushort=1}", "N") && set(ifd + L"/exif/{ushort=37500}", note) &&
-				          number(ifd + L"/exif/{ushort=40962}", stored.width) &&
-				          number(ifd + L"/exif/{ushort=40963}", stored.height);
-				if (written && photo.orientation)
-				{
-					const auto orientation = std::to_wstring(photo.orientation);
-					PROPVARIANT xmp{};
-					xmp.vt = VT_LPWSTR;
-					xmp.pwszVal = const_cast<wchar_t*>(orientation.c_str());
-					written = set(jpeg ? L"/xmp/tiff:Orientation" : L"/ifd/xmp/tiff:Orientation", xmp);
-				}
-			}
-			if (written && photo.pngText) written = text(L"/tEXt/{str=Author}", photo.pngText);
-			written = written && SUCCEEDED(frame->WriteSource(bitmap, nullptr)) && SUCCEEDED(frame->Commit()) &&
-			          SUCCEEDED(encoder->Commit());
-			release_all({profile, writer, properties, frame, encoder, stream, bitmap, factory});
-			return written;
-		}
-
-		// Reads a value from a photo's first frame as text; numbers are decimal, absent is empty.
-		inline std::wstring property_text(const std::filesystem::path& path, const wchar_t* query)
-		{
-			IWICImagingFactory* factory = nullptr;
-			IWICBitmapDecoder* decoder = nullptr;
-			IWICBitmapFrameDecode* frame = nullptr;
-			IWICMetadataQueryReader* reader = nullptr;
-			std::wstring result;
-			PROPVARIANT value;
-			PropVariantInit(&value);
-			if (SUCCEEDED(
-					CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) &&
-			    SUCCEEDED(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
-			                                                 WICDecodeMetadataCacheOnDemand, &decoder)) &&
-			    SUCCEEDED(decoder->GetFrame(0, &frame)) && SUCCEEDED(frame->GetMetadataQueryReader(&reader)) &&
-			    SUCCEEDED(reader->GetMetadataByName(query, &value)))
-			{
-				if (value.vt == VT_UI2) result = std::to_wstring(value.uiVal);
-				else if (value.vt == VT_UI4) result = std::to_wstring(value.ulVal);
-				else if (value.vt == VT_LPWSTR && value.pwszVal) result = value.pwszVal;
-				else if (value.vt == VT_LPSTR && value.pszVal)
-					for (const char* character = value.pszVal; *character; ++character)
-						result.push_back(static_cast<wchar_t>(static_cast<unsigned char>(*character)));
-				else if (value.vt == VT_BLOB)
-					for (ULONG index = 0; index < value.blob.cbSize; ++index)
-						result += std::format(L"{:02x}", value.blob.pBlobData[index]);
-				else result = L"(present)";
-			}
-			PropVariantClear(&value);
-			release_all({reader, frame, decoder, factory});
-			return result;
-		}
-
-		inline std::wstring hex(const std::vector<std::uint8_t>& bytes)
-		{
-			std::wstring result;
-			for (const auto byte : bytes) result += std::format(L"{:02x}", byte);
-			return result;
-		}
-
-		// The colour space of each ICC profile a photo carries, such as "RGB " or "CMYK".
-		inline std::vector<std::string> profile_spaces(const std::filesystem::path& path)
-		{
-			IWICImagingFactory* factory = nullptr;
-			IWICBitmapDecoder* decoder = nullptr;
-			IWICBitmapFrameDecode* frame = nullptr;
-			std::vector<std::string> result;
-			UINT count = 0;
-			if (SUCCEEDED(
-					CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) &&
-			    SUCCEEDED(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
-			                                                 WICDecodeMetadataCacheOnDemand, &decoder)) &&
-			    SUCCEEDED(decoder->GetFrame(0, &frame)) && SUCCEEDED(frame->GetColorContexts(0, nullptr, &count)) &&
-			    count && count < 16)
-			{
-				std::vector<IWICColorContext*> contexts(count, nullptr);
-				bool created = true;
-				for (auto*& context : contexts) created = created && SUCCEEDED(factory->CreateColorContext(&context));
-				if (created && SUCCEEDED(frame->GetColorContexts(count, contexts.data(), &count)))
-					for (auto* context : contexts)
-					{
-						WICColorContextType type{};
-						UINT size = 0;
-						if (FAILED(context->GetType(&type)) || type != WICColorContextProfile ||
-						    FAILED(context->GetProfileBytes(0, nullptr, &size)) || size < 20)
-							continue;
-						std::vector<BYTE> bytes(size);
-						if (SUCCEEDED(context->GetProfileBytes(size, bytes.data(), &size)))
-							result.emplace_back(reinterpret_cast<const char*>(bytes.data()) + 16, 4);
-					}
-				for (auto* context : contexts)
-					if (context) context->Release();
-			}
-			release_all({frame, decoder, factory});
-			return result;
-		}
-
-		inline std::vector<std::uint8_t> read_bytes(const std::filesystem::path& path)
-		{
-			std::ifstream file(path, std::ios::binary | std::ios::ate);
-			if (!file) return {};
-			std::vector<std::uint8_t> bytes(static_cast<size_t>(file.tellg()));
-			file.seekg(0);
-			if (!file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())))
-				return {};
-			return bytes;
-		}
-
-		inline bool write_bytes(const std::filesystem::path& path, const std::vector<std::uint8_t>& bytes)
-		{
-			std::ofstream file(path, std::ios::binary | std::ios::trunc);
-			file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-			return static_cast<bool>(file);
-		}
-
-		struct Segment
-		{
-			std::uint8_t marker{};
-			std::vector<std::uint8_t> payload;
-		};
-
-		// The segments before the first scan, read independently of the code under test.
-		inline std::vector<Segment> header_segments(const std::vector<std::uint8_t>& bytes)
-		{
-			std::vector<Segment> result;
-			size_t at = 2;
-			while (at + 4 <= bytes.size() && bytes[at] == 0xFF && bytes[at + 1] != 0xDA)
-			{
-				const size_t length = static_cast<size_t>(bytes[at + 2]) << 8 | bytes[at + 3];
-				if (length < 2 || at + 2 + length > bytes.size()) break;
-				result.push_back({bytes[at + 1],
-				                  {bytes.begin() + static_cast<std::ptrdiff_t>(at + 4),
-				                   bytes.begin() + static_cast<std::ptrdiff_t>(at + 2 + length)}});
-				at += 2 + length;
-			}
-			return result;
-		}
-
-		inline bool starts(const std::vector<std::uint8_t>& payload, const std::string_view prefix)
-		{
-			return payload.size() >= prefix.size() && std::memcmp(payload.data(), prefix.data(), prefix.size()) == 0;
-		}
-
-		inline void append_segment(std::vector<std::uint8_t>& bytes, const std::uint8_t marker,
-		                           const std::vector<std::uint8_t>& payload)
-		{
-			const size_t length = payload.size() + 2;
-			bytes.insert(bytes.end(), {0xFF, marker, static_cast<std::uint8_t>(length >> 8),
-			                           static_cast<std::uint8_t>(length & 0xFF)});
-			bytes.insert(bytes.end(), payload.begin(), payload.end());
-		}
-
-		inline std::vector<std::uint8_t> payload(const std::string_view identifier, const std::string_view body)
-		{
-			std::vector<std::uint8_t> result(identifier.begin(), identifier.end());
-			result.insert(result.end(), body.begin(), body.end());
-			return result;
-		}
-
-		// IFD0 at offset 8 holds the orientation and the EXIF directory link and points on to IFD1,
-		// the thumbnail directory; the EXIF directory at 38 holds the pixel size, as a SHORT and a
-		// LONG. In the segment, the orientation value is at 24, the IFD1 link at 40, the width
-		// at 54 and the height at 66.
-		inline std::vector<std::uint8_t> exif_segment(const bool little, const std::uint32_t orientationType = 3,
-		                                              const std::uint32_t firstDirectory = 8)
-		{
-			std::vector<std::uint8_t> bytes{'E', 'x', 'i', 'f', 0, 0};
-			const auto u16 = [&bytes, little](const std::uint32_t value)
-			{
-				for (int index = 0; index < 2; ++index)
-					bytes.push_back(static_cast<std::uint8_t>(value >> 8 * (little ? index : 1 - index)));
-			};
-			const auto u32 = [&bytes, little](const std::uint32_t value)
-			{
-				for (int index = 0; index < 4; ++index)
-					bytes.push_back(static_cast<std::uint8_t>(value >> 8 * (little ? index : 3 - index)));
-			};
-			const auto entry = [&](const std::uint32_t tag, const std::uint32_t type, const std::uint32_t value)
-			{
-				u16(tag);
-				u16(type);
-				u32(1);
-				if (type == 4) u32(value);
-				else
-				{
-					u16(value);
-					u16(0);
-				}
-			};
-			bytes.push_back(little ? 'I' : 'M');
-			bytes.push_back(little ? 'I' : 'M');
-			u16(42);
-			u32(firstDirectory);
-			u16(2);
-			entry(274, orientationType, 6);
-			entry(34665, 4, 38);
-			u32(68);
-			u16(2);
-			entry(40962, 3, 4000);
-			entry(40963, 4, 3000);
-			u32(0);
-			u16(1);
-			entry(513, 4, 0);
-			u32(0);
-			return bytes;
-		}
-
-		inline std::uint32_t read_number(const std::vector<std::uint8_t>& bytes, const size_t at, const size_t size,
-		                                 const bool little)
-		{
-			std::uint32_t value = 0;
-			for (size_t index = 0; index < size && at + index < bytes.size(); ++index)
-				value |= static_cast<std::uint32_t>(bytes[at + index]) << 8 * (little ? index : size - 1 - index);
-			return value;
-		}
-	}
-
 	template <class Reporter> void test_photo_orientation(Reporter& reporter)
 	{
 		using namespace orientation_fixtures;
@@ -399,6 +79,13 @@ namespace iw::tests
 		}
 		reporter.check(tiled, L"turning an image larger than one tile maps every pixel");
 
+		if (!photo_writer_available())
+		{
+			diagnostics::write(L"[ SKIP ] Orientation of photos on disk: the fixture photos are written "
+			                           L"through Windows Imaging Component.\n");
+			return;
+		}
+
 		const auto root = files::unique_destination(std::filesystem::current_path() / L"iw30-orientation-tests");
 		std::error_code error;
 		if (root.empty() || !std::filesystem::create_directory(root, error))
@@ -425,7 +112,7 @@ namespace iw::tests
 		{
 			const auto path = root / std::format(L"orientation-{}.tif", orientation);
 			Photo photo;
-			photo.container = GUID_ContainerFormatTiff;
+			photo.container = Container::tiff;
 			photo.orientation = orientation;
 			if (!write_photo(path, pattern, photo))
 			{
@@ -561,7 +248,8 @@ namespace iw::tests
 		const auto carriedPath = root / L"carried.jpg";
 		reporter.check(write_bytes(carriedPath, carried) && files::load_image(carriedPath).width == 16 &&
 		                   files::read_orientation(carriedPath) == 1 &&
-		                   property_text(carriedPath, L"/app1/thumb/{ushort=513}").empty(),
+		                   (!photo_writer_available() ||
+		                    property_text(carriedPath, L"/app1/thumb/{ushort=513}").empty()),
 		               L"the carried JPEG decodes, reads as upright and has no thumbnail");
 
 		auto bigEndian = source;
@@ -619,6 +307,13 @@ namespace iw::tests
 		};
 		reporter.check(header_of(read_bytes(plain)).size() > 2 && header_of(read_bytes(root / L"missing.jpg")).empty(),
 		               L"header reading stops at the first scan and fails cleanly for a missing file");
+
+		if (!photo_writer_available())
+		{
+			diagnostics::write(L"[ SKIP ] Metadata carried from camera photos: the fixture photos are "
+			                           L"written through Windows Imaging Component.\n");
+			return;
+		}
 
 		const auto srgb = system_profile(L"sRGB Color Space Profile.icm");
 		files::DecodedImage halves;
@@ -683,7 +378,7 @@ namespace iw::tests
 
 		const auto tiff = root / L"scan.tif";
 		Photo scan;
-		scan.container = GUID_ContainerFormatTiff;
+		scan.container = Container::tiff;
 		scan.orientation = 8;
 		scan.camera = true;
 		scan.profile = system_profile(L"RSWOP.icm");
@@ -711,7 +406,7 @@ namespace iw::tests
 		files::DecodedImage screenshot = square;
 		const auto png = root / L"screenshot.png";
 		Photo screen;
-		screen.container = GUID_ContainerFormatPng;
+		screen.container = Container::png;
 		screen.profile = srgb;
 		screen.pngText = "Tester";
 		everything.metadataSource = png;

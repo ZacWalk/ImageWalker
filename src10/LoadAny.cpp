@@ -51,6 +51,13 @@ namespace
 		return edge > 0 && (size.cx > edge || size.cy > edge) ? FitToBox(size, {edge, edge}) : size;
 	}
 
+	// Rows that are not what they say stop the load, as libfiles' copy_bgra reports them.
+	void CopyBgra(const libfiles::pixel_rows& rows, std::span<std::uint32_t> pixels, std::size_t stride)
+	{
+		if (const auto copied = libfiles::copy_bgra(rows, pixels, stride, false); !copied)
+			throw std::invalid_argument(std::string(copied.message()));
+	}
+
 	class FirstFrame final : public libfiles::document_sink
 	{
 	public:
@@ -124,10 +131,10 @@ namespace
 			const libfiles::pixel_rows pixels{source_.width, 1, source_.storage, bytes.size(), false,
 			                                  bytes, source_.palette, source_.transparent};
 			if (row_.empty())
-				libfiles::copy_bgra(pixels, {reinterpret_cast<std::uint32_t*>(dst), dib.Width()}, dib.Width(), false);
+				CopyBgra(pixels, {reinterpret_cast<std::uint32_t*>(dst), dib.Width()}, dib.Width());
 			else
 			{
-				libfiles::copy_bgra(pixels, row_, source_.width, false);
+				CopyBgra(pixels, row_, source_.width);
 				if (dib.Bpp() == 32)
 					for (unsigned x = 0; x < dib.Width(); ++x)
 						reinterpret_cast<std::uint32_t*>(dst)[x] = row_[static_cast<size_t>(

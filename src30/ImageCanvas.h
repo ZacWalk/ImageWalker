@@ -3,15 +3,20 @@
 
 #pragma once
 
-#include "Platform.h"
 #include "AppLayout.h"
 #include "CanvasRenderer.h"
+#include "Display.h"
 #include "Dpi.h"
 #include "Files.h"
+#include "Input.h"
 #include "LoadingModel.h"
+#include "Media.h"
 #include "SelectionModel.h"
 #include "ZoomModel.h"
+#include <libdesktop/ui/elements.h>
+#include <libdesktop/ui/media_controls.h>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <filesystem>
@@ -29,21 +34,38 @@ namespace iw
 		class Player;
 	}
 
+	class RetroView;
+
 	namespace tests
 	{
 		class ImageCanvasAccess;
 	}
 
-	class ImageCanvas final : public platform::FrameReactor
+	class ImageCanvas final : public ::ui::frame_host
 	{
 		friend class tests::ImageCanvasAccess;
 	public:
 		enum class ItemMode
 		{
-			details,
-			thumbnails,
-			matrix,
+			// The folder's items, in groups, beside what the selection shows.
+			items,
+			// What the selection shows, alone.
 			single
+		};
+
+		// One run of the items, all of a kind, as Diffractor groups a folder by type: its heading, with the button
+		// that turns it to details or back, and its items, [first, last), as thumbnails or as rows under column
+		// headings.
+		struct Group
+		{
+			files::ItemKind kind{files::ItemKind::other};
+			int first{};
+			int last{};
+			bool details{};
+			app::recti header;
+			app::recti toggle;
+			app::recti columns;
+			app::recti bounds;
 		};
 
 		ImageCanvas();
@@ -51,10 +73,44 @@ namespace iw
 		ImageCanvas(const ImageCanvas&) = delete;
 		ImageCanvas& operator=(const ImageCanvas&) = delete;
 
-		bool create(const platform::WindowFramePtr& parent);
+		// Makes the canvas's pane in parent.
+		bool create(const ::ui::frame_ptr& parent);
 		bool load(const std::filesystem::path& path);
+		// What the selection shows as, as Diffractor decides it - full screen's one item, or two compared - and the
+		// kinds of what is selected, in the order they are listed.
+		display::Form display_form() const;
+		std::vector<files::ItemKind> selected_kinds() const;
+		// Enter with nothing selected: the item after the focus, or the first; full screen moves to the next photo,
+		// video or sound.
+		void select_next();
+
+		// The video or sound on show: it opens paused in the player as it is selected, and plays from here.
 		void play_media(const std::filesystem::path& path);
+		bool can_play_media() const;
+		bool media_playing() const;
+		void play_pause();
+		void toggle_mute();
+		bool muted() const { return playback_.muted; }
+		// The playback options the player follows, as Diffractor's do: how loud, whether what is selected plays at
+		// once, what follows what ends, whether a file resumes, and the audio output. Play and pause set Autoplay, as
+		// Diffractor remembers which was done last, and the controls the volume and mute; the window saves them all.
+		void set_playback(const media::PlaybackOptions& options);
+		const media::PlaybackOptions& playback() const { return playback_; }
+		// The audio output the sound last played through, which is the system's default where none is chosen.
+		const std::string& audio_output_played() const { return playedOutput_; }
+		// The subtitle shown over the picture now, or nothing.
+		const std::wstring& subtitle() const { return shownSubtitle_; }
 		bool stop_media();
+		// A key for a Commodore 64 running in the canvas, ahead of the window's own, while the canvas has the keyboard;
+		// and whether one runs, which holds the screen saver off.
+		bool machine_key(char32_t key, ::platform::key_state keys);
+		bool machine_running() const;
+		// Photos one after another for a few seconds each, and videos and sounds played through, from the one shown
+		// to the last; anything the user does stops it.
+		bool slideshow() const { return slideshow_; }
+		bool can_slideshow() const;
+		void set_slideshow(bool on);
+		const ::ui::media_transport_ptr& transport() const { return transport_; }
 		void clear_preview();
 		void invalidate_file(const std::filesystem::path& path);
 		void invalidate_all_files();
@@ -63,6 +119,17 @@ namespace iw
 		void set_files(std::vector<std::filesystem::path> files);
 		void set_items(std::vector<files::FolderItem> items, size_t totalItemCount);
 		void set_mode(ItemMode mode);
+		// Which kinds of item - a bit for each files::ItemKind - are listed as details rather than as thumbnails, each
+		// kind's group its own way, as Diffractor's are.
+		void set_detail_kinds(std::uint32_t kinds);
+		std::uint32_t detail_kinds() const { return detailKinds_; }
+		// Told when a group's own button turns its kind to details or back.
+		void set_detail_kinds_handler(std::function<void(std::uint32_t)> handler)
+		{
+			detailKindsHandler_ = std::move(handler);
+		}
+		// The groups the items are listed in, in order, as last laid out.
+		const std::vector<Group>& groups() const { return groups_; }
 		void set_fullscreen(bool fullscreen);
 		void set_file_properties_visible(bool visible);
 		bool file_properties_visible() const { return propertiesExpanded_; }
@@ -82,12 +149,12 @@ namespace iw
 		void set_zoom_mode_handler(std::function<void(bool)> handler) { zoomModeHandler_ = std::move(handler); }
 		struct CommandHandlers
 		{
-			std::function<void()> enterFullscreen;
-			std::function<void()> leaveFullscreen;
-			std::function<void()> toggleProperties;
-			std::function<void()> toggleThumbnails;
-			std::function<void(int)> resizeThumbnails;
-			std::function<void()> openWith;
+			std::function<void()> enterFullscreen{};
+			std::function<void()> leaveFullscreen{};
+			std::function<void()> toggleProperties{};
+			std::function<void()> toggleThumbnails{};
+			std::function<void(int)> resizeThumbnails{};
+			std::function<void()> openWith{};
 		};
 		void set_command_handlers(CommandHandlers handlers) { commandHandlers_ = std::move(handlers); }
 
@@ -128,11 +195,45 @@ namespace iw
 			fileDragHandler_ = std::move(handler);
 		}
 
+		// The pointer resting on a button the canvas draws - the player's - for the window's bubbles.
+		void set_command_hover_handler(std::function<void(const ::ui::command_ptr&, core::recti)> handler)
+		{
+			commandHoverHandler_ = std::move(handler);
+		}
+
+		// Told the picture the selection shows - the photo, each frame of the video - or none, as it changes, and
+		// whether it is a still - a photo - which another screen showing it too zooms apart from the window.
+		void set_presentation_handler(std::function<void(::core::const_surface_ptr, bool)> handler);
+		// Told the subtitle on show over the video as it changes, and at once the one on show now.
+		void set_subtitle_handler(std::function<void(std::wstring_view)> handler);
+		// Told what the canvas shows of the photo, as fractions of it, where it shows less than all of it, as that
+		// changes: another screen frames it.
+		void set_shown_handler(std::function<void(std::optional<::core::rectd>)> handler);
+		// What another screen shows of the photo, as fractions of it, where less than all of it: framed on the photo,
+		// and the frame dragged moves it - told as the drag's delta, fractions of the photo, and whether it begins.
+		void set_other_shown(std::optional<::core::rectd> part);
+		void set_other_shown_drag_handler(std::function<void(::core::pointd, bool)> handler)
+		{
+			otherShownDragHandler_ = std::move(handler);
+		}
+		// Where the frame round what another screen shows is drawn, in the canvas's pixels; empty where there is none.
+		app::recti other_shown_frame() const;
+
 		void set_fit(bool fit);
 		bool fit() const { return primaryView_.zoom.is_fit(); }
 		void zoom(double factor);
+		// The scale the picture is shown at, as a percentage, and showing it at its own size.
+		int zoom_percent() const;
+		// The picture zoomed is fitted to the canvas, and zoomed past that, filling the canvas with the bars hidden.
+		bool zoom_fits() const { return active_view().zoom.is_fit(); }
+		bool zoomed_in() const { return immersive_zoom(); }
+		void zoom_to_actual_size();
 		bool has_displayed_image() const { return displayed_image() != nullptr; }
-		bool can_zoom() const { return !media_preview() && has_displayed_image(); }
+		// A picture is being decoded, or waits to be.
+		bool loading() const { return imageInFlight_ || pendingImage_ || pendingComparison_; }
+		// The items' thumbnails, or a summary's collage, are being made.
+		bool thumbnails_loading() const { return thumbnailsInFlight_ || collageInFlight_; }
+		bool can_zoom() const { return !media_preview() && has_displayed_image() && !retro_in_place(); }
 		std::vector<std::filesystem::path> selected_paths() const;
 		size_t selection_count() const { return active_selection().size(); }
 		int focused_index() const { return active_selection().focus(); }
@@ -142,7 +243,34 @@ namespace iw
 		bool back_out();
 		void select_index(int index, bool extend, bool toggle);
 		void step_focus(int direction);
-		platform::WindowFramePtr frame() const { return frame_; }
+		const ::ui::frame_ptr& frame() const { return frame_; }
+		// The menu a right-click at point, in the canvas's client pixels, opens.
+		void context_menu(app::pointi screenPoint);
+
+		// frame_host
+		void on_window_layout(render::measure_context& mc, core::sizei extent, bool is_minimized) override;
+		void on_window_paint(render::draw_context& dc) override;
+		void on_window_destroy() override;
+		void on_pointer_move(const ::platform::pointer_event& e) override;
+		void on_pointer_down(const ::platform::pointer_event& e) override;
+		void on_pointer_up(const ::platform::pointer_event& e) override;
+		void on_double_click(const ::platform::pointer_event& e) override;
+		void on_pointer_leave(const ::platform::pointer_event& e) override;
+		bool on_wheel(const ::platform::wheel_event& e) override;
+		bool on_pinch(core::pointi loc, int delta, bool begins) override;
+		void pan_start(core::pointi start) override;
+		void pan(core::pointi start, core::pointi current) override;
+		void pan_end(core::pointi start, core::pointi final) override;
+		bool key_down(char32_t key, ::platform::key_state keys) override;
+		// A key the canvas uses for what it is doing before the window's shortcuts: Space ends a held zoom.
+		bool claims_key(char32_t key, ::platform::key_state keys) const;
+		void tick() override;
+		void command_hover(const ::ui::command_ptr& command, core::recti bounds) override;
+		::platform::drop_effect drag_over(const ::platform::clipboard_data& data, ::platform::key_state keys,
+		                                  core::pointi loc) override;
+		::platform::drop_effect drag_drop(::platform::clipboard_data& data, ::platform::key_state keys,
+		                                  core::pointi loc) override;
+		void visit_elements(const std::function<void(const ::ui::element_ptr&, core::pointi)>& visit) override;
 		void restore_surface();
 		const std::filesystem::path& path() const { return path_; }
 		int splitter_position() const { return splitterPosition_; }
@@ -201,7 +329,7 @@ namespace iw
 			bool aggregate{};
 			size_t selectionCount{};
 			size_t offset{};
-			std::vector<files::Metadata> values;
+			std::vector<files::Metadata> values{};
 		};
 
 		struct Property
@@ -210,6 +338,8 @@ namespace iw
 			std::wstring value;
 			int nameWidth{};
 			int valueWidth{};
+			// The symbol a fact is shown with where it has no name of its own.
+			icon_index icon{icon_index::none};
 		};
 
 		struct RetainedImage
@@ -225,6 +355,9 @@ namespace iw
 		struct ImageView
 		{
 			app::recti bounds;
+			// Where the view was last laid out with the window's bars and panes shown: what zooming past fitting is
+			// measured against, as the larger pane that zooming opens would move the mark if it were measured there.
+			app::recti normalBounds;
 			ui::ZoomModel zoom;
 			int sourceWidth{};
 			int sourceHeight{};
@@ -275,28 +408,21 @@ namespace iw
 			ThumbnailState state{ThumbnailState::none};
 		};
 
-		platform::MessageResult message(const platform::WindowFramePtr& frame,
-		                                platform::WindowMessage message) override;
-		platform::MessageResult files_dropped(const platform::WindowFramePtr& frame,
-		                                      const platform::FileDrop& drop) override;
-		platform::MessageResult mouse(const platform::WindowFramePtr& frame, platform::MouseMessage message,
-		                              const platform::MouseInput& input) override;
-		platform::MessageResult key(const platform::WindowFramePtr& frame, platform::KeyMessage message,
-		                            const platform::KeyInput& input) override;
-		platform::MessageResult gesture(const platform::WindowFramePtr& frame,
-		                                const platform::GestureInput& input) override;
-		void paint(const platform::WindowFramePtr& frame, platform::DrawContext& draw) override;
-		void size(const platform::WindowFramePtr& frame, app::sizei extent, platform::MeasureContext& measure) override;
-		platform::MessageResult handle_input(InputEvent event, const platform::MouseInput& mouse = {},
-		                                     const platform::KeyInput& key = {});
+		bool handle_input(InputEvent event, const ui::MouseInput& mouse = {}, const ui::KeyInput& key = {});
+		bool pointer(InputEvent event, core::pointi loc, ::platform::key_state keys, int wheel = 0);
+		void gesture_zoom(app::pointi point, std::uint64_t distance, bool begin);
+		void gesture_pan(app::pointi point, bool begin);
+		void paint_canvas(const ui::CanvasRenderer& renderer);
 		void paint_items(const ui::CanvasRenderer& renderer);
+		void paint_item_scrollbar(const ui::CanvasRenderer& renderer, const ui::ScrollBar& scroll);
 		void paint_properties(const ui::CanvasRenderer& renderer);
 		void paint_property_panel(const ui::CanvasRenderer& renderer, const std::wstring& title,
 		                          const std::vector<Property>& rows, app::recti panel, bool expanded,
 		                          std::uint8_t opacity) const;
-		void paint_details_header(const ui::CanvasRenderer& renderer);
-		void paint_details(const ui::CanvasRenderer& renderer);
-		void paint_tiles(const ui::CanvasRenderer& renderer);
+		void paint_group(const ui::CanvasRenderer& renderer, const Group& group);
+		void paint_detail_row(const ui::CanvasRenderer& renderer, int index);
+		void paint_tile(const ui::CanvasRenderer& renderer, int index);
+		void paint_strip(const ui::CanvasRenderer& renderer);
 		void paint_collage(const ui::CanvasRenderer& renderer) const;
 		bool collage_active() const;
 		void rebuild_collage();
@@ -314,8 +440,26 @@ namespace iw
 			if (layoutDirty_) rebuild_layout();
 		}
 		int metric(const int logicalValue) const { return ui::scale_metric(logicalValue, dpi_); }
-		std::array<app::recti, 5> details_columns(app::recti row) const;
+		// Lays the items out in their groups from viewport's top, scrolled by offset: each group's heading, then its
+		// items as justified rows of thumbnails or as rows of details. Answers the height they take.
+		int layout_groups(app::recti viewport, int offset);
+		bool group_details(files::ItemKind kind) const
+		{
+			return ((detailKinds_ >> static_cast<unsigned>(kind)) & 1u) != 0;
+		}
+		// The items' scroll bar: its offset kept within the list, the bands named after the groups, the selection
+		// marked, and the minimap of the items painted again.
+		void set_items_offset(int offset);
+		void update_items_scroller();
+		void paint_items_map();
+		// The item the scroll bar's point stands for - the one whose middle is nearest it - and the bubble naming it.
+		int scroll_item_at(app::pointi point) const;
+		void show_scroll_bubble(app::pointi point);
+		void hide_scroll_bubble();
 		void rebuild_properties();
+		// The rows the panel shows, from what is known of the items now; rebuild_properties also asks for the rest.
+		void compose_properties();
+		std::vector<int> selected_indices() const;
 		void measure_properties();
 		void measure_property_panels();
 		app::recti measure_property_panel(const std::wstring& title, const std::vector<Property>& rows,
@@ -345,18 +489,62 @@ namespace iw
 		void clear_displayed_image();
 		void trim_retained_images();
 		void apply_thumbnail(ThumbnailResult result);
+		bool update_item_dimensions(size_t index, int width, int height);
 		static ThumbnailResult decode_thumbnail(const ThumbnailRequest& request);
 		bool image_hit(app::pointi point) const;
 		bool comparison_hit(app::pointi point) const;
 		bool inspect_hit(app::pointi point) const;
 		bool immersive_zoom() const;
+		// Two items side by side, in Browse as in full screen, and the one on the right.
+		bool comparison_active() const;
+		int comparison_index() const;
+		// What the selection asks the canvas to show, loaded: the item, or the pair compared.
+		void show_selection();
 		bool media_preview() const;
 		void layout_media_preview();
 		void paint_media_preview(const ui::CanvasRenderer& renderer) const;
-		bool media_key(const platform::KeyInput& input);
-		bool media_mouse(InputEvent event, const platform::MouseInput& input);
-		void toggle_media_mute();
-		void show_media_volume();
+		// A sound: its cover art where it has one, over the bars of what is heard, then its name and what plays.
+		void paint_sound(const ui::CanvasRenderer& renderer) const;
+		void paint_visualizer(const ui::CanvasRenderer& renderer, app::recti band) const;
+		// Asks for the display's next frame while a sound's bars move, and steps them to what is heard then.
+		void animate_visualizer();
+		// The shape a video is drawn in, as far as it is known yet: its picture's, its metadata's or its poster's.
+		app::sizei video_shape() const;
+		void paint_media_overlay(const ui::CanvasRenderer& renderer) const;
+		void paint_comparison_info(const ui::CanvasRenderer& renderer) const;
+		// What is neither a photo nor a video, as Diffractor shows it (RetroView): made with the pane, told what is
+		// shown, drawn in place of a file's icon - or a tune's panel in the player's picture area - and ticked.
+		void create_retro();
+		void show_retro();
+		bool retro_in_place() const;
+		void paint_retro(const ui::CanvasRenderer& renderer, app::recti bounds) const;
+		bool paint_retro_tune(const ui::CanvasRenderer& renderer) const;
+		void tick_retro();
+		// Tells the presentation handler the picture on show where it is not the one last told.
+		void update_presentation();
+		// Tells the shown handler what the canvas shows of the photo where that is not what it last told.
+		void update_shown();
+		// A photo alone is on show, which another screen zooms apart and the two frame on each other.
+		bool shows_photo() const;
+		// Where the photo is drawn in the canvas, as paint_canvas draws it.
+		app::recti photo_destination() const;
+		void create_transport();
+		void open_player(bool play);
+		void update_transport();
+		// Holds the screen saver and the system's sleep off while something plays, a slideshow runs or the canvas is
+		// full screen.
+		void update_screen_saver();
+		// The picture a video has at a time, for the scrubber's bubble; made from the file off the UI thread.
+		core::const_surface_ptr scrub_preview(double seconds);
+		void step_slideshow();
+		void show_slide(int index);
+		int next_viewable(int from, int direction) const;
+		// A video or sound that ended in Browse: the next item follows, or it plays again, as the playback options say.
+		void follow_playback();
+		// What follows an item that has ended, as Diffractor decides it.
+		void continue_sequence(media::SequenceEnd end);
+		// Whether a video or sound plays as it opens: in a slideshow, as the next of a sequence, or with Autoplay.
+		bool plays_on_open() const;
 		double fit_scale(bool comparison = false) const;
 		double effective_scale(bool comparison) const;
 		app::recti image_destination(double scale, bool comparison = false) const;
@@ -385,16 +573,54 @@ namespace iw
 		ImageView& view(const bool comparison) { return comparison ? comparisonView_ : primaryView_; }
 		const ImageView& view(const bool comparison) const { return comparison ? comparisonView_ : primaryView_; }
 
-		platform::WindowFramePtr frame_;
-		std::shared_ptr<FrameReactor> reactorBinding_;
+		::ui::frame_ptr frame_;
+		// The canvas as its pane's host, which the pane holds weakly: it does not own the canvas, which ends first.
+		std::shared_ptr<::ui::frame_host> binding_;
+		bool leftButton_{};
+		double pinchDistance_{};
 		std::filesystem::path path_;
 		std::unique_ptr<media::Player> player_;
-		app::recti mediaPicture_, mediaBar_, mediaPlay_, mediaMute_, mediaSeek_, mediaTime_;
-		bool mediaMuted_{};
-		bool mediaSeeking_{};
+		// What the canvas shows itself of a Commodore 64's media, a SID tune, a tracker module or any other file.
+		std::unique_ptr<RetroView> retro_;
+		// The player's controls under its picture, which the canvas lays out, draws and offers to its frame.
+		::ui::media_transport_ptr transport_;
+		// The pictures the scrubber's bubble shows, for the video at previewsPath_.
+		std::unique_ptr<::ui::media_previews> previews_;
+		std::filesystem::path previewsPath_;
+		app::recti mediaPicture_, mediaControls_;
 		bool mediaHasPoster_{};
-		int mediaSeekFraction_{};
-		int mediaVolume_{100};
+		// Where a sound's bars were last drawn, a frame is asked for to step them, and when they were stepped last.
+		mutable app::recti visualizerBand_;
+		bool visualizerFrame_{};
+		std::chrono::steady_clock::time_point visualizerStepped_{};
+		media::PlaybackOptions playback_;
+		std::string playedOutput_;
+		// The end of what plays has been followed; the next item opened plays on, continuing a sequence.
+		bool endFollowed_{};
+		bool playNext_{};
+		bool slideshow_{};
+		// The screen saver is held off: something plays, a slideshow runs or the canvas is full screen.
+		bool holdingScreen_{};
+		// The slideshow moving the selection itself, which any other change of it stops.
+		bool steppingSlideshow_{};
+		std::chrono::steady_clock::time_point slideShown_{};
+		// What the picture area last drew of the player: its state and subtitle, drawn again as they change.
+		int shownState_{-1};
+		std::wstring shownSubtitle_;
+		std::function<void(const ::ui::command_ptr&, core::recti)> commandHoverHandler_;
+		std::function<void(::core::const_surface_ptr, bool)> presentationHandler_;
+		// Told the subtitle on show as it changes, for another screen that shows the video too.
+		std::function<void(std::wstring_view)> subtitleHandler_;
+		// What the canvas shows of the photo, as last told, and what another screen shows of it, with the drag of its
+		// frame and where that began.
+		std::function<void(std::optional<::core::rectd>)> shownHandler_;
+		std::optional<::core::rectd> shownTold_;
+		std::optional<::core::rectd> otherShown_;
+		std::function<void(::core::pointd, bool)> otherShownDragHandler_;
+		bool draggingOtherShown_{};
+		app::pointi otherShownDragStart_{};
+		// The picture last told: the photo's pixels, sizes and generation, or 0 for none or a video's frames.
+		std::uint64_t presentedKey_{~0ull};
 		std::array<files::DecodedImage, 6> typeIcons_;
 		std::array<files::DecodedImage, 6> detailTypeIcons_;
 		std::array<bool, 6> typeIconAlpha_{};
@@ -428,16 +654,45 @@ namespace iw
 		app::recti stripToggleBounds_;
 		app::recti splitterBounds_;
 		app::recti itemsViewport_;
-		app::recti detailsHeaderBounds_;
-		int detailsColumnsX_{};
-		int detailsColumnsWidth_{};
 		ui::VerticalScroll imageScroll_;
-		ui::VerticalScroll itemsScroll_;
+		// The items' scroll bar is libdesktop's, as Diffractor's is: its bands are the groups, a blue line marks each
+		// item selected, and it is a minimap of the items at one scale, each a grey block where it lies.
+		::ui::scroller itemsScroller_;
+		::ui::scroll_map itemsMap_;
+		// The list is laid out beside the picture, so the scroll bar is there to draw and to press: not in full
+		// screen, nor while a zoom fills the canvas.
+		bool itemsListed_{};
+		bool scrollHover_{};
+		// Where the items lie in the list, as a number that changes when any of them moves, and the map last painted
+		// from it and the track.
+		std::uint64_t itemsLayoutKey_{};
+		std::uint64_t itemsMapKey_{~0ull};
+		::ui::bubble_window_ptr scrollBubble_;
+		int scrollBubbleItem_{-1};
+		std::vector<Group> groups_;
+		std::uint32_t detailKinds_{};
+		std::function<void(std::uint32_t)> detailKindsHandler_;
+		int hoverToggle_{-1};
 		ui::HorizontalScroll thumbnailScroll_;
+		struct ThumbnailMapLayout
+		{
+			core::sizei extent;
+			core::sizei content;
+			int thumbnailSize;
+			core::color32 ink;
+			bool operator==(const ThumbnailMapLayout&) const = default;
+		};
+		::ui::scroll_map thumbnailMap_;
+		std::optional<ThumbnailMapLayout> thumbnailMapLayout_;
 		ui::SelectionModel selection_;
 		ui::SelectionModel fullscreenSelection_;
 		std::vector<Property> properties_;
 		std::vector<Property> comparisonProperties_;
+		// The panel's heading: the item's name, with its grade where it has one, or what the selection is.
+		std::wstring propertyTitle_;
+		std::optional<int> propertyRating_;
+		// Two items compared in Browse: their names and facts side by side.
+		display::Comparison comparison_;
 		std::map<std::filesystem::path, files::Metadata> metadataCache_;
 		std::deque<std::filesystem::path> metadataOrder_;
 		ImageView primaryView_;
@@ -494,10 +749,9 @@ namespace iw
 		std::uint64_t gestureZoomDistance_{};
 		double gestureZoomStart_{};
 		app::pointi gesturePanPoint_{};
-		ItemMode mode_{ItemMode::thumbnails};
+		ItemMode mode_{ItemMode::items};
 		files::SortField sortField_{files::SortField::name};
 		bool sortAscending_{true};
-		platform::FontPtr textFont_;
 
 		// Background work is dispatched one job at a time per queue; these track what is outstanding.
 		std::optional<ImageRequest> pendingImage_;

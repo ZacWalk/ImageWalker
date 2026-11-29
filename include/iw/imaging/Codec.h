@@ -56,7 +56,7 @@ namespace iw::imaging
 	{
 		int quality{85};
 		bool lossless{};
-		std::filesystem::path metadataSource;
+		std::filesystem::path metadataSource{};
 		CarryMetadata carry{CarryMetadata::none};
 	};
 
@@ -74,6 +74,10 @@ namespace iw::imaging
 		int maximumHeight{};
 		bool thumbnail{};
 		bool applyOrientation{true};
+		// For showing it: colours a profile other than sRGB's describes - a phone's Display P3, a camera's Adobe RGB -
+		// mapped to sRGB, as libfiles maps them. Left as the file holds them otherwise, as an editor or a converter that
+		// carries the profile into what it writes wants them.
+		bool mapToSrgb{};
 		std::uint64_t maximumBytes{256ull * 1024 * 1024};
 		// Historical WTL adapters retain the pre-migration TIFF storage
 		// vocabulary; modern document consumers leave this false.
@@ -107,7 +111,6 @@ namespace iw::imaging
 	bool is_preview_only(std::wstring_view extension);
 	// What a photo states of itself - its camera, when it was taken, its exposure - as libfiles reads it,
 	// for every format libfiles scans. Empty for a file that cannot be opened or that libfiles does not read.
-	libfiles::properties read_properties(const std::filesystem::path& path);
 	// The colour profile a photo carries, as libfiles summarises one: its name, and the gamut libfiles
 	// recognises in its colorants. Nothing when it carries none.
 	std::optional<libfiles::icc_summary> read_colour_profile(const std::filesystem::path& path);

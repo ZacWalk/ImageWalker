@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "PlatformMedia.h"
+#include "MediaPlayer.h"
 #include "MediaEdit.h"
 #include "TaskView.h"
 
@@ -15,12 +15,15 @@ namespace iw
 		~TaskMedia() override;
 		void set_media(std::filesystem::path path, bool edit = false);
 		std::wstring title() const override { return editing_ ? L"Edit media" : L"Play media"; }
+		icon_index icon() const override { return editing_ ? icon_index::edit : icon_index::play; }
+		std::wstring heading() const override { return editing_ ? L"Edit" : L""; }
 		bool request_close() override;
 		bool closing() const override { return closing_ || closeAfterSave_; }
-		std::vector<platform::ToolbarItem> toolbar_items() override;
+		std::vector<CommandPtr> commands() override;
 
 	protected:
 		bool uses_plan() const override { return false; }
+		std::wstring description() const override;
 		void build_controls() override;
 		std::vector<Column> review_columns() const override { return {}; }
 		tasks::TaskRunner::AnalyzeFunction make_analyzer() override { return {}; }
@@ -28,14 +31,18 @@ namespace iw
 		void draw_content(const ui::CanvasRenderer& renderer, app::recti bounds) override;
 		void layout_hosted_controls() override;
 		void release_hosted_controls() override { player_.reset(); }
-		int tool_panel_width() const override { return editing_ ? 340 : 300; }
+		int tool_panel_width() const override { return editing_ ? 400 : 300; }
 		void control_activated(ui::Control& control) override;
-		bool content_key(const platform::KeyInput& input) override;
-		bool content_key_first(const platform::KeyInput& input) const override
+		bool content_key(const ui::KeyInput& input) override;
+		bool content_key_first(const ui::KeyInput& input) const override
 		{
-			return input.key == platform::KeyCode::space && !input.control && !input.alt && !input.shift;
+			return input.key == ::platform::keys::SPACE && !input.control && !input.alt && !input.shift;
 		}
-		bool content_mouse(platform::MouseMessage message, const platform::MouseInput& input) override;
+		bool content_mouse(ui::MouseMessage message, const ui::MouseInput& input) override;
+		void visit_hosted_elements(const std::function<void(const ::ui::element_ptr&)>& visit) const override
+		{
+			if (player_) visit(player_->element());
+		}
 		bool content_dragging() const override { return drag_ != Drag::none; }
 		bool can_undo_draft() const override { return editing_ && !saving_ && (content_dragging() || !undo_.empty()); }
 		bool undo_draft() override;
@@ -89,5 +96,6 @@ namespace iw
 		bool resumeAfterDrag_{};
 		bool initialized_{};
 		bool closing_{};
+		std::vector<CommandPtr> commands_;
 	};
 }

@@ -1,10 +1,12 @@
 // ImageWalker by Zac Walker
-// Local, cancellable AVIO shared by playback and packet-copy editing.
+// Local, cancellable AVIO shared by playback and packet-copy editing. A tune ImageWalker renders itself - a SID tune, a
+// tracker module - is read as the WAV stream its render makes rather than as the file.
 
 #pragma once
 
 #include "DesktopServices.h"
 #include "Media.h"
+#include "Retro.h"
 
 extern "C"
 {
@@ -98,6 +100,13 @@ namespace iw::media::ffmpeg
 		}
 	};
 
+	// What a path is read through: the stream a tune's render makes, or the file itself.
+	inline ::platform::file_ptr open_source(const std::filesystem::path& path, const std::stop_token& stop)
+	{
+		if (auto rendered = retro::rendered_stream(path, stop)) return rendered;
+		return ::platform::open_file_lock(desktop::file_path(path), ::platform::file_lock_mode::read);
+	}
+
 	struct Input
 	{
 		::platform::file_ptr file;
@@ -116,10 +125,7 @@ namespace iw::media::ffmpeg
 		AVIOContext* buffer{};
 		AVFormatContext* format{};
 
-		Input(const std::filesystem::path& path, const std::stop_token& stop) :
-			Input(::platform::open_file_lock(desktop::file_path(path), ::platform::file_lock_mode::read), stop)
-		{
-		}
+		Input(const std::filesystem::path& path, const std::stop_token& stop) : Input(open_source(path, stop), stop) {}
 		Input(::platform::file_ptr source, const std::stop_token& stop) : file(std::move(source)), io{reader, stop} {}
 		Input(const files::StagedStream& stream, const std::stop_token& stop) : io{stream, stop} {}
 		Input(const Input&) = delete;

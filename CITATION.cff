@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+title: "ImageWalker"
+message: "If you use this software, please cite it using the metadata from this file."
+type: software
+authors:
+  - given-names: "Zac"
+    family-names: "Walker"
+    alias: "ZacWalk"
+    website: "https://github.com/ZacWalk"
+repository-code: "https://github.com/ZacWalk/imagewalker"
+url: "https://imagewalker.com/"
+abstract: >-
+  ImageWalker is an image browser and viewer for Windows. This repository builds
+  five of its releases as standalone 32-bit and 64-bit Windows applications: four
+  preserved releases, first published between 1998 and 2006, and ImageWalker
+  3.0, which also builds for 64-bit Linux.
+keywords:
+  - "image viewer"
+  - "image browser"
+  - "photo management"
+  - "software preservation"
+  - "Windows"
+license: MIT

@@ -6,6 +6,11 @@
 #include "ImageResampler.h"
 #include "Paths.h"
 #include "Undo.h"
+#include <libdesktop/ui/dialogs.h>
+#include "Work.h"
+#include "Theme.h"
+#include "DesktopServices.h"
+#include "DiagnosticLog.h"
 
 #include <algorithm>
 #include <cmath>
@@ -20,8 +25,7 @@ namespace iw
 	{
 		enum ControlId
 		{
-			idDescription = 1,
-			idGeometryHeading,
+			idGeometryHeading = 1,
 			idStraighten,
 			idRotateLeft,
 			idRotateRight,
@@ -50,13 +54,18 @@ namespace iw
 			idResetCrop,
 			idHorizontal,
 			idVertical,
-			idHistogram
+			idHistogram,
+			idColorDivider,
+			idSaveDivider
 		};
 		constexpr int tones[]{idDarks, idMidtones, idLights};
 		constexpr double toneNeutral[]{0.2, 0.5, 0.8};
-		constexpr auto single = platform::TextFormat::singleLine | platform::TextFormat::verticalCenter;
+		constexpr auto single = ui::TextFormat::singleLine | ui::TextFormat::verticalCenter;
 
 		constexpr int previewLimit = 2400;
+		// A filmstrip tile and the picture decoded for it, before scaling.
+		constexpr int stripTile = 132;
+		constexpr int stripPicture = 128;
 
 		std::optional<files::ImageSaveFormat> format_for(const std::filesystem::path& path)
 		{
@@ -174,46 +183,50 @@ namespace iw
 			};
 			panel_.add(std::move(control));
 		};
-		const auto button = [this](const int id, const wchar_t* label, const int row)
+		// Diffractor's tools under each set of sliders: symbols alone, in a centred row, each named in its bubble.
+		const auto button = [this](const int id, const wchar_t* label, const icon_index symbol, const int row)
 		{
 			ui::Control control;
 			control.id = id;
 			control.kind = ui::ControlKind::button;
 			control.label = label;
+			control.icon = symbol;
+			control.symbolOnly = true;
 			control.buttonRow = row;
 			panel_.add(std::move(control));
 		};
-		const auto heading = [this](const int id, const wchar_t* label, const wchar_t* badge)
+		const auto heading = [this](const int id, const wchar_t* label, const icon_index symbol)
 		{
 			ui::Control control;
 			control.id = id;
 			control.kind = ui::ControlKind::heading;
 			control.label = label;
-			control.badge = badge;
+			control.icon = symbol;
+			panel_.add(std::move(control));
+		};
+		const auto divider = [this](const int id)
+		{
+			ui::Control control;
+			control.id = id;
+			control.kind = ui::ControlKind::separator;
 			panel_.add(std::move(control));
 		};
 
-		ui::Control description;
-		description.id = idDescription;
-		description.kind = ui::ControlKind::heading;
-		description.label = L"Edit photo";
-		description.badge = L"\u270e";
-		panel_.add(std::move(description));
-
-		heading(idGeometryHeading, L"Straighten and crop", L"\u25a7");
+		heading(idGeometryHeading, L"Straighten", icon_index::rotate_clockwise);
 		slider(idStraighten, L"Angle", -449, 449, 0);
-		slider(idHorizontal, L"Horizontal", -60, 60, 0);
-		slider(idVertical, L"Vertical", -60, 60, 0);
-		button(idRotateLeft, L"\u21b6 Left", 1);
-		button(idRotateRight, L"\u21b7 Right", 1);
-		button(idResetGeometry, L"Reset", 1);
-		button(idAutoStraighten, L"Auto straighten", 2);
-		button(idAutoDocument, L"Detect document", 2);
-		button(idPerspective, L"Corners", 3);
-		button(idCrop, L"Crop", 3);
-		button(idResetCrop, L"Reset crop", 3);
+		slider(idHorizontal, L"Horizontal perspective", -60, 60, 0);
+		slider(idVertical, L"Vertical perspective", -60, 60, 0);
+		button(idRotateLeft, L"Rotate left", icon_index::rotate_anticlockwise, 1);
+		button(idRotateRight, L"Rotate right", icon_index::rotate_clockwise, 1);
+		button(idAutoStraighten, L"Auto straighten", icon_index::lightbulb, 1);
+		button(idAutoDocument, L"Detect document", icon_index::scan_text, 1);
+		button(idPerspective, L"Corners", icon_index::corners, 1);
+		button(idCrop, L"Crop", icon_index::crop, 1);
+		button(idResetCrop, L"Reset crop", icon_index::reset, 1);
+		button(idResetGeometry, L"Reset", icon_index::undo, 1);
 
-		heading(idColorHeading, L"Colour", L"\u25d0");
+		divider(idColorDivider);
+		heading(idColorHeading, L"Colour", icon_index::color);
 		ui::Control histogram;
 		histogram.id = idHistogram;
 		histogram.kind = ui::ControlKind::custom;
@@ -235,16 +248,18 @@ namespace iw
 		slider(idSaturation, L"Saturation", -100, 100, 0);
 		slider(idTemperature, L"Temperature", -100, 100, 0);
 		slider(idTint, L"Tint", -100, 100, 0);
-		button(idAutoColor, L"Auto colour", 4);
-		button(idResetColor, L"Reset colour", 4);
+		button(idAutoColor, L"Auto colour", icon_index::lightbulb, 2);
+		button(idResetColor, L"Reset colour", icon_index::undo, 2);
 
-		heading(idSaveHeading, L"Save options", L"\u25a1");
+		divider(idSaveDivider);
+		heading(idSaveHeading, L"Save options", icon_index::save);
 		ui::Control backup;
 		backup.id = idBackup;
 		backup.kind = ui::ControlKind::label;
 		backup.label = L"Save keeps the original beside the edited photo. Save as writes a separate file.";
 		panel_.add(std::move(backup));
-		jpegQuality_ = std::clamp(platform::read_integer_setting(L"Edit", L"JpegQuality", 90), 10, 100);
+		const auto store = ::platform::settings();
+		jpegQuality_ = std::clamp(store->get("Edit", "JpegQuality", 90), 10, 100);
 		slider(idQuality, L"JPEG save quality", 10, 100, jpegQuality_);
 		if (auto* quality = panel_.find(idQuality))
 		{
@@ -256,8 +271,8 @@ namespace iw
 		}
 		if (format_keeps_edits(L"photo.webp"))
 		{
-			webpQuality_ = std::clamp(platform::read_integer_setting(L"Edit", L"WebpQuality", 90), 1, 100);
-			webpLossless_ = platform::read_integer_setting(L"Edit", L"WebpLossless", 0) != 0;
+			webpQuality_ = std::clamp(store->get("Edit", "WebpQuality", 90), 1, 100);
+			webpLossless_ = store->get("Edit", "WebpLossless", false);
 			slider(idWebpQuality, L"WebP save quality", 1, 100, webpQuality_);
 			if (auto* quality = panel_.find(idWebpQuality))
 			{
@@ -389,7 +404,7 @@ namespace iw
 		refresh_commands();
 		const auto weak = weak_from_this();
 		const auto path = path_;
-		if (!platform::queue_work(platform::WorkQueue::image, [weak, path, generation]
+		if (!work::queue(work::Queue::image, [weak, path, generation]
 		{
 			files::DecodedImage decoded;
 			std::optional<files::FileSnapshot> snapshot;
@@ -408,7 +423,7 @@ namespace iw
 			{
 				decoded = {};
 			}
-			platform::queue_ui([weak, path, generation, snapshot, digest, decoded = std::move(decoded)]() mutable
+			::platform::run_ui([weak, path, generation, snapshot, digest, decoded = std::move(decoded)]() mutable
 			{
 				const auto self = std::static_pointer_cast<TaskEdit>(weak.lock());
 				if (!self || self->loadGeneration_ != generation || !paths::equal(self->path_, path)) return;
@@ -600,115 +615,194 @@ namespace iw
 		invalidate();
 	}
 
-	std::vector<platform::ToolbarItem> TaskEdit::toolbar_items()
+	std::vector<CommandPtr> TaskEdit::commands()
 	{
-		const auto make = [](std::wstring name, std::function<void()> invoke, std::function<bool()> enabled = {})
+		if (!commands_.empty()) return commands_;
+		const auto weak = std::weak_ptr<TaskEdit>(std::static_pointer_cast<TaskEdit>(shared_from_this()));
+		const auto run = [weak](void (TaskEdit::*action)())
 		{
-			auto command = std::make_shared<platform::Command>();
-			command->name = std::move(name);
-			command->tooltip = command->name;
-			command->toolbarText = [text = command->name]
+			return [weak, action]
 			{
-				return text;
+				if (const auto self = weak.lock()) (self.get()->*action)();
 			};
-			command->invoke = std::move(invoke);
-			command->enabled = std::move(enabled);
-			return command;
 		};
+		const auto when = [weak](bool (TaskEdit::*test)() const)
+		{
+			return [weak, test]
+			{
+				const auto self = weak.lock();
+				return self && (self.get()->*test)();
+			};
+		};
+		// Undo, Redo and Compare, then Diffractor's: Preview, the saves that move on, Save as and Save.
+		commands_ = {
+			make_command({.id = "edit_undo",
+			              .text = "&Undo",
+			              .icon = icon_index::undo,
+			              .keys = {accelerator(U'Z', true)},
+			              .invoke = run(&TaskEdit::undo_step),
+			              .enabled = when(&TaskEdit::can_undo_step)}),
+			make_command({.id = "edit_redo",
+			              .text = "&Redo",
+			              .icon = icon_index::redo,
+			              .keys = {accelerator(U'Y', true)},
+			              .invoke = run(&TaskEdit::redo_step),
+			              .enabled = when(&TaskEdit::can_redo_step)}),
+			make_command({.id = "edit_compare",
+			              .text = "&Compare",
+			              .icon = icon_index::compare,
+			              .tooltip = "Compare: the original and the result either side of a divider",
+			              .invoke = run(&TaskEdit::toggle_compare),
+			              .enabled = when(&TaskEdit::can_view),
+			              .checked = when(&TaskEdit::comparing)}),
+			make_command({.id = "edit_preview",
+			              .text = "&Preview",
+			              .icon = icon_index::preview,
+			              .tooltip = "Preview: the result beside the original",
+			              .barText = "Preview",
+			              .invoke = run(&TaskEdit::toggle_preview),
+			              .enabled = when(&TaskEdit::can_view),
+			              .checked = when(&TaskEdit::previewing)}),
+			make_command({.id = "edit_save_previous",
+			              .text = "Save and open previous",
+			              .icon = icon_index::back_image,
+			              .tooltip = "Save the photo if it has changed, and open the previous one",
+			              .barText = "Save and open previous",
+			              .keys = {accelerator(::platform::keys::LEFT, false, false, true)},
+			              .invoke = run(&TaskEdit::previous_photo),
+			              .enabled = when(&TaskEdit::can_step)}),
+			make_command({.id = "edit_save_next",
+			              .text = "Save and open next",
+			              .icon = icon_index::next_image,
+			              .tooltip = "Save the photo if it has changed, and open the next one",
+			              .barText = "Save and open next",
+			              .keys = {accelerator(::platform::keys::RIGHT, false, false, true)},
+			              .invoke = run(&TaskEdit::next_photo),
+			              .enabled = when(&TaskEdit::can_step)}),
+			make_command({.id = "edit_save_as",
+			              .text = "Save &as...",
+			              .icon = icon_index::save_copy,
+			              .barText = "Save as",
+			              .keys = {accelerator(U'S', true, true)},
+			              .invoke = [weak]
+			              {
+				              if (const auto self = weak.lock()) self->save_as();
+			              },
+			              .enabled = when(&TaskEdit::can_save_as)}),
+			make_command({.id = "edit_save",
+			              .text = "&Save",
+			              .icon = icon_index::save,
+			              .barText = "Save",
+			              .keys = {accelerator(U'S', true)},
+			              .invoke = [weak]
+			              {
+				              if (const auto self = weak.lock()) self->save();
+			              },
+			              .enabled = when(&TaskEdit::can_save)}),
+		};
+		return commands_;
+	}
 
-		auto preview = make(L"Preview", [this]
-		{
-			finish_drag();
-			comparing_ = false;
-			showResult_ = !showResult_;
-			refresh_commands();
-			invalidate();
-		}, [this] { return !loading_ && !saving_ && valid_image(source_); });
-		preview->checked = [this]
-		{
-			return showResult_ && !comparing_;
-		};
-		auto compare = make(L"Compare", [this]
-		{
-			finish_drag();
-			comparing_ = !comparing_;
-			refresh_commands();
-			invalidate();
-		}, [this] { return !loading_ && !saving_ && valid_image(source_); });
-		compare->checked = [this]
-		{
-			return comparing_;
-		};
-		auto previous = make(L"Previous photo", [this] { step_photo(-1, false); },
-		                     [this] { return !saving_ && !loading_ && targets_.size() > 1; });
-		auto next = make(L"Next photo", [this] { step_photo(1, false); },
-		                 [this] { return !saving_ && !loading_ && targets_.size() > 1; });
-		previous->bitmap = platform::CommandBitmap::back;
-		next->bitmap = platform::CommandBitmap::forward;
-		previous->toolbarText = next->toolbarText = {};
-		auto saveAs = make(L"Save as", [this] { save_as(); },
-		                   [this] { return !saving_ && !loading_ && valid_image(source_); });
-		auto saveCommand = make(L"Save", [this] { save(); },
-		                        [this] { return !saving_ && !loading_ && dirty() && valid_image(source_); });
-		auto undoCommand = make(L"Undo", [this] { undo(false); },
-		                        [this] { return !saving_ && !loading_ && history_.can_undo(); });
-		auto redoCommand = make(L"Redo", [this] { undo(true); },
-		                        [this] { return !saving_ && !loading_ && history_.can_redo(); });
-		std::vector<platform::ToolbarItem> items{platform::ToolbarItem::action(preview),
-		                                         platform::ToolbarItem::action(compare),
-		                                         platform::ToolbarItem::separator(),
-		                                         platform::ToolbarItem::action(undoCommand),
-		                                         platform::ToolbarItem::action(redoCommand),
-		                                         platform::ToolbarItem::separator(),
-		                                         platform::ToolbarItem::action(previous),
-		                                         platform::ToolbarItem::action(next),
-		                                         platform::ToolbarItem::action(saveAs),
-		                                         platform::ToolbarItem::action(saveCommand),
-		                                         platform::ToolbarItem::separator()};
-		append_window_commands(items);
-		return items;
+	void TaskEdit::toggle_preview()
+	{
+		finish_drag();
+		comparing_ = false;
+		showResult_ = !showResult_;
+		refresh_commands();
+		invalidate();
+	}
+
+	void TaskEdit::toggle_compare()
+	{
+		finish_drag();
+		comparing_ = !comparing_;
+		refresh_commands();
+		invalidate();
+	}
+
+	bool TaskEdit::can_view() const
+	{
+		return !loading_ && !saving_ && valid_image(source_);
+	}
+
+	bool TaskEdit::previewing() const
+	{
+		return showResult_ && !comparing_;
+	}
+
+	bool TaskEdit::comparing() const
+	{
+		return comparing_;
+	}
+
+	void TaskEdit::undo_step()
+	{
+		undo(false);
+	}
+
+	void TaskEdit::redo_step()
+	{
+		undo(true);
+	}
+
+	bool TaskEdit::can_undo_step() const
+	{
+		return !saving_ && !loading_ && history_.can_undo();
+	}
+
+	bool TaskEdit::can_redo_step() const
+	{
+		return !saving_ && !loading_ && history_.can_redo();
+	}
+
+	void TaskEdit::previous_photo()
+	{
+		step_photo(-1, true);
+	}
+
+	void TaskEdit::next_photo()
+	{
+		step_photo(1, true);
+	}
+
+	bool TaskEdit::can_step() const
+	{
+		return !saving_ && !loading_ && targets_.size() > 1;
+	}
+
+	bool TaskEdit::can_save_as() const
+	{
+		return !saving_ && !loading_ && valid_image(source_);
+	}
+
+	bool TaskEdit::can_save() const
+	{
+		return !saving_ && !loading_ && dirty() && valid_image(source_);
 	}
 
 	void TaskEdit::draw_content(const ui::CanvasRenderer& renderer, const app::recti bounds)
 	{
 		imageBounds_ = {};
 		compareHandleBounds_ = {};
-		const color face = platform::system_color(platform::SystemColor::face);
-		const color shadow = platform::system_color(platform::SystemColor::shadow);
-		const color gray = platform::system_color(platform::SystemColor::grayText);
+		const color face = theme::color_of(theme::Role::face);
+		const color gray = theme::color_of(theme::Role::grayText);
+		// The geometry tools show which handles the photo has.
+		panel_.set_checked(idPerspective, perspectiveHandles_);
+		panel_.set_checked(idCrop, !perspectiveHandles_);
 
-		const int stripHeight = targets_.size() > 1 ? (std::min)(metric(72), bounds.height) : 0;
+		// Diffractor's filmstrip runs along the foot of the photo, a third of the height at most.
+		const int stripHeight = targets_.size() > 1 ? (std::min)(metric(150), bounds.height / 3) : 0;
 		photoBounds_ = {bounds.x, bounds.y, bounds.width, (std::max)(0, bounds.height - stripHeight)};
-		stripBounds_ = {bounds.x, photoBounds_.bottom(), bounds.width, (std::max)(0, stripHeight - metric(4))};
+		stripBounds_ = {bounds.x, photoBounds_.bottom() + metric(4), bounds.width,
+		                (std::max)(0, stripHeight - metric(4))};
 		renderer.fill(photoBounds_, face);
-		renderer.outline(photoBounds_, shadow);
-
-		if (stripHeight > 0)
-		{
-			const int cell = (std::max)(metric(24), stripBounds_.height);
-			const auto visible = static_cast<size_t>((std::max)(1, stripBounds_.width / (cell + metric(4))));
-			const size_t first = index_ >= visible ? index_ - visible + 1 : 0;
-			int x = stripBounds_.x;
-			for (size_t item = first; item < targets_.size(); ++item)
-			{
-				if (x + cell > stripBounds_.right()) break;
-				const app::recti tile{x, stripBounds_.y, cell, stripBounds_.height};
-				renderer.fill(tile, item == index_ ? platform::system_color(platform::SystemColor::highlight) : face);
-				renderer.outline(tile, shadow);
-				renderer.text(targets_[item].stem().wstring(), tile,
-				              item == index_ ? platform::system_color(platform::SystemColor::highlightText)
-				                             : platform::system_color(platform::SystemColor::windowText),
-				              platform::TextFormat::center | platform::TextFormat::verticalCenter |
-				                  platform::TextFormat::singleLine | platform::TextFormat::endEllipsis);
-				x += cell + metric(4);
-			}
-		}
+		if (stripHeight > 0) draw_strip(renderer);
 
 		if (source_.width <= 0)
 		{
 			renderer.text(loading_ ? L"Loading..." : L"No photo to edit.", photoBounds_, gray,
-			              platform::TextFormat::center | platform::TextFormat::verticalCenter |
-			                  platform::TextFormat::singleLine);
+			              ui::TextFormat::center | ui::TextFormat::verticalCenter |
+			                  ui::TextFormat::singleLine);
 			return;
 		}
 
@@ -744,26 +838,26 @@ namespace iw
 		catch (const std::bad_alloc&)
 		{
 			renderer.text(L"Not enough memory to render this draft.", photoBounds_, gray,
-			              platform::TextFormat::center | platform::TextFormat::singleLine);
+			              ui::TextFormat::center | ui::TextFormat::singleLine);
 			return;
 		}
 		const auto& shown = *rendered;
 		if (!valid_image(shown))
 		{
 			renderer.text(L"The perspective exceeds the supported image size or cannot be rendered.", photoBounds_,
-			              gray, platform::TextFormat::center | platform::TextFormat::singleLine);
+			              gray, ui::TextFormat::center | ui::TextFormat::singleLine);
 			return;
 		}
 		const app::recti inset{photoBounds_.x + horizontalPadding, photoBounds_.y + metric(8),
 		                       (std::max)(1, photoBounds_.width - 2 * horizontalPadding),
 		                       (std::max)(1, photoBounds_.height - metric(16))};
 		update_histogram(shown);
-		const auto text = platform::system_color(platform::SystemColor::windowText);
+		const auto text = theme::color_of(theme::Role::windowText);
 		const auto caption = [&](const std::wstring_view label, const app::recti pane)
 		{
 			const app::recti tag{pane.x + metric(6), pane.y + metric(3), metric(64), metric(26)};
 			renderer.fill(tag, face);
-			renderer.text(label, tag, text, single | platform::TextFormat::center);
+			renderer.text(label, tag, text, single | ui::TextFormat::center);
 		};
 		if (showResult_ && !comparing_ && !holdingCompare_)
 		{
@@ -808,17 +902,17 @@ namespace iw
 		{
 			const auto extent = static_cast<int>(std::sqrt(compareRadius * compareRadius - dy * dy));
 			renderer.fill({compareCenter - extent, compareHandleBounds_.y + compareRadius + dy, 2 * extent + 1, 1},
-			              platform::system_color(platform::SystemColor::highlight));
+			              theme::color_of(theme::Role::highlight));
 		}
-		renderer.text(L"\u2194", compareHandleBounds_, platform::system_color(platform::SystemColor::highlightText),
-		              single | platform::TextFormat::center);
+		renderer.text(L"\u2194", compareHandleBounds_, theme::color_of(theme::Role::highlightText),
+		              single | ui::TextFormat::center);
 		if (comparing_ || holdingCompare_ || loading_ || saving_) return;
-		const auto highlight = platform::system_color(platform::SystemColor::highlight);
+		const auto highlight = theme::color_of(theme::Role::highlight);
 		const auto handle = [&](const app::pointi p)
 		{
 			const int radius = metric(5);
 			const app::recti box{p.x - radius, p.y - radius, radius * 2 + 1, radius * 2 + 1};
-			renderer.fill(box, platform::system_color(platform::SystemColor::window));
+			renderer.fill(box, theme::color_of(theme::Role::window));
 			renderer.outline(box, highlight, metric(2));
 		};
 		if (selectingCorners)
@@ -832,7 +926,7 @@ namespace iw
 				draw_edge(renderer, points[i], points[(i + 1) % 4], highlight, metric(2));
 			for (const auto p : points) handle(p);
 			renderer.text(L"Original photo - perspective corners", {fitted.x, photoBounds_.y, fitted.width, metric(22)},
-			              gray, platform::TextFormat::center | platform::TextFormat::singleLine);
+			              gray, ui::TextFormat::center | ui::TextFormat::singleLine);
 		}
 		else
 		{
@@ -865,6 +959,94 @@ namespace iw
 		        source_.originalHeight > 0 ? source_.originalHeight : source_.height};
 	}
 
+	size_t TaskEdit::strip_capacity() const
+	{
+		const int step = metric(stripTile) + metric(4);
+		return static_cast<size_t>((std::max)(1, (stripBounds_.width + metric(4)) / step));
+	}
+
+	int TaskEdit::strip_item_at(const app::pointi point) const
+	{
+		if (!stripBounds_.contains(point)) return -1;
+		const int step = metric(stripTile) + metric(4);
+		const int offset = point.x - stripBounds_.x;
+		if (offset % step >= metric(stripTile)) return -1;
+		const auto item = stripFirst_ + static_cast<size_t>(offset / step);
+		return item < targets_.size() && item < stripFirst_ + strip_capacity() ? static_cast<int>(item) : -1;
+	}
+
+	void TaskEdit::request_strip_picture(const size_t item)
+	{
+		if (item >= stripPictures_.size() || item >= targets_.size() || stripPictures_[item].requested) return;
+		stripPictures_[item].requested = true;
+		const auto weak = weak_from_this();
+		work::queue(work::Queue::thumbnail, [weak, generation = stripGeneration_, item, path = targets_[item]]
+		{
+			auto decoded = files::load_thumbnail(path, stripPicture, stripPicture);
+			if (!valid_image(decoded)) decoded = {};
+			::platform::run_ui([weak, generation, item, decoded = std::move(decoded)]() mutable
+			{
+				const auto self = std::static_pointer_cast<TaskEdit>(weak.lock());
+				if (!self || self->stripGeneration_ != generation || item >= self->stripPictures_.size()) return;
+				auto& picture = self->stripPictures_[item];
+				picture.width = decoded.width;
+				picture.height = decoded.height;
+				picture.pixels = std::move(decoded.pixels);
+				self->invalidate();
+			});
+		});
+	}
+
+	void TaskEdit::draw_strip(const ui::CanvasRenderer& renderer)
+	{
+		if (stripPictures_.size() != targets_.size())
+		{
+			stripPictures_.assign(targets_.size(), {});
+			++stripGeneration_;
+			stripShown_ = static_cast<size_t>(-1);
+		}
+		const auto count = strip_capacity();
+		const size_t last = targets_.size() > count ? targets_.size() - count : 0;
+		// The photo being edited comes into view when it changes; otherwise the strip stays where it was scrolled.
+		if (stripShown_ != index_)
+		{
+			if (index_ < stripFirst_) stripFirst_ = index_;
+			else if (index_ >= stripFirst_ + count) stripFirst_ = index_ + 1 - count;
+			stripShown_ = index_;
+		}
+		stripFirst_ = (std::min)(stripFirst_, last);
+		const color text = theme::color_of(theme::Role::windowText);
+		const color highlight = theme::color_of(theme::Role::highlight);
+		const int lineHeight = (std::max)(metric(16), renderer.measure_text(L"Wg").height);
+		const int tile = metric(stripTile);
+		const int step = tile + metric(4);
+		for (size_t item = stripFirst_; item < targets_.size() && item < stripFirst_ + count; ++item)
+		{
+			const app::recti cell{stripBounds_.x + static_cast<int>(item - stripFirst_) * step, stripBounds_.y, tile,
+			                      stripBounds_.height};
+			if (item == index_)
+			{
+				// The photo being edited, ringed in the accent as Diffractor's selection is.
+				renderer.rounded(cell, highlight, metric(6));
+				renderer.rounded(cell.inflate(-metric(3)), theme::color_of(theme::Role::window), metric(4));
+				renderer.rounded(cell.inflate(-metric(3)), highlight.with_alpha(56), metric(4));
+			}
+			else if (static_cast<int>(item) == stripHot_)
+				renderer.rounded(cell, theme::color_of(theme::Role::hover), metric(6));
+			const app::recti picture{cell.x + metric(8), cell.y + metric(8), (std::max)(0, cell.width - metric(16)),
+			                         (std::max)(0, cell.height - lineHeight - metric(22))};
+			const auto& entry = stripPictures_[item];
+			if (!entry.requested) request_strip_picture(item);
+			if (entry.width > 0 && entry.height > 0)
+				renderer.image({entry.width, entry.height, entry.pixels, true, 0},
+				               ui::fit_centered({entry.width, entry.height}, picture));
+			else renderer.icon(icon_index::photo, picture, theme::color_of(theme::Role::grayText));
+			renderer.text(targets_[item].filename().wstring(),
+			              {cell.x + metric(4), picture.bottom() + metric(6), cell.width - metric(8), lineHeight}, text,
+			              ui::TextFormat::center | ui::TextFormat::singleLine | ui::TextFormat::endEllipsis);
+		}
+	}
+
 	app::recti TaskEdit::displayed_crop() const
 	{
 		const app::sizei frame = edits::transformed_size(original_size(), edits_);
@@ -888,7 +1070,7 @@ namespace iw
 			draggingCompare_ = false;
 			if (holdingCompare_ || cancel) comparisonPosition_ = beforeComparisonDrag_;
 			holdingCompare_ = false;
-			if (frame_) frame_->release_capture();
+			if (frame_) frame_->capture_pointer(false);
 			invalidate();
 			return;
 		}
@@ -898,7 +1080,7 @@ namespace iw
 		if (cancel) write_controls();
 		cropDrag_ = edits::CropHandle::none;
 		cornerDrag_ = -1;
-		if (frame_) frame_->release_capture();
+		if (frame_) frame_->capture_pointer(false);
 		set_status_for_photo();
 		refresh_commands();
 		invalidate();
@@ -915,50 +1097,67 @@ namespace iw
 		invalidate();
 	}
 
-	bool TaskEdit::content_mouse(const platform::MouseMessage message, const platform::MouseInput& input)
+	bool TaskEdit::content_mouse(const ui::MouseMessage message, const ui::MouseInput& input)
 	{
-		if (message == platform::MouseMessage::leave)
+		if (message == ui::MouseMessage::leave)
 		{
+			stripHot_ = -1;
 			finish_drag(true);
+			return true;
+		}
+		if (message == ui::MouseMessage::move)
+			if (const int hot = strip_item_at(input.point); hot != stripHot_)
+			{
+				stripHot_ = hot;
+				invalidate();
+			}
+		if (message == ui::MouseMessage::wheel && stripBounds_.contains(input.point))
+		{
+			// The wheel scrolls the strip a photo at a time.
+			const auto count = strip_capacity();
+			const size_t last = targets_.size() > count ? targets_.size() - count : 0;
+			if (input.wheelDelta > 0 && stripFirst_ > 0) --stripFirst_;
+			else if (input.wheelDelta < 0 && stripFirst_ < last) ++stripFirst_;
+			invalidate();
 			return true;
 		}
 		if (draggingCompare_ ||
 		    (!saving_ && !loading_ &&
 		     ((comparing_ && photoBounds_.contains(input.point)) || compareHandleBounds_.contains(input.point))))
 		{
-			if (message == platform::MouseMessage::leftButtonDown && photoBounds_.width > 0)
+			if (message == ui::MouseMessage::leftButtonDown && photoBounds_.width > 0)
 			{
 				beforeComparisonDrag_ = comparisonPosition_;
 				draggingCompare_ = true;
 				holdingCompare_ = !comparing_;
-				if (frame_) frame_->set_capture();
+				if (frame_) frame_->capture_pointer(true);
 			}
 			if (draggingCompare_ && photoBounds_.width > 0)
 			{
 				comparisonPosition_ = std::clamp(static_cast<double>(input.point.x - photoBounds_.x) /
 				                                     photoBounds_.width,
 				                                 0.02, 0.98);
-				if (message == platform::MouseMessage::leftButtonUp) finish_drag();
+				if (message == ui::MouseMessage::leftButtonUp) finish_drag();
 				invalidate();
 			}
-			if (frame_) frame_->set_cursor(platform::CursorShape::sizeHorizontal);
+			if (frame_) frame_->set_cursor(::platform::cursor::left_right);
 			return true;
 		}
 		if (content_dragging())
 		{
-			if (message == platform::MouseMessage::leftButtonUp)
+			if (message == ui::MouseMessage::leftButtonUp)
 			{
 				auto released = input;
 				released.leftButton = true;
-				content_mouse(platform::MouseMessage::move, released);
+				content_mouse(ui::MouseMessage::move, released);
 				finish_drag();
 				return true;
 			}
-			if (message == platform::MouseMessage::leftButtonDown)
+			if (message == ui::MouseMessage::leftButtonDown)
 			{
 				finish_drag();
 			}
-			else if (message == platform::MouseMessage::move)
+			else if (message == ui::MouseMessage::move)
 			{
 				if (!input.leftButton)
 				{
@@ -1003,7 +1202,7 @@ namespace iw
 				return true;
 			}
 		}
-		if (message == platform::MouseMessage::leftButtonDown && !loading_ && !saving_ && !showResult_ &&
+		if (message == ui::MouseMessage::leftButtonDown && !loading_ && !saving_ && !showResult_ &&
 		    imageBounds_.width > 1 && imageBounds_.height > 1 && valid_image(source_))
 		{
 			if (perspectiveHandles_)
@@ -1028,35 +1227,32 @@ namespace iw
 				beforeDrag_ = edits_;
 				dragStart_ = input.point;
 				dragCrop_ = edits::effective_crop(original_size(), edits_);
-				if (frame_) frame_->set_capture();
+				if (frame_) frame_->capture_pointer(true);
 				return true;
 			}
 		}
-		if (message != platform::MouseMessage::leftButtonDown || !stripBounds_.contains(input.point)) return false;
+		if (message != ui::MouseMessage::leftButtonDown || !stripBounds_.contains(input.point)) return false;
 		if (loading_ || saving_) return true;
-		const int cell = (std::max)(metric(24), stripBounds_.height) + metric(4);
-		const auto visible = static_cast<size_t>((std::max)(1, stripBounds_.width / cell));
-		const size_t first = index_ >= visible ? index_ - visible + 1 : 0;
-		const size_t item = first + static_cast<size_t>((std::max)(0, input.point.x - stripBounds_.x) / cell);
-		if (item >= targets_.size() || item == index_) return true;
-		return step_photo(static_cast<int>(item) - static_cast<int>(index_), false);
+		const int item = strip_item_at(input.point);
+		if (item < 0 || static_cast<size_t>(item) == index_) return true;
+		return step_photo(item - static_cast<int>(index_), false);
 	}
 
-	bool TaskEdit::content_key(const platform::KeyInput& input)
+	bool TaskEdit::content_key(const ui::KeyInput& input)
 	{
 		// clang-format off
-		if (input.key == platform::KeyCode::escape && content_dragging()) { finish_drag(true); return true; }
+		if (input.key == ::platform::keys::ESCAPE && content_dragging()) { finish_drag(true); return true; }
 		if (input.alt && !input.control && !input.shift)
 		{
-			if (input.key == platform::KeyCode::enter) { save(); return true; }
-			if (input.key == platform::KeyCode::left) { step_photo(-1, true); return true; }
-			if (input.key == platform::KeyCode::right) { step_photo(1, true); return true; }
+			if (input.key == ::platform::keys::RETURN) { save(); return true; }
+			if (input.key == ::platform::keys::LEFT) { step_photo(-1, true); return true; }
+			if (input.key == ::platform::keys::RIGHT) { step_photo(1, true); return true; }
 		}
-		if (input.control && std::towupper(input.character) == L'Z') { undo(input.shift); return true; }
-		if (input.control && std::towupper(input.character) == L'Y') { undo(true); return true; }
-		if (input.control && std::towupper(input.character) == L'S') { if (input.shift) save_as(); else save(); return true; }
-		if (input.key == platform::KeyCode::left) return step_photo(-1, false);
-		if (input.key == platform::KeyCode::right) return step_photo(1, false);
+		if (input.control && input.key == U'Z') { undo(input.shift); return true; }
+		if (input.control && input.key == U'Y') { undo(true); return true; }
+		if (input.control && input.key == U'S') { if (input.shift) save_as(); else save(); return true; }
+		if (input.key == ::platform::keys::LEFT) return step_photo(-1, false);
+		if (input.key == ::platform::keys::RIGHT) return step_photo(1, false);
 		// clang-format on
 		return false;
 	}
@@ -1082,9 +1278,8 @@ namespace iw
 		const int width = (std::max)(1, bounds.width - pad * 2);
 		const int height = (std::max)(1, baseline - bounds.y - pad);
 		const int left = bounds.x + pad;
-		const auto shadow = platform::system_color(platform::SystemColor::shadow);
-		renderer.fill(bounds, platform::system_color(platform::SystemColor::window));
-		renderer.outline(bounds, shadow);
+		// The graph on a shade of its own, its handles under it on the panel, as Diffractor's.
+		renderer.rounded({bounds.x, bounds.y, bounds.width, baseline - bounds.y}, color{0, 0, 0, 64}, metric(4));
 		unsigned peak = 1;
 		for (const auto& channel : histogram_) peak = (std::max)(peak, *std::ranges::max_element(channel));
 		constexpr color colors[] = {{234, 73, 82, 153}, {47, 183, 108, 153}, {85, 140, 251, 153}};
@@ -1098,22 +1293,29 @@ namespace iw
 					                     (std::max)(1, width * (bin + 1) / 64 - width * bin / 64), bar},
 					                    colors[channel]);
 			}
-		renderer.fill({left, baseline, width, 1}, shadow);
-		const int radius = metric(5);
+		const int radius = metric(6);
+		// Each handle is shaded as the tone it moves - dark, mid-grey, light - and lit in the accent while dragged.
+		constexpr color shades[] = {{0, 0, 0}, {128, 128, 128}, {255, 255, 255}};
 		for (int i = 0; i < 3; ++i)
 		{
 			const int x = left + static_cast<int>(width * (toneNeutral[i] + panel_.find(tones[i])->value / 1000.0));
-			const auto tone = platform::system_color(i == toneHandle_ ? platform::SystemColor::highlight
-			                                                          : platform::SystemColor::windowText);
-			draw_edge(renderer, {x - radius, baseline + radius}, {x, baseline + 1}, tone, 1);
-			draw_edge(renderer, {x, baseline + 1}, {x + radius, baseline + radius}, tone, 1);
-			renderer.fill({x - radius, baseline + radius, radius * 2 + 1, radius}, tone);
+			const auto edge = theme::color_of(i == toneHandle_ ? theme::Role::highlight : theme::Role::windowText);
+			const int top = baseline + metric(2);
+			const int tall = radius * 2;
+			for (int row = 0; row < tall; ++row)
+			{
+				const int half = radius * row / tall;
+				renderer.fill({x - half, top + row, half * 2 + 1, 1}, shades[i]);
+			}
+			draw_edge(renderer, {x - radius, top + tall}, {x, top}, edge, 1);
+			draw_edge(renderer, {x, top}, {x + radius, top + tall}, edge, 1);
+			renderer.fill({x - radius, top + tall, radius * 2 + 1, 1}, edge);
 		}
 	}
 
-	bool TaskEdit::tone_mouse(const platform::MouseMessage message, const app::recti bounds, const app::pointi point)
+	bool TaskEdit::tone_mouse(const ui::MouseMessage message, const app::recti bounds, const app::pointi point)
 	{
-		using Mouse = platform::MouseMessage;
+		using Mouse = ui::MouseMessage;
 		if (loading_ || saving_ || !valid_image(source_)) return false;
 		const int pad = metric(7);
 		const auto pos = static_cast<double>(point.x - bounds.x - pad) / (std::max)(1, bounds.width - pad * 2);
@@ -1161,7 +1363,7 @@ namespace iw
 		{
 			dismiss_adjustment(true);
 			const auto weak = weak_from_this();
-			platform::TextInputOptions options;
+			ui::TextField::Options options;
 			options.text = control.readout ? control.readout(control.value) : std::to_wstring(control.value);
 			options.accepted = [weak]
 			{
@@ -1176,10 +1378,10 @@ namespace iw
 				if (const auto self = std::static_pointer_cast<TaskEdit>(weak.lock()))
 				{
 					self->dismiss_adjustment(true);
-					self->control_key({.character = L'\t', .shift = reverse});
+					self->control_key({.key = ::platform::keys::TAB, .shift = reverse});
 				}
 			};
-			adjustmentInput_ = platform::create_text_input(frame_, std::move(options));
+			adjustmentInput_ = add_text_field(control.id, std::move(options));
 			adjustmentId_ = control.id;
 		}
 		layout_hosted_controls();
@@ -1190,9 +1392,9 @@ namespace iw
 	{
 		if (!adjustmentInput_) return;
 		const auto field = std::exchange(adjustmentInput_, {});
-		field->show(false);
+		remove_text_field(field);
 		const int id = std::exchange(adjustmentId_, 0);
-		if (frame_ && accept) frame_->set_focus();
+		if (frame_ && accept) frame_->focus();
 		if (auto* control = panel_.find(id); control && accept)
 		{
 			const auto text = field->text();
@@ -1218,7 +1420,7 @@ namespace iw
 		if (const auto* control = panel_.find(adjustmentId_))
 		{
 			const auto bounds = control->valueHit;
-			const auto extent = frame_->client_rect();
+			const auto extent = ui::client_rect(frame_);
 			const bool visible = bounds.y >= metric(8) && bounds.bottom() <= extent.height - metric(8);
 			adjustmentInput_->show(visible);
 			if (visible) adjustmentInput_->set_bounds(bounds);
@@ -1233,33 +1435,29 @@ namespace iw
 	TaskEdit::Leaving TaskEdit::ask_about_draft()
 	{
 		if (!dirty()) return Leaving::discard;
-		platform::ChoiceDefinition definition;
-		definition.title = title();
-		definition.heading = std::format(L"{} has modifications.", path_.filename().wstring());
-		definition.message = L"Save them before leaving this photo?";
-		definition.buttons = {{1, L"Save"}, {2, L"Don't Save"}, {3, L"Cancel"}};
-		definition.defaultButton = 1;
-		const int chosen = platform::show_choice(frame_, definition);
+		const int chosen = ask(std::format(L"{} has modifications.", path_.filename().wstring()),
+		                       L"Save them before leaving this photo?", {{1, L"Save"}, {2, L"Don't Save"}, {3, L"Cancel"}}, 1,
+		                       false);
 		if (chosen == 1) return Leaving::save;
 		return chosen == 2 ? Leaving::discard : Leaving::cancel;
 	}
 
 	void TaskEdit::persist_options()
 	{
+		const auto store = ::platform::settings();
 		if (const auto* quality = panel_.find(idQuality)) jpegQuality_ = std::clamp(quality->value, 10, 100);
-		std::vector<platform::IntegerSetting> settings{platform::IntegerSetting{L"JpegQuality", jpegQuality_}};
+		store->write("Edit", "JpegQuality", jpegQuality_);
 		if (const auto* quality = panel_.find(idWebpQuality))
 		{
 			webpQuality_ = std::clamp(quality->value, 1, 100);
-			settings.push_back({L"WebpQuality", webpQuality_});
+			store->write("Edit", "WebpQuality", webpQuality_);
 		}
 		if (const auto* lossless = panel_.find(idWebpLossless))
 		{
 			webpLossless_ = lossless->checked;
-			settings.push_back({L"WebpLossless", webpLossless_ ? 1 : 0});
+			store->write("Edit", "WebpLossless", webpLossless_);
 			panel_.set_enabled(idWebpQuality, !webpLossless_);
 		}
-		platform::write_integer_settings(L"Edit", settings);
 	}
 
 	bool TaskEdit::save_to(const std::filesystem::path& destination, const bool inPlace)
@@ -1316,9 +1514,7 @@ namespace iw
 			options.metadataSource = path_;
 			options.carry = files::CarryMetadata::all;
 			const auto workerError = std::make_shared<std::wstring>();
-			const bool saved = platform::run_with_status(frame_, title(),
-			                                             std::format(L"Saving {}...", destination.filename().wstring()),
-			                                             [source = path_, sourceSnapshot = *sourceSnapshot_,
+			const bool saved = work::run_waiting([source = path_, sourceSnapshot = *sourceSnapshot_,
 			                                              digest = sourceDigest_, destination,
 			                                              destinationSnapshot = *destinationSnapshot, inPlace,
 			                                              value = edits_, options, format = *format, workerError]
@@ -1390,8 +1586,10 @@ namespace iw
 				                                 : std::move(*workerError));
 			if (!workerError->empty())
 			{
-				platform::write_diagnostic(*workerError);
-				if (frame_) platform::show_error(*workerError, L"Photo Edit recovery", frame_);
+				diagnostics::write(*workerError);
+				if (frame_)
+					::ui::show_message_box(frame_, desktop::utf8(*workerError), "Photo Edit recovery",
+					                       {::platform::message_box_buttons::ok, ::platform::message_box_icon::error});
 			}
 			return saved;
 		}
@@ -1404,7 +1602,7 @@ namespace iw
 	void TaskEdit::report_save_error()
 	{
 		set_status_for_photo();
-		if (!saveError_.empty()) platform::show_error(saveError_, title(), frame_);
+		if (!saveError_.empty()) show_error(saveError_);
 	}
 
 	void TaskEdit::saved_as(const std::filesystem::path& destination)
@@ -1417,7 +1615,7 @@ namespace iw
 		{
 			closingAfterSave_ = true;
 			++loadGeneration_;
-			platform::queue_ui([saved = host_.saved, destination] { saved(destination, true); });
+			::platform::run_ui([saved = host_.saved, destination] { saved(destination, true); });
 		}
 		else
 		{
@@ -1429,27 +1627,23 @@ namespace iw
 
 	bool TaskEdit::save_as_jpeg()
 	{
-		platform::ChoiceDefinition definition;
-		definition.title = title();
-		definition.heading = std::format(L"{} cannot store these changes.", path_.extension().wstring());
-		definition.message = L"The photo must be saved as a JPEG file instead. Choose a new filename.";
-		definition.buttons = {{1, L"As JPEG"}, {2, L"Cancel"}};
-		definition.defaultButton = 1;
-		if (platform::show_choice(frame_, definition) != 1) return false;
+		if (ask(std::format(L"{} cannot store these changes.", path_.extension().wstring()),
+		        L"The photo must be saved as a JPEG file instead. Choose a new filename.",
+		        {{1, L"As JPEG"}, {2, L"Cancel"}}, 1, false) != 1)
+			return false;
 		auto jpeg = path_;
 		jpeg.replace_extension(L".jpg");
 		const auto proposed = proposed_edit_path(jpeg);
 		if (proposed.empty())
 		{
-			platform::show_error(L"A free JPEG filename could not be found.", title(), frame_);
+			show_error(L"A free JPEG filename could not be found.");
 			return false;
 		}
-		const auto chosen = platform::choose_save_file(frame_, {L"JPEG image", L"*.jpg;*.jpeg", L".jpg",
-		                                                        proposed.filename().wstring(), proposed.parent_path()});
+		const auto chosen = choose_save_path(L"JPEG image", L"*.jpg;*.jpeg", proposed);
 		if (!chosen) return false;
 		if (format_for(*chosen) != files::ImageSaveFormat::jpeg)
 		{
-			platform::show_error(L"Choose a .jpg or .jpeg filename for a JPEG image.", title(), frame_);
+			show_error(L"Choose a .jpg or .jpeg filename for a JPEG image.");
 			return false;
 		}
 		if (!save_to(*chosen, false))
@@ -1477,7 +1671,7 @@ namespace iw
 		edits_ = {};
 		write_controls();
 		persist_options();
-		if (host_.saved) platform::queue_ui([saved = host_.saved, path = path_] { saved(path, false); });
+		if (host_.saved) ::platform::run_ui([saved = host_.saved, path = path_] { saved(path, false); });
 		load_photo();
 		return true;
 	}
@@ -1490,13 +1684,12 @@ namespace iw
 		const auto proposed = proposed_edit_path(path_);
 		if (proposed.empty())
 		{
-			platform::show_error(L"A free Save as filename could not be found.", title(), frame_);
+			show_error(L"A free Save as filename could not be found.");
 			return false;
 		}
 		std::wstring filter = L"*.jpg;*.jpeg;*.png;*.bmp;*.tif;*.tiff";
 		if (format_keeps_edits(L"photo.webp")) filter += L";*.webp";
-		const auto chosen = platform::choose_save_file(frame_, {L"Image", filter, proposed.extension().wstring(),
-		                                                        proposed.filename().wstring(), proposed.parent_path()});
+		const auto chosen = choose_save_path(L"Image", filter, proposed);
 		if (!chosen) return false;
 		if (!save_to(*chosen, false))
 		{

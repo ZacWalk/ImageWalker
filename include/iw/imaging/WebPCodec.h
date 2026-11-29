@@ -46,7 +46,7 @@ namespace iw::webp
 // WebP decoded and encoded by libfiles, independent of installed WIC extensions.
 
 #include <iw/imaging/Diagnostics.h>
-#include <iw/imaging/detail/PlatformFileStream.h>
+#include <iw/imaging/detail/FileStream.h>
 #include <libfiles/decode.h>
 #include <libfiles/encode.h>
 
@@ -80,13 +80,15 @@ namespace iw::webp
 
 		inline std::vector<std::uint8_t> read(const std::filesystem::path& path)
 		{
-			imaging::PlatformFileStream file(path);
-			if (!file.is_open() || file.size() == 0 || file.size() > maximumFileBytes) return {};
-			std::vector<std::uint8_t> bytes(static_cast<size_t>(file.size()));
+			const auto file = imaging::open_file_stream(path);
+			if (!file) return {};
+			const auto size = file->size();
+			if (size == 0 || size > maximumFileBytes) return {};
+			std::vector<std::uint8_t> bytes(static_cast<size_t>(size));
 			std::size_t offset = 0;
 			while (offset < bytes.size())
 			{
-				const auto count = file.read(offset, bytes.data() + offset, bytes.size() - offset);
+				const auto count = file->read(offset, bytes.data() + offset, bytes.size() - offset);
 				if (count == 0) return {};
 				offset += count;
 			}
@@ -110,10 +112,10 @@ namespace iw::webp
 		using namespace webp_detail;
 		width = height = 0;
 		// Features precede the pixel bitstream; probing must not read an entire large photo.
-		imaging::PlatformFileStream file(path);
-		if (!file.is_open()) return false;
+		const auto file = imaging::open_file_stream(path);
+		if (!file) return false;
 		std::array<std::uint8_t, 64> header{};
-		const auto size = file.read(0, header.data(), header.size());
+		const auto size = file->read(0, header.data(), header.size());
 		return size > 0 && probe(std::span<const std::uint8_t>(header.data(), size), width, height);
 	}
 
@@ -167,9 +169,9 @@ namespace iw::webp
 			return {};
 		libfiles::image_view view;
 		view.pixels = reinterpret_cast<const std::uint8_t*>(image.pixels.data());
-		view.stride = static_cast<std::size_t>(image.width) * 4;
-		view.width = static_cast<std::uint32_t>(image.width);
-		view.height = static_cast<std::uint32_t>(image.height);
+		view.stride = static_cast<std::ptrdiff_t>(image.width) * 4;
+		view.width = image.width;
+		view.height = image.height;
 		view.format = libfiles::pixel_format::bgra8;
 		libfiles::webp_options webp;
 		webp.lossless = options.lossless;
@@ -178,9 +180,9 @@ namespace iw::webp
 		webp.exact = true; // Lossless includes RGB under zero alpha, not just the visible composite.
 		try
 		{
-			auto encoded = libfiles::encode_webp(view, 1, {}, webp);
-			if (encoded.data.empty() || encoded.data.size() > maximumFileBytes) return {};
-			return std::move(encoded.data);
+			auto encoded = libfiles::encode_webp(view, {}, webp);
+			if (!encoded || encoded->data.empty() || encoded->data.size() > maximumFileBytes) return {};
+			return std::move(encoded->data);
 		}
 		catch (const std::exception&)
 		{

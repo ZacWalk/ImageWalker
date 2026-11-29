@@ -18,21 +18,21 @@ namespace iw
 	{
 		enum ControlId
 		{
-			idDescription = 1,
-			idDestinationHeading,
-			idDestination,
-			idFormatHeading,
+			idDestination = 1,
 			idJpeg,
-			idQuality,
 			idPng,
 			idTiff,
 			idWebp,
-			idWebpQuality,
-			idLossless,
+			idFormatDivider,
 			idLimit,
 			idLimitValue,
-			idCollisionHeading,
-			idCollision
+			idLimitDivider,
+			idCollision,
+			// The collision choice takes the three ids after its question.
+			idOptionsDivider = idCollision + 4,
+			idQuality,
+			idWebpQuality,
+			idLossless
 		};
 
 		constexpr int formatGroup = 1;
@@ -41,19 +41,7 @@ namespace iw
 		{
 			return paths::iequals(files::image_save_extension(format), L".webp");
 		}
-
-		tasks::CollisionPolicy policy_from_choice(const int value)
-		{
-			switch (value)
-			{
-			case 1: return tasks::CollisionPolicy::skip;
-			case 2: return tasks::CollisionPolicy::autoRename;
-			default: return tasks::CollisionPolicy::block;
-			}
-		}
-
 	}
-
 	app::sizei limited_output_size(const int width, const int height, const int limit)
 	{
 		if (limit <= 0 || width <= 0 || height <= 0) return {width, height};
@@ -70,8 +58,22 @@ namespace iw
 		destination_ = std::move(folder);
 	}
 
+	std::wstring TaskConvert::description() const
+	{
+		return L"Convert the selected photos to another format and optionally limit their size. The originals are "
+			   L"kept and new files are written to the destination folder.";
+	}
+
+	std::wstring TaskConvert::selection_summary() const
+	{
+		if (targets_.size() == 1)
+			return std::format(L"{} will be converted and copied to a folder.", targets_.front().filename().wstring());
+		return std::format(L"{} items will be converted and copied to a folder.", targets_.size());
+	}
+
 	void TaskConvert::build_controls()
 	{
+		panel_.set_compact(true);
 		formats_ = files::writable_image_formats();
 		std::erase(formats_, files::ImageSaveFormat::bmp);
 
@@ -84,24 +86,19 @@ namespace iw
 		{
 			refresh_changes();
 		};
-
-		ui::Control description;
-		description.id = idDescription;
-		description.kind = ui::ControlKind::label;
-		description
-			.label = L"Your original photos are kept. A new file is written to the destination folder for each one.";
-		panel_.add(std::move(description));
-
-		ui::Control destinationHeading;
-		destinationHeading.id = idDestinationHeading;
-		destinationHeading.kind = ui::ControlKind::heading;
-		destinationHeading.label = L"Destination";
-		panel_.add(std::move(destinationHeading));
+		const auto divider = [this](const int id)
+		{
+			ui::Control control;
+			control.id = id;
+			control.kind = ui::ControlKind::separator;
+			panel_.add(std::move(control));
+		};
 
 		ui::Control destination;
 		destination.id = idDestination;
 		destination.kind = ui::ControlKind::folder;
-		destination.label = L"Destination folder";
+		destination.label = L"Destination folder:";
+		destination.icon = icon_index::folder_open;
 		destination.text = destination_.wstring();
 		destination.changed = [this]
 		{
@@ -110,110 +107,41 @@ namespace iw
 		};
 		panel_.add(std::move(destination));
 
-		ui::Control formatHeading;
-		formatHeading.id = idFormatHeading;
-		formatHeading.kind = ui::ControlKind::heading;
-		formatHeading.label = L"Output format";
-		panel_.add(std::move(formatHeading));
-
 		const auto hasFormat = [this](const files::ImageSaveFormat format)
 		{
 			return std::ranges::find(formats_, format) != formats_.end();
 		};
-
-		if (hasFormat(files::ImageSaveFormat::jpeg))
+		const auto format = [&](const int id, const wchar_t* label)
 		{
-			ui::Control jpeg;
-			jpeg.id = idJpeg;
-			jpeg.kind = ui::ControlKind::radio;
-			jpeg.label = L"JPEG - Best compression for photos";
-			jpeg.group = formatGroup;
-			jpeg.checked = true;
-			jpeg.changed = changed;
-			panel_.add(std::move(jpeg));
-
-			ui::Control quality;
-			quality.id = idQuality;
-			quality.kind = ui::ControlKind::slider;
-			quality.label = L"Quality";
-			quality.suffix = L"%";
-			quality.minimum = 1;
-			quality.maximum = 100;
-			quality.value = 85;
-			quality.indent = 1;
-			quality.changed = redraw;
-			panel_.add(std::move(quality));
-		}
-
-		if (hasFormat(files::ImageSaveFormat::png))
-		{
-			ui::Control png;
-			png.id = idPng;
-			png.kind = ui::ControlKind::radio;
-			png.label = L"PNG - Best for non photos";
-			png.group = formatGroup;
-			png.checked = !panel_.find(idJpeg);
-			png.changed = changed;
-			panel_.add(std::move(png));
-		}
-
-		if (hasFormat(files::ImageSaveFormat::tiff))
-		{
-			ui::Control tiff;
-			tiff.id = idTiff;
-			tiff.kind = ui::ControlKind::radio;
-			tiff.label = L"TIFF - Best for archiving";
-			tiff.group = formatGroup;
-			tiff.checked = !panel_.find(idJpeg) && !panel_.find(idPng);
-			tiff.changed = changed;
-			panel_.add(std::move(tiff));
-		}
-
-		if (std::ranges::any_of(formats_, is_webp))
-		{
-			ui::Control webp;
-			webp.id = idWebp;
-			webp.kind = ui::ControlKind::radio;
-			webp.label = L"WEBP - Best for the web";
-			webp.group = formatGroup;
-			webp.checked = !panel_.find(idJpeg) && !panel_.find(idPng) && !panel_.find(idTiff);
-			webp.changed = changed;
-			panel_.add(std::move(webp));
-
-			ui::Control quality;
-			quality.id = idWebpQuality;
-			quality.kind = ui::ControlKind::slider;
-			quality.label = L"WebP quality";
-			quality.suffix = L"%";
-			quality.minimum = 1;
-			quality.maximum = 100;
-			quality.value = 85;
-			quality.indent = 1;
-			quality.changed = redraw;
-			quality.enabled = panel_.find(idWebp)->checked;
-			panel_.add(std::move(quality));
-
-			ui::Control lossless;
-			lossless.id = idLossless;
-			lossless.kind = ui::ControlKind::checkBox;
-			lossless.label = L"Lossless compression";
-			lossless.indent = 1;
-			lossless.changed = redraw;
-			lossless.enabled = panel_.find(idWebp)->checked;
-			panel_.add(std::move(lossless));
-		}
+			ui::Control control;
+			control.id = id;
+			control.kind = ui::ControlKind::radio;
+			control.label = label;
+			control.group = formatGroup;
+			// The first format offered is chosen.
+			control.checked = std::ranges::none_of(panel_.controls(), [](const ui::Control& other)
+			{ return other.group == formatGroup && other.checked; });
+			control.changed = changed;
+			panel_.add(std::move(control));
+		};
+		if (hasFormat(files::ImageSaveFormat::jpeg)) format(idJpeg, L"JPEG - Best compression for photos");
+		if (hasFormat(files::ImageSaveFormat::png)) format(idPng, L"PNG - Best for non photos");
+		if (hasFormat(files::ImageSaveFormat::tiff)) format(idTiff, L"TIFF - Best for archiving");
+		if (std::ranges::any_of(formats_, is_webp)) format(idWebp, L"WEBP - Best for the web");
+		divider(idFormatDivider);
 
 		ui::Control limit;
 		limit.id = idLimit;
 		limit.kind = ui::ControlKind::checkBox;
-		limit.label = L"Limit output to a maximum dimension";
+		limit.label = L"Limit output to a maximum dimension (in pixels).";
 		limit.changed = redraw;
 		panel_.add(std::move(limit));
 
 		ui::Control limitValue;
 		limitValue.id = idLimitValue;
 		limitValue.kind = ui::ControlKind::text;
-		limitValue.label = L"Longest side (pixels)";
+		limitValue.label = L"Longest side:";
+		limitValue.inlineLabel = true;
 		limitValue.suffix = L" px";
 		limitValue.minimum = 0;
 		limitValue.maximum = 65535;
@@ -223,41 +151,71 @@ namespace iw
 		limitValue.enabled = false;
 		limitValue.changed = redraw;
 		panel_.add(std::move(limitValue));
+		divider(idLimitDivider);
 
-		ui::Control collisionHeading;
-		collisionHeading.id = idCollisionHeading;
-		collisionHeading.kind = ui::ControlKind::heading;
-		collisionHeading.label = L"If the destination already exists";
-		panel_.add(std::move(collisionHeading));
+		add_collision_controls(idCollision, changed);
 
-		ui::Control collision;
-		collision.id = idCollision;
-		collision.kind = ui::ControlKind::choice;
-		collision.label = L"Existing files";
-		collision.choices = {L"Block run", L"Skip", L"Auto-rename"};
-		collision.value = 2;
-		collision.changed = changed;
-		panel_.add(std::move(collision));
+		// The chosen format's own options follow, as Diffractor's do, and only its own.
+		const auto* jpegChoice = panel_.find(idJpeg);
+		const auto* webpChoice = panel_.find(idWebp);
+		const bool jpegChosen = jpegChoice && jpegChoice->checked;
+		const bool webpChosen = webpChoice && webpChoice->checked;
+		divider(idOptionsDivider);
+		panel_.set_visible(idOptionsDivider, jpegChosen || webpChosen);
+		if (jpegChoice)
+		{
+			ui::Control quality;
+			quality.id = idQuality;
+			quality.kind = ui::ControlKind::slider;
+			quality.label = L"Quality";
+			quality.suffix = L"%";
+			quality.minimum = 1;
+			quality.maximum = 100;
+			quality.value = 85;
+			quality.changed = redraw;
+			quality.visible = jpegChosen;
+			panel_.add(std::move(quality));
+		}
+		if (webpChoice)
+		{
+			ui::Control quality;
+			quality.id = idWebpQuality;
+			quality.kind = ui::ControlKind::slider;
+			quality.label = L"WebP quality";
+			quality.suffix = L"%";
+			quality.minimum = 1;
+			quality.maximum = 100;
+			quality.value = 85;
+			quality.changed = redraw;
+			quality.visible = webpChosen;
+			panel_.add(std::move(quality));
+
+			ui::Control lossless;
+			lossless.id = idLossless;
+			lossless.kind = ui::ControlKind::checkBox;
+			lossless.label = L"Lossless compression";
+			lossless.changed = redraw;
+			lossless.visible = webpChosen;
+			panel_.add(std::move(lossless));
+		}
 
 		if (!limitInput_ && frame_)
 		{
-			platform::TextInputOptions options;
+			ui::TextField::Options options;
 			options.text = L"1920";
 			options.cueBanner = L"Maximum dimension in pixels";
-			options.font = platform::create_message_font(dpi_);
 			options.changed = [this](const std::wstring& text)
 			{
 				if (auto* control = panel_.find(idLimitValue)) control->text = text;
 				refresh_changes();
 			};
-			bind_text_input(idLimitValue, options);
-			limitInput_ = platform::create_text_input(frame_, std::move(options));
+			limitInput_ = add_text_field(idLimitValue, std::move(options));
 		}
 	}
 
 	std::vector<TaskView::Column> TaskConvert::review_columns() const
 	{
-		return {{L"Source", 3, true}, {L"Destination", 3, true}, {finished_ ? L"Status" : L"Changes", 3}};
+		return {{L"Source", true}, {L"Destination", true}, {finished_ ? L"Status" : L"Changes"}};
 	}
 
 	convert::Settings TaskConvert::read_settings() const
@@ -301,7 +259,7 @@ namespace iw
 				}
 			}
 		}
-		if (const auto* collision = panel_.find(idCollision)) settings.policy = policy_from_choice(collision->value);
+		settings.policy = collision_policy(idCollision);
 		return settings;
 	}
 
@@ -319,9 +277,13 @@ namespace iw
 	void TaskConvert::refresh_changes()
 	{
 		const auto settings = read_settings();
-		panel_.set_enabled(idQuality, settings.format == files::ImageSaveFormat::jpeg);
-		panel_.set_enabled(idWebpQuality, is_webp(settings.format) && !settings.lossless);
-		panel_.set_enabled(idLossless, is_webp(settings.format));
+		const bool jpeg = settings.format == files::ImageSaveFormat::jpeg;
+		const bool webp = is_webp(settings.format);
+		panel_.set_visible(idQuality, jpeg);
+		panel_.set_visible(idWebpQuality, webp);
+		panel_.set_visible(idLossless, webp);
+		panel_.set_visible(idOptionsDivider, (jpeg && panel_.find(idQuality)) || (webp && panel_.find(idWebpQuality)));
+		panel_.set_enabled(idWebpQuality, webp && !settings.lossless);
 		panel_.set_enabled(idLimitValue, settings.limitEnabled);
 		refresh_commands();
 		invalidate();
@@ -363,7 +325,6 @@ namespace iw
 		limitInput_->show(visible);
 		if (visible) limitInput_->set_bounds(bounds);
 	}
-
 	void TaskConvert::work_state_changed(const bool busy)
 	{
 		if (limitInput_ && busy) limitInput_->show(false);

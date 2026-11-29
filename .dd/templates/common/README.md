@@ -62,8 +62,8 @@ Add one manifest target per CMake executable. `dd targets --json` lists them, an
 without an ID when several targets exist. For F5, preview
 `dd targets --vscode --dry-run` then apply with `--yes` to add missing launch entries.
 
-`dd run` waits with a bounded timeout. `dd launch TARGET -- ARGS` starts a persistent
-Release process and returns its PID and log paths. `dd build --app ID,ID` selects
+`dd run` waits for the target to exit; `--timeout SECONDS` adds a limit.
+`dd build --app ID,ID` selects
 CMake targets; `dd test --app ID --label REGEX --name REGEX` filters tests using the
 target's `test-label`. Tests still build the preset's default targets in both configs.
 See the [adoption guide](https://github.com/ZacWalk/dd/blob/main/docs/adoption.md)

@@ -4,7 +4,8 @@
 #pragma once
 
 #include "FolderTree.h"
-#include "TestUiPlatform.h"
+#include "TestSystem.h"
+#include "TestUi.h"
 
 #include <libdesktop/ui/test_support.h>
 
@@ -21,9 +22,11 @@ namespace iw::tests
 {
 	namespace folder_tree_fixtures
 	{
+		using system_fixtures::fixture_path;
+
 		inline std::vector<folders::Folder> drives()
 		{
-			return {{L"C:\\", L"C:", true}, {L"D:\\", L"D:", true}};
+			return {{fixture_path(L"C:\\"), L"C:", true}, {fixture_path(L"D:\\"), L"D:", true}};
 		}
 
 		inline std::vector<folders::Folder> subfolders(const std::filesystem::path& parent,
@@ -43,12 +46,21 @@ namespace iw::tests
 			return channel(drawn.r) == expected.r && channel(drawn.g) == expected.g && channel(drawn.b) == expected.b;
 		}
 
-		inline color surface_pixel(const ::core::surface& surface, const int x, const int y)
+		// What a drawing says in words, and the symbols it draws from the icon font.
+		inline std::string labels(const ::ui::test::fake_draw_context& drawn)
 		{
-			std::uint32_t pixel{};
-			std::memcpy(&pixel, surface.pixels_line(y) + static_cast<size_t>(x) * 4, sizeof(pixel));
-			return {static_cast<std::uint8_t>(pixel >> 16), static_cast<std::uint8_t>(pixel >> 8),
-			        static_cast<std::uint8_t>(pixel), static_cast<std::uint8_t>(pixel >> 24)};
+			std::string result;
+			for (const auto& text : drawn.texts)
+				if (text.font != render::font_face::icons) result += text.text;
+			return result;
+		}
+
+		inline std::vector<::ui::test::fake_draw_context::text_draw> glyphs(const ::ui::test::fake_draw_context& drawn)
+		{
+			std::vector<::ui::test::fake_draw_context::text_draw> result;
+			for (const auto& text : drawn.texts)
+				if (text.font == render::font_face::icons) result.push_back(text);
+			return result;
 		}
 	}
 
@@ -63,19 +75,18 @@ namespace iw::tests
 		reporter.check(model.rows().size() == 2 && model.rows()[0].expandable && !model.rows()[0].expanded &&
 		                   !model.selected_row() && requests.empty(),
 		               L"drives start closed and expandable, unlisted and unselected");
-		reporter.check(model.expand(0) && requests == std::vector<std::filesystem::path>{L"C:\\"} &&
+		reporter.check(model.expand(0) && requests == std::vector<std::filesystem::path>{fixture_path(L"C:\\")} &&
 		                   model.rows()[0].listing && model.rows().size() == 2,
 		               L"expanding an unlisted folder asks for its subfolders and shows it listing");
-		model.listed(L"E:\\", subfolders(L"E:\\", {L"Stray"}));
+		model.listed(fixture_path(L"E:\\"), subfolders(fixture_path(L"E:\\"), {L"Stray"}));
 		reporter.check(model.rows().size() == 2, L"a listing no folder asked for is ignored");
-		model.listed(L"C:\\", subfolders(L"C:\\", {L"Users", L"Windows"}));
+		model.listed(fixture_path(L"C:\\"), subfolders(fixture_path(L"C:\\"), {L"Users", L"Windows"}));
 		const auto& rows = model.rows();
 		reporter.check(rows.size() == 4 && rows[1].folder->label == L"Users" && rows[1].depth == 1 &&
-		                   rows[2].folder->path == L"C:\\Windows" && rows[3].depth == 0 && rows[0].expanded &&
-		                   !rows[0].listing,
+		                   rows[2].folder->path == fixture_path(L"C:\\Windows") && rows[3].depth == 0 &&
+		                   rows[0].expanded && !rows[0].listing,
 		               L"listed subfolders appear in order beneath their folder");
-		reporter.check(model.select(1) && model.selected_path() == std::filesystem::path(L"C:\\Users") &&
-		                   !model.select(1),
+		reporter.check(model.select(1) && model.selected_path() == fixture_path(L"C:\\Users") && !model.select(1),
 		               L"a row is selected once");
 		reporter.check(model.collapse(0) && model.rows().size() == 2 && model.selected_row() == 0,
 		               L"collapsing the folder that holds the selection selects it");
@@ -83,7 +94,7 @@ namespace iw::tests
 		reporter.check(model.toggle(0) && model.rows().size() == 4 && requests.empty(),
 		               L"a listed folder opens again without listing it again");
 		model.expand(1);
-		model.listed(L"C:\\Users", {});
+		model.listed(fixture_path(L"C:\\Users"), {});
 		reporter.check(!model.rows()[1].expandable && !model.rows()[1].expanded && !model.expand(1),
 		               L"a folder without subfolders loses its expander");
 
@@ -93,7 +104,7 @@ namespace iw::tests
 		reporter.check(keys.move(Move::down) && keys.selected_row() == 0, L"Down selects the first folder");
 		reporter.check(!keys.move(Move::right) && requests.size() == 1 && keys.selected_row() == 0,
 		               L"Right opens a closed folder without moving");
-		keys.listed(L"C:\\", subfolders(L"C:\\", {L"Users", L"Windows"}));
+		keys.listed(fixture_path(L"C:\\"), subfolders(fixture_path(L"C:\\"), {L"Users", L"Windows"}));
 		reporter.check(keys.move(Move::right) && keys.selected_row() == 1, L"Right on an open folder enters it");
 		reporter.check(keys.move(Move::down) && keys.selected_row() == 2 && keys.move(Move::left) &&
 		                   keys.selected_row() == 0,
@@ -108,30 +119,35 @@ namespace iw::tests
 		folders::FolderTreeModel reveal([&requests](const std::filesystem::path& folder)
 		{ requests.push_back(folder); });
 		requests.clear();
-		reveal.reveal(L"c:\\users\\ZAC\\pictures\\");
+		// Where names ignore case, the folder is revealed spelled in another case.
+		reveal.reveal(fixture_path(::core::case_insensitive_path_identity ? L"c:\\users\\ZAC\\pictures\\"
+		                                                                  : L"C:\\Users\\zac\\Pictures\\"));
 		reporter.check(reveal.revealing() && requests.empty(), L"a folder revealed before the drives waits for them");
 		reveal.set_roots(drives());
-		reveal.listed(L"C:\\", subfolders(L"C:\\", {L"Users"}));
-		reveal.listed(L"C:\\Users", subfolders(L"C:\\Users", {L"Public", L"zac"}));
-		reveal.listed(L"C:\\Users\\zac", subfolders(L"C:\\Users\\zac", {L"Music", L"Pictures"}));
+		reveal.listed(fixture_path(L"C:\\"), subfolders(fixture_path(L"C:\\"), {L"Users"}));
+		reveal.listed(fixture_path(L"C:\\Users"), subfolders(fixture_path(L"C:\\Users"), {L"Public", L"zac"}));
+		reveal.listed(fixture_path(L"C:\\Users\\zac"),
+		              subfolders(fixture_path(L"C:\\Users\\zac"), {L"Music", L"Pictures"}));
 		reporter.check(
-			requests == std::vector<std::filesystem::path>{L"C:\\", L"C:\\Users", L"C:\\Users\\zac"} &&
-				!reveal.revealing() && reveal.selected_path() == std::filesystem::path(L"C:\\Users\\zac\\Pictures") &&
+			requests == std::vector<std::filesystem::path>{fixture_path(L"C:\\"), fixture_path(L"C:\\Users"),
+		                                                   fixture_path(L"C:\\Users\\zac")} &&
+				!reveal.revealing() && reveal.selected_path() == fixture_path(L"C:\\Users\\zac\\Pictures") &&
 				reveal.selected_row() == 5,
-			L"revealing lists and opens each folder above, then selects without regard to case or a final separator");
+			L"revealing lists and opens each folder above, then selects it whatever its final separator and, where "
+			L"names ignore case, its case");
 		reveal.set_roots(drives());
-		reveal.listed(L"C:\\", subfolders(L"C:\\", {L"Users"}));
-		reveal.listed(L"C:\\Users", subfolders(L"C:\\Users", {L"zac"}));
-		reveal.listed(L"C:\\Users\\zac", subfolders(L"C:\\Users\\zac", {L"Pictures"}));
-		reporter.check(reveal.selected_path() == std::filesystem::path(L"C:\\Users\\zac\\Pictures"),
+		reveal.listed(fixture_path(L"C:\\"), subfolders(fixture_path(L"C:\\"), {L"Users"}));
+		reveal.listed(fixture_path(L"C:\\Users"), subfolders(fixture_path(L"C:\\Users"), {L"zac"}));
+		reveal.listed(fixture_path(L"C:\\Users\\zac"), subfolders(fixture_path(L"C:\\Users\\zac"), {L"Pictures"}));
+		reporter.check(reveal.selected_path() == fixture_path(L"C:\\Users\\zac\\Pictures"),
 		               L"the drives listed again show the selected folder again");
-		reveal.reveal(L"C:\\Users\\zac\\AppData");
+		reveal.reveal(fixture_path(L"C:\\Users\\zac\\AppData"));
 		reporter.check(!reveal.revealing() && !reveal.selected_row(), L"a folder the tree cannot show selects nothing");
-		reveal.reveal(L"\\\\server\\share\\photos");
+		reveal.reveal(fixture_path(L"\\\\server\\share\\photos"));
 		reporter.check(!reveal.revealing() && !reveal.selected_row(), L"a folder under no drive selects nothing");
-		reveal.reveal(L"D:\\Photos");
+		reveal.reveal(fixture_path(L"D:\\Photos"));
 		reveal.select(0);
-		reveal.listed(L"D:\\", subfolders(L"D:\\", {L"Photos"}));
+		reveal.listed(fixture_path(L"D:\\"), subfolders(fixture_path(L"D:\\"), {L"Photos"}));
 		reporter.check(!reveal.revealing() && reveal.selected_row() == 0,
 		               L"choosing a folder stops a reveal still waiting for a listing");
 	}
@@ -149,37 +165,36 @@ namespace iw::tests
 		const int row = view->row_height();
 		reporter.check(row == 22, L"a row holds a line of text or a 16-pixel glyph with room around it");
 		view->on_key(::platform::keys::DOWN, {});
-		reporter.check(chosen == std::vector<std::filesystem::path>{L"C:\\"}, L"a key that selects reports the folder");
+		reporter.check(chosen == std::vector<std::filesystem::path>{fixture_path(L"C:\\")},
+		               L"a key that selects reports the folder");
 		view->on_key(::platform::keys::RIGHT, {});
-		reporter.check(wanted == std::vector<std::filesystem::path>{L"C:\\"} && chosen.size() == 1,
+		reporter.check(wanted == std::vector<std::filesystem::path>{fixture_path(L"C:\\")} && chosen.size() == 1,
 		               L"opening a folder asks for its subfolders and reports nothing");
-		view->listed(L"C:\\", subfolders(L"C:\\", {L"Alpha", L"Beta", L"Gamma", L"Delta"}));
+		view->listed(fixture_path(L"C:\\"), subfolders(fixture_path(L"C:\\"), {L"Alpha", L"Beta", L"Gamma", L"Delta"}));
 		const auto middle = [row](const int index)
 		{
 			return 4 + index * row + row / 2;
 		};
-		view->on_mouse_down({100, middle(1)}, {});
-		reporter.check(chosen.back() == std::filesystem::path(L"C:\\Alpha"), L"a click on a row selects its folder");
-		view->on_mouse_down({10, middle(0)}, {});
-		reporter.check(view->model().rows().size() == 2 && chosen.back() == std::filesystem::path(L"C:\\"),
+		view->on_pointer_down({.loc = {100, middle(1)}});
+		reporter.check(chosen.back() == fixture_path(L"C:\\Alpha"), L"a click on a row selects its folder");
+		view->on_pointer_down({.loc = {10, middle(0)}});
+		reporter.check(view->model().rows().size() == 2 && chosen.back() == fixture_path(L"C:\\"),
 		               L"a click on an expander closes the folder, and the selection it hid moves up to it");
 		const auto reports = chosen.size();
-		view->on_double_click({100, middle(0)}, {});
+		view->on_double_click({.loc = {100, middle(0)}});
 		reporter.check(view->model().rows().size() == 6 && chosen.size() == reports && wanted.size() == 1,
 		               L"a double-click on a folder opens it");
-		reporter.check(view->folder_at({100, middle(2)}) == std::filesystem::path(L"C:\\Beta") &&
-		                   !view->folder_at({100, 2}),
+		reporter.check(view->folder_at({100, middle(2)}) == fixture_path(L"C:\\Beta") && !view->folder_at({100, 2}),
 		               L"a point finds the folder drawn there, and none above the first");
-		reporter.check(view->on_wheel({50, 30}, -120, {}) && view->scroll_offset().y == 3 * row,
+		reporter.check(view->on_wheel({.loc = {50, 30}, .delta = -120}) && view->scroll_offset().y == 3 * row,
 		               L"a wheel notch scrolls three rows");
 		view->on_key(::platform::keys::END, {});
-		reporter.check(chosen.back() == std::filesystem::path(L"D:\\") &&
-		                   view->scroll_offset().y == 4 + 6 * row + 4 - 60,
+		reporter.check(chosen.back() == fixture_path(L"D:\\") && view->scroll_offset().y == 4 + 6 * row + 4 - 60,
 		               L"End selects the last folder and scrolls it into view");
 		view->on_key(::platform::keys::HOME, {});
 		reporter.check(view->scroll_offset().y == 0, L"Home scrolls back to the top");
 		const auto before = chosen.size();
-		view->reveal(L"c:\\beta");
+		view->reveal(fixture_path(::core::case_insensitive_path_identity ? L"c:\\beta" : L"C:\\Beta"));
 		const int offset = 4 + 3 * row + 4 - 60;
 		reporter.check(chosen.size() == before && view->model().selected_row() == 2 &&
 		                   view->scroll_offset().y == offset,
@@ -190,7 +205,7 @@ namespace iw::tests
 		{
 			return ::core::recti{0, 4 + index * row - offset, 200, 4 + (index + 1) * row - offset};
 		};
-		const auto highlight = platform::system_color(platform::SystemColor::highlight);
+		const auto highlight = theme::color_of(theme::Role::highlight);
 		::ui::test::recording_draw_context draw({0, 0, 200, 60});
 		const auto filled = [&draw](const ::core::recti rect, const color expected)
 		{
@@ -198,38 +213,35 @@ namespace iw::tests
 			{ return fill.rect == rect && same_colour(fill.color, expected); });
 		};
 		view->paint(draw, true);
-		reporter.check(filled(line(2), highlight) && draw.drawn_text() == "C:AlphaBetaGamma" &&
-		                   draw.polylines.size() == 4,
+		reporter.check(filled(line(2), highlight) && labels(draw) == "C:AlphaBetaGamma" && draw.polylines.size() == 4,
 		               L"the focused tree draws its selection and the label and expander of each folder in view");
-		const auto glyphAt = [&draw, &line, row](const size_t index, const int depth)
+		const auto symbols = glyphs(draw);
+		const auto glyphAt = [&symbols, &line, row](const size_t index, const int depth)
 		{
 			const int x = 4 + depth * 16 + 16;
 			const int middle = line(static_cast<int>(index)).top + row / 2;
-			return index < draw.textures.size() && draw.textures[index].texture &&
-			       draw.textures[index].bounds == ::core::recti{x, middle - 8, x + 16, middle + 8};
+			if (index >= symbols.size()) return false;
+			const auto& bounds = symbols[index].clip;
+			return bounds.left >= x && bounds.right <= x + 16 && bounds.top >= middle - 8 && bounds.bottom <= middle + 8;
 		};
-		reporter.check(draw.textures.size() == 4 && glyphAt(0, 0) && glyphAt(1, 1) && glyphAt(3, 1) &&
-		                   draw.textures[1].texture == draw.textures[3].texture &&
-		                   draw.textures[0].texture != draw.textures[1].texture,
-		               L"each folder carries a glyph beside its expander, a drive its own");
-		const auto glyph = draw.textures.size() > 1 && draw.textures[1].texture ? draw.textures[1].texture->surface
-		                                                                        : ::core::const_surface_ptr{};
-		const auto centre = glyph && glyph->dimensions() == ::core::sizei{16, 16} ? surface_pixel(*glyph, 8, 8)
-		                                                                          : color{};
-		reporter.check(centre.r > 180 && centre.g > 120 && centre.b < 100 && centre.a == 255,
-		               L"the folder glyph is the application's folder picture scaled to its row");
-		reporter.check(glyph && surface_pixel(*glyph, 0, 0) == color{0, 0, 0, 0},
-		               L"the folder icon's corners remain transparent after scaling, including on dark backgrounds");
+		const auto folderGlyph = ::ui::icon_to_utf8(icon_index::folder);
+		reporter.check(symbols.size() == 4 && glyphAt(0, 0) && glyphAt(1, 1) && glyphAt(3, 1) &&
+		                   symbols[0].text == ::ui::icon_to_utf8(icon_index::hard_drive) &&
+		                   symbols[1].text == folderGlyph && symbols[3].text == folderGlyph,
+		               L"each folder carries a symbol beside its expander, a drive its own");
+		reporter.check(symbols.size() == 4 && same_colour(symbols[2].color, theme::color_of(theme::Role::highlightText)) &&
+		                   same_colour(symbols[1].color, theme::color_of(theme::Role::windowText)),
+		               L"the selected folder's symbol is drawn in the selection's text colour, the others in the text's");
 
 		draw.reset();
-		view->on_mouse_move({100, line(1).top + row / 2}, false);
+		view->on_pointer_move({.loc = {100, line(1).top + row / 2}});
 		view->paint(draw, false);
-		const auto quietSelection = platform::system_color(platform::SystemColor::checked);
-		const auto hover = platform::system_color(platform::SystemColor::hover);
+		const auto quietSelection = theme::color_of(theme::Role::checked);
+		const auto hover = theme::color_of(theme::Role::hover);
 		reporter.check(filled(line(2), quietSelection) && !filled(line(2), highlight) && filled(line(1), hover),
 		               L"a tree without the keyboard shows its selection quietly, and the row under the pointer");
 		draw.reset();
-		view->on_mouse_leave();
+		view->on_pointer_leave({});
 		view->paint(draw, false);
 		reporter.check(!filled(line(1), hover), L"the pointer leaving the tree clears its row");
 
@@ -240,15 +252,14 @@ namespace iw::tests
 		manager->keyboard_focus(true);
 		reporter.check(manager->focus(view) && view->has_focus(), L"the tree takes the keyboard its frame gives it");
 		manager->key_down(::platform::keys::UP, {});
-		reporter.check(chosen.back() == std::filesystem::path(L"C:\\Alpha"),
-		               L"the frame's keys reach the focused tree");
+		reporter.check(chosen.back() == fixture_path(L"C:\\Alpha"), L"the frame's keys reach the focused tree");
 		manager->detach();
 		const auto narrow = std::make_shared<folders::FolderTreeView>(folders::FolderTreeView::Events{});
-		narrow->set_roots({{L"C:\\", L"A very long drive label", true}});
+		narrow->set_roots({{fixture_path(L"C:\\"), L"A very long drive label", true}});
 		narrow->layout(measure, {0, 0, 120, 40});
 		::ui::test::fake_draw_context clipped({0, 0, 120, 40});
 		narrow->paint(clipped, false);
-		reporter.check(clipped.drawn_text() == "A very...", L"a label too wide for the tree ends in an ellipsis");
+		reporter.check(labels(clipped) == "A very...", L"a label too wide for the tree ends in an ellipsis");
 	}
 
 	template <class Reporter> void test_folder_tree(Reporter& reporter)

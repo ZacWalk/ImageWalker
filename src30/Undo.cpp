@@ -6,7 +6,7 @@
 #include "DesktopServices.h"
 #include "Files.h"
 #include "Paths.h"
-#include "Platform.h"
+#include "DiagnosticLog.h"
 
 #include <algorithm>
 #include <array>
@@ -49,7 +49,7 @@ namespace iw::undo
 		{
 			bool operator()(const std::filesystem::path& a, const std::filesystem::path& b) const
 			{
-				return paths::icompare(a.native(), b.native()) < 0;
+				return paths::compare_native(a.native(), b.native()) < 0;
 			}
 		};
 
@@ -58,32 +58,24 @@ namespace iw::undo
 			std::filesystem::path relative;
 			files::FileSnapshot snapshot;
 			std::array<unsigned char, 32> digest{};
-			std::wstring actualName;
+			std::wstring actualName{};
 			bool operator==(const Member&) const = default;
 		};
 		using Fingerprint = std::vector<Member>;
 
 		std::filesystem::path absolute_path(const std::filesystem::path& path)
 		{
-			auto text = path.native();
-			if (text.empty()) fail("An undo path is empty.");
-			// MSVC decomposes \\?\C:\... at the device prefix, not the drive root. Use
-			// DOS/UNC syntax for lexical operations; native_path restores long-path syntax for I/O.
-			if (text.size() >= 8 && paths::iequals(std::wstring_view(text).substr(0, 8), LR"(\\?\UNC\)"))
-				text = LR"(\\)" + text.substr(8);
-			else if (text.starts_with(LR"(\\?\)") && text.size() >= 7 && text[5] == L':' && text[6] == L'\\' &&
-			         ((text[4] >= L'A' && text[4] <= L'Z') || (text[4] >= L'a' && text[4] <= L'z')))
-				text.erase(0, 4);
-			else if (text.starts_with(LR"(\\?\)") || text.starts_with(LR"(\\.\)"))
-				fail("Undo requires a drive or UNC file path, not a device namespace.");
-			return std::filesystem::absolute(std::filesystem::path(text)).lexically_normal();
+			if (path.empty()) fail("An undo path is empty.");
+			const auto lexical = paths::lexical(path);
+			if (lexical.empty()) fail("Undo requires a drive or UNC file path, not a device namespace.");
+			return std::filesystem::absolute(lexical).lexically_normal();
 		}
 
 		void no_links(const std::filesystem::path& path)
 		{
 			const auto absolute = absolute_path(path);
 			auto root = absolute.root_path();
-			if (absolute.root_name().native().starts_with(LR"(\\)"))
+			if (absolute.root_name().wstring().starts_with(LR"(\\)"))
 			{
 				const auto relative = absolute.relative_path();
 				if (relative.empty()) fail("An undo UNC path does not name a share.");
@@ -126,7 +118,7 @@ namespace iw::undo
 				const auto expectedName = logicalRoot.filename().wstring();
 				for (const auto& entry : entries.files)
 				{
-					const auto candidate = ::platform::utf8_to_utf16(entry.name.sv());
+					const auto candidate = desktop::wide(entry.name.sv());
 					if (paths::iequals(candidate, expectedName))
 					{
 						result.front().actualName = candidate;
@@ -135,7 +127,7 @@ namespace iw::undo
 				}
 				for (const auto& entry : entries.folders)
 				{
-					const auto candidate = ::platform::utf8_to_utf16(entry.name.sv());
+					const auto candidate = desktop::wide(entry.name.sv());
 					if (paths::iequals(candidate, expectedName))
 					{
 						result.front().actualName = candidate;
@@ -463,7 +455,7 @@ namespace iw::undo
 		if (!state_->finished && state_->started)
 		{
 			std::wstring error;
-			if (!finish(error)) platform::write_diagnostic(L"Undo: " + error + L"\n");
+			if (!finish(error)) diagnostics::write(L"Undo: " + error + L"\n");
 		}
 	}
 
@@ -1029,7 +1021,7 @@ namespace iw::undo
 	{
 		std::call_once(liveHistoryInitialization, []
 		{
-			auto value = std::make_unique<History>(platform::module_folder() / L"imagewalker30.undo");
+			auto value = std::make_unique<History>(paths::module_folder() / L"imagewalker30.undo");
 			History* expected = nullptr;
 			if (!configuredHistory.compare_exchange_strong(expected, value.get()))
 				fail("An explicit undo history is already installed; refusing to initialize live storage.");

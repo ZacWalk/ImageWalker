@@ -1,5 +1,5 @@
 $script:DDHome = $PSScriptRoot
-$script:DDVersion = '0.2.5'
+$script:DDVersion = '0.3.0'
 
 # Authoritative runtime inventory. Copy-DDRuntime, Invoke-DD, tools/prepare.ps1,
 # tools/package.ps1 and bootstrap.ps1 all derive their file lists from these.
@@ -22,11 +22,8 @@ function Stop-DD([string]$Message, [int]$Code = 2) {
     throw $exception
 }
 
-# Every build and test step logs to %TEMP%\dd-logs, every test run leaves a JUnit
-# report in %TEMP%, and every launch leaves its output in %TEMP%\dd-launch. Nothing
-# removed them, so a busy machine collected thousands; the first call in each
-# process clears those older than two weeks. On Windows a launched app that still
-# holds its log open keeps it: the delete fails quietly.
+# Build and test steps log to %TEMP%\dd-logs, and tests leave a JUnit report in
+# %TEMP%. The first call in each process clears files older than two weeks.
 function Get-DDLogDirectory {
     $temp = [IO.Path]::GetTempPath()
     $directory = Join-Path $temp 'dd-logs'
@@ -35,7 +32,6 @@ function Get-DDLogDirectory {
         $script:DDLogsPruned = $true
         $cutoff = [DateTime]::UtcNow.AddDays(-14)
         $stale = @(Get-ChildItem -LiteralPath $directory -Filter '*.log' -File -ErrorAction SilentlyContinue) +
-            @(Get-ChildItem -LiteralPath (Join-Path $temp 'dd-launch') -Filter '*.log' -File -ErrorAction SilentlyContinue) +
             @(Get-ChildItem -LiteralPath $temp -Filter 'dd-ctest-*.xml' -File -ErrorAction SilentlyContinue)
         foreach ($file in $stale) {
             if ($file.LastWriteTimeUtc -lt $cutoff) { Remove-Item -LiteralPath $file.FullName -Force -ErrorAction SilentlyContinue }
@@ -91,7 +87,7 @@ function Assert-DDOptions($Options, [string[]]$Allowed, [int]$MaximumWords = 1) 
         }
     }
     if ($Options.words.Count -gt $MaximumWords) { Stop-DD 'Too many arguments. Run dd help.' }
-    if ($Options.forwarded.Count -and $Options.words[0] -notin @('run','launch')) { Stop-DD 'Only run and launch accept arguments after --.' }
+    if ($Options.forwarded.Count -and $Options.words[0] -ne 'run') { Stop-DD 'Only run accepts arguments after --.' }
 }
 
 function Get-DDPlatform {
@@ -219,7 +215,7 @@ function Read-DDManifestModel([string]$Root, [string]$Path) {
 }
 
 function Get-DDBuiltinCommands {
-    return @('help', 'init', 'toolchain', 'doctor', 'dep', 'build', 'test', 'run', 'launch', 'clean', 'ide', 'fmt', 'env', 'self-update', 'adopt', 'mcp', 'commands', 'targets')
+    return @('help', 'init', 'toolchain', 'doctor', 'dep', 'build', 'test', 'run', 'clean', 'ide', 'fmt', 'env', 'self-update', 'adopt', 'mcp', 'commands', 'targets')
 }
 
 function Assert-DDPlatforms($Platforms) {
@@ -371,10 +367,11 @@ function Invoke-DDProcess([string]$Tool, [string[]]$ToolArgs, [string]$Directory
         }
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()
+        $waitMilliseconds = if ($Timeout -eq 0) { [Threading.Timeout]::Infinite } else { $Timeout * 1000 }
         if ($PSBoundParameters.ContainsKey('InputJson')) {
             try {
                 $write = $process.StandardInput.WriteLineAsync($InputJson)
-                if (-not $write.Wait($Timeout * 1000)) { Stop-DD "$Tool did not accept its request within $Timeout seconds." 1 }
+                if (-not $write.Wait($waitMilliseconds)) { Stop-DD "$Tool did not accept its request within $Timeout seconds." 1 }
             }
             catch {
                 if (-not $process.HasExited) { $process.Kill($true); $process.WaitForExit() }
@@ -382,8 +379,23 @@ function Invoke-DDProcess([string]$Tool, [string[]]$ToolArgs, [string]$Directory
             }
         }
         $process.StandardInput.Close()
-        $timedOut = -not $process.WaitForExit($Timeout * 1000)
-        if ($timedOut) { $process.Kill($true); $process.WaitForExit() }
+        $timedOut = $false
+        if ($Timeout -eq 0) {
+            # Return to PowerShell regularly so Ctrl+C can interrupt an unbounded run.
+            try {
+                while (-not $process.WaitForExit(100)) {}
+            }
+            finally {
+                if (-not $process.HasExited) {
+                    try { $process.Kill($true); $process.WaitForExit() }
+                    catch [InvalidOperationException] { if (-not $process.HasExited) { throw } }
+                }
+            }
+        }
+        else {
+            $timedOut = -not $process.WaitForExit($waitMilliseconds)
+            if ($timedOut) { $process.Kill($true); $process.WaitForExit() }
+        }
         $output = $stdout.GetAwaiter().GetResult()
         $errorOutput = $stderr.GetAwaiter().GetResult()
         $logPath = $null
@@ -599,7 +611,7 @@ function Invoke-DDCommand($Options) {
                 if ($entry.Count -ne 1) { Stop-DD "No project command named $name. Use dd help for built-ins or dd commands." }
                 return $entry[0]
             }
-            return @{ version = $script:DDVersion; commands = @('init --type gui|cli|library [--name NAME]', 'toolchain [--yes]', 'doctor', 'dep list|install|update', 'build [debug|release|both] [--app ID,ID]', 'test [--app ID,ID] [--label REGEX] [--name REGEX]', 'run [TARGET] [--timeout SECONDS] -- ARGS', 'launch [TARGET] -- ARGS', 'targets', 'commands', 'help NAME', 'clean [debug|release|both] [--yes]', 'ide [--yes] [--mcp]', 'fmt [--dry-run]', 'env', 'self-update [--version vX.Y.Z] [--yes]', 'adopt --dry-run', 'mcp [--allow-execution]'); options = @('--json', '--project PATH', '--non-interactive'); repository = 'https://github.com/ZacWalk/dd' }
+            return @{ version = $script:DDVersion; commands = @('init --type gui|cli|library [--name NAME]', 'toolchain [--yes]', 'doctor', 'dep list|install|update', 'build [debug|release|both] [--app ID,ID]', 'test [--app ID,ID] [--label REGEX] [--name REGEX]', 'run [TARGET] [--timeout SECONDS] -- ARGS', 'targets', 'commands', 'help NAME', 'clean [debug|release|both] [--yes]', 'ide [--yes] [--mcp]', 'fmt [--dry-run]', 'env', 'self-update [--version vX.Y.Z] [--yes]', 'adopt --dry-run', 'mcp [--allow-execution]'); options = @('--json', '--project PATH', '--non-interactive'); repository = 'https://github.com/ZacWalk/dd' }
         }
         'commands' {
             Assert-DDOptions $Options @()
@@ -617,11 +629,11 @@ function Invoke-DDCommand($Options) {
         }
         'init' { Assert-DDOptions $Options @('type', 'name', 'dry-run'); return New-DDProject $Options $root }
         'doctor' { Assert-DDOptions $Options @(); $result = Get-DDDoctor $root; if (-not $result.ready) { $script:DDExitCode = 3 }; return $result }
-        { $_ -in @('build', 'test', 'run', 'launch') } {
+        { $_ -in @('build', 'test', 'run') } {
             Assert-DDOptions $Options @('jobs', 'target', 'timeout', 'app', 'label', 'name') 2
             if (($Options.label -or $Options.name) -and $command -ne 'test') { Stop-DD '--label/--name apply only to test.' }
-            if ($Options.app -and $command -notin @('build','test')) { Stop-DD '--app applies to build/test; run/launch take a positional app ID.' }
-            if ($Options.timeout -and ($command -ne 'run' -or $Options.timeout -notmatch '^[1-9][0-9]{0,3}$')) { Stop-DD '--timeout applies to run and must be 1..9999 seconds.' }
+            if ($Options.app -and $command -notin @('build','test')) { Stop-DD '--app applies to build/test; run takes a positional app ID.' }
+            if ($Options.ContainsKey('timeout') -and ($command -ne 'run' -or $Options.timeout -notmatch '^[1-9][0-9]{0,3}$')) { Stop-DD '--timeout applies to run and must be 1..9999 seconds.' }
             $root = Find-DDProject $root
             $manifest = Read-DDManifest $root -ForBuild
             $configs = @('release', 'debug')
@@ -643,7 +655,7 @@ function Invoke-DDCommand($Options) {
                 if ($command -eq 'test' -and @($applications | Where-Object { -not $_['test-label'] }).Count) { Stop-DD 'Selected apps must declare test-label.' }
                 if ($command -eq 'test') { $targets = @() }
             }
-            if ($command -in @('run','launch')) {
+            if ($command -eq 'run') {
                 $selected = @(Select-DDRunTarget $manifest $Options)
                 $targets = @([string]$selected[0]['cmake-target'])
                 $configs = @('release')
@@ -675,10 +687,9 @@ function Invoke-DDCommand($Options) {
                 $script:DDPartial = @{ results = $results.ToArray() }
                 Stop-DD ($failures -join "`n") 1
             }
-            if ($command -in @('run','launch')) {
+            if ($command -eq 'run') {
                 $binary = Get-DDPath $root (Expand-DDTargetPath $selected[0]['release-path'] (Get-DDPlatform))
-                if ($command -eq 'launch') { return Start-DDApplication $binary $Options.forwarded $root }
-                $timeout = if ($Options.timeout -match '^[1-9][0-9]{0,3}$') { [int]$Options.timeout } elseif ($Options.timeout) { Stop-DD '--timeout must be 1..9999 seconds.' } else { 120 }
+                $timeout = if ($Options.ContainsKey('timeout')) { [int]$Options.timeout } else { 0 }
                 $run = Invoke-DDProcess $binary $Options.forwarded $root $timeout -AllowFailure -Log
                 $script:DDExitCode = $run.exitCode
                 if ($run.exitCode -and $null -ne $script:DDErrors) { $script:DDErrors.Add("$($selected[0].id) exited with code $($run.exitCode). Log: $($run.log)") }

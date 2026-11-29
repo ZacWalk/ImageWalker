@@ -337,7 +337,7 @@ IW_TEST(NativePackedPixelsMaskEachFiveBitChannel)
 		const BYTE pixel[] = {static_cast<BYTE>(value), static_cast<BYTE>(value >> 8), 0, 0};
 		const libfiles::pixel_rows rows{1, 1, libfiles::document_storage::bgr555, 4, false, pixel, {}, {}};
 		std::uint32_t color{};
-		libfiles::copy_bgra(rows, {&color, 1}, 1, false);
+		IW_CHECK(static_cast<bool>(libfiles::copy_bgra(rows, {&color, 1}, 1, false)));
 		IW_CHECK_EQ((color >> 16) & 255, ((value >> 10) & 31) << 3);
 		IW_CHECK_EQ((color >> 8) & 255, ((value >> 5) & 31) << 3);
 		IW_CHECK_EQ(color & 255, (value & 31) << 3);
@@ -823,7 +823,8 @@ namespace
 	{
 		auto bgra = rgba;
 		for (size_t i = 0; i < bgra.size(); i += 4) std::swap(bgra[i], bgra[i + 2]);
-		auto encoded = libfiles::encode_document({bgra.data(), width * 4, width, height, libfiles::pixel_format::bgra8},
+		auto encoded = libfiles::encode_document({bgra.data(), static_cast<std::ptrdiff_t>(width) * 4, static_cast<int>(width),
+		                                          static_cast<int>(height), libfiles::pixel_format::bgra8},
 		                                         libfiles::image_format::png);
 		IW_CHECK(encoded.success);
 		return std::move(encoded.data);

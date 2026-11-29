@@ -9,14 +9,21 @@
 #include <libfiles/scan.h>
 #include <libfiles/xmp.h>
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
 #include <stdexcept>
 #include <tiffio.h>
-#include <iw/imaging/detail/PlatformFileStream.h>
+#include <iw/imaging/detail/FileStream.h>
+#ifdef _WIN32
 #include "iw/testrunner.h"
+#else
+#include "linux-testrunner.h"
+#include <unistd.h>
+#endif
 
 IW_TEST(QuarterTurnsPreserveEveryPixelAndAlpha)
 {
@@ -58,6 +65,7 @@ namespace
 	struct TemporaryImage
 	{
 		std::filesystem::path path;
+#ifdef _WIN32
 		TemporaryImage()
 		{
 			wchar_t directory[MAX_PATH]{}, name[MAX_PATH]{};
@@ -66,6 +74,21 @@ namespace
 			path = name;
 		}
 		~TemporaryImage() { IW_CHECK(DeleteFileW(path.c_str()) != FALSE); }
+#else
+		TemporaryImage()
+		{
+			auto name = (std::filesystem::temp_directory_path() / "iwlXXXXXX").string();
+			const int file = mkstemp(name.data());
+			if (file < 0) throw std::runtime_error("Could not create the test image.");
+			close(file);
+			path = name;
+		}
+		~TemporaryImage()
+		{
+			std::error_code error;
+			IW_CHECK(std::filesystem::remove(path, error));
+		}
+#endif
 
 		iw::imaging::OperationResult encode(const iw::imaging::PixelImage& image,
 		                                   const iw::imaging::ImageSaveFormat format,
@@ -79,6 +102,15 @@ namespace
 			});
 		}
 	};
+
+	TIFF* create_tiff(const std::filesystem::path& path)
+	{
+#ifdef _WIN32
+		return TIFFOpenW(path.c_str(), "w");
+#else
+		return TIFFOpen(path.c_str(), "w");
+#endif
+	}
 }
 
 IW_TEST(StandaloneCodecsRetainAlphaAndNativeMetadataWithoutAnApplication)
@@ -126,22 +158,23 @@ IW_TEST(ScannedMetadataSurvivesWithoutANativeDocumentDecoder)
 	libfiles::xmp::meta packet;
 	packet.set_property_int(libfiles::xmp::ns::tiff, "Orientation", 6);
 	const auto xmp = packet.serialize();
+	IW_CHECK(xmp.has_value());
 	std::vector<std::uint8_t> profile(128);
 	profile[3] = 128;
 	std::copy_n("CMYK", 4, profile.begin() + 16);
 	libfiles::embedded_metadata metadata;
 	metadata.exif = exif;
-	metadata.xmp = {reinterpret_cast<const std::uint8_t*>(xmp.data()), xmp.size()};
+	metadata.xmp = {reinterpret_cast<const std::uint8_t*>(xmp->data()), xmp->size()};
 	metadata.icc = profile;
 	libfiles::webp_options webp;
 	webp.lossless = true;
-	const auto encoded = libfiles::encode_webp(view, 1, metadata, webp);
-	IW_CHECK(!encoded.data.empty());
+	const auto encoded = libfiles::encode_webp(view, metadata, webp);
+	IW_CHECK(encoded.has_value() && !encoded->data.empty());
 	TemporaryImage source;
 	{
 		std::ofstream output(source.path, std::ios::binary);
-		output.write(reinterpret_cast<const char*>(encoded.data.data()),
-		             static_cast<std::streamsize>(encoded.data.size()));
+		output.write(reinterpret_cast<const char*>(encoded->data.data()),
+		             static_cast<std::streamsize>(encoded->data.size()));
 		output.close();
 		IW_CHECK(static_cast<bool>(output));
 	}
@@ -156,8 +189,10 @@ IW_TEST(ScannedMetadataSurvivesWithoutANativeDocumentDecoder)
 		                                               options);
 		IW_CHECK(static_cast<bool>(saved));
 		IW_CHECK(!saved.warnings.empty());
-		iw::imaging::PlatformFileStream stream(destination.path);
-		libfiles::reader input(stream);
+		const auto stream = iw::imaging::open_file_stream(destination.path);
+		IW_CHECK(stream != nullptr);
+		if (!stream) continue;
+		libfiles::reader input(*stream);
 		const auto scanned = libfiles::scan(input);
 		IW_CHECK(scanned.metadata.icc.empty());
 		if (carry == iw::imaging::CarryMetadata::profile)
@@ -184,8 +219,11 @@ IW_TEST(RasterJpegSavesCarryOpaqueSourceMarkersOnlyWhenRequested)
 {
 	const iw::imaging::PixelImage image{2, 2, {0xff112233, 0xff445566, 0xff778899, 0xffabcdef}, 2, 2};
 	libfiles::jpeg_encoder encoder;
-	auto bytes = encoder.encode(2, 2, reinterpret_cast<const std::uint8_t*>(image.pixels.data()),
-	                            2 * sizeof(std::uint32_t), 1, {}, {});
+	const libfiles::image_view view{reinterpret_cast<const std::uint8_t*>(image.pixels.data()),
+	                                2 * sizeof(std::uint32_t), 2, 2};
+	auto encoded = encoder.encode(view, {}, {});
+	IW_CHECK(encoded.has_value());
+	auto bytes = std::move(encoded->data);
 	IW_CHECK(bytes.size() > 2);
 	if (bytes.size() <= 2) return;
 	const std::vector<std::uint8_t> opaque{0xff, 0xef, 0, 8, 'o', 'p', 'a', 'q', 'u', 'e'};
@@ -206,8 +244,10 @@ IW_TEST(RasterJpegSavesCarryOpaqueSourceMarkersOnlyWhenRequested)
 		const auto saved = destination.encode(image, iw::imaging::ImageSaveFormat::jpeg,
 		                                               options);
 		IW_CHECK(static_cast<bool>(saved));
-		iw::imaging::PlatformFileStream stream(destination.path);
-		libfiles::reader input(stream);
+		const auto stream = iw::imaging::open_file_stream(destination.path);
+		IW_CHECK(stream != nullptr);
+		if (!stream) continue;
+		libfiles::reader input(*stream);
 		const auto header = libfiles::read_jpeg_header(input);
 		const auto marker = std::search(header.begin(), header.end(), opaque.begin(), opaque.end());
 		IW_CHECK((marker != header.end()) == (carry == iw::imaging::CarryMetadata::all));
@@ -290,7 +330,7 @@ IW_TEST(DocumentPreviewSupportDoesNotAdvertiseAnEditablePhoto)
 IW_TEST(TiledTiffDecodingRetainsTheRasterRatherThanReturningABlankPage)
 {
 	TemporaryImage file;
-	std::unique_ptr<TIFF, decltype(&TIFFClose)> encoded(TIFFOpenW(file.path.c_str(), "w"), TIFFClose);
+	std::unique_ptr<TIFF, decltype(&TIFFClose)> encoded(create_tiff(file.path), TIFFClose);
 	IW_CHECK(encoded != nullptr);
 	if (!encoded) return;
 	IW_CHECK(TIFFSetField(encoded.get(), TIFFTAG_IMAGEWIDTH, 19));
@@ -334,6 +374,117 @@ IW_TEST(TiledTiffDecodingRetainsTheRasterRatherThanReturningABlankPage)
 	}
 	IW_CHECK(retainedProfile);
 	IW_CHECK(!decoded.warnings.empty());
+}
+
+namespace
+{
+	// An RGB profile of colorants and sRGB's tone curve, as a display's is: Display P3's colorants, adapted to D50.
+	std::vector<std::uint8_t> display_p3_profile()
+	{
+		const auto put = [](std::vector<std::uint8_t>& out, const std::size_t value)
+		{
+			for (int shift = 24; shift >= 0; shift -= 8) out.push_back(static_cast<std::uint8_t>(value >> shift));
+		};
+		const auto fixed = [&put](std::vector<std::uint8_t>& out, const double value)
+		{ put(out, static_cast<std::uint32_t>(static_cast<std::int32_t>(std::lround(value * 65536.0)))); };
+		const auto xyz = [&put, &fixed](const double x, const double y, const double z)
+		{
+			std::vector<std::uint8_t> tag;
+			put(tag, 0x58595A20);
+			put(tag, 0);
+			fixed(tag, x);
+			fixed(tag, y);
+			fixed(tag, z);
+			return tag;
+		};
+		std::vector<std::uint8_t> curve;
+		put(curve, 0x70617261);
+		put(curve, 0);
+		put(curve, 0x00030000);
+		for (const double parameter : {2.4, 1 / 1.055, 0.055 / 1.055, 1 / 12.92, 0.04045}) fixed(curve, parameter);
+		const std::pair<std::uint32_t, std::vector<std::uint8_t>> tags[] = {
+			{0x77747074, xyz(0.9642, 1.0, 0.8249)},   {0x7258595A, xyz(0.5151, 0.2412, -0.0011)},
+			{0x6758595A, xyz(0.2920, 0.6922, 0.0419)}, {0x6258595A, xyz(0.1571, 0.0666, 0.7841)},
+			{0x72545243, curve},                      {0x67545243, curve},
+			{0x62545243, curve},
+		};
+		std::vector<std::uint8_t> profile;
+		put(profile, 0);
+		put(profile, 0);
+		put(profile, 0x04300000);
+		put(profile, 0x6D6E7472);
+		put(profile, 0x52474220);
+		put(profile, 0x58595A20);
+		profile.resize(36, 0);
+		put(profile, 0x61637370);
+		profile.resize(68, 0);
+		for (const double value : {0.9642, 1.0, 0.8249}) fixed(profile, value);
+		profile.resize(128, 0);
+		put(profile, std::size(tags));
+		auto offset = profile.size() + std::size(tags) * 12;
+		for (const auto& [signature, payload] : tags)
+		{
+			put(profile, signature);
+			put(profile, offset);
+			put(profile, payload.size());
+			offset += payload.size();
+		}
+		for (const auto& tag : tags) profile.insert(profile.end(), tag.second.begin(), tag.second.end());
+		std::vector<std::uint8_t> size;
+		put(size, profile.size());
+		std::copy(size.begin(), size.end(), profile.begin());
+		return profile;
+	}
+}
+
+IW_TEST(AWideGamutTiffIsShownInSrgbColoursAndEditedInItsOwn)
+{
+	TemporaryImage file;
+	{
+		std::unique_ptr<TIFF, decltype(&TIFFClose)> encoded(create_tiff(file.path), TIFFClose);
+		IW_CHECK(encoded != nullptr);
+		if (!encoded) return;
+		IW_CHECK(TIFFSetField(encoded.get(), TIFFTAG_IMAGEWIDTH, 4));
+		IW_CHECK(TIFFSetField(encoded.get(), TIFFTAG_IMAGELENGTH, 4));
+		IW_CHECK(TIFFSetField(encoded.get(), TIFFTAG_SAMPLESPERPIXEL, 3));
+		IW_CHECK(TIFFSetField(encoded.get(), TIFFTAG_BITSPERSAMPLE, 8));
+		IW_CHECK(TIFFSetField(encoded.get(), TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_RGB));
+		IW_CHECK(TIFFSetField(encoded.get(), TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG));
+		IW_CHECK(TIFFSetField(encoded.get(), TIFFTAG_ROWSPERSTRIP, 4));
+		const auto profile = display_p3_profile();
+		IW_CHECK(TIFFSetField(encoded.get(), TIFFTAG_ICCPROFILE, static_cast<std::uint32_t>(profile.size()),
+		                      profile.data()));
+		// Display P3's (187, 105, 62), which is sRGB's (200, 100, 50).
+		std::vector<std::uint8_t> strip(4 * 4 * 3);
+		for (size_t i = 0; i < strip.size(); i += 3)
+		{
+			strip[i] = 187;
+			strip[i + 1] = 105;
+			strip[i + 2] = 62;
+		}
+		IW_CHECK(TIFFWriteEncodedStrip(encoded.get(), 0, strip.data(), static_cast<tmsize_t>(strip.size())) ==
+		         static_cast<tmsize_t>(strip.size()));
+	}
+	const auto channels = [](const iw::imaging::DecodeResult& result)
+	{
+		const auto pixel = result.image.pixels.empty() ? 0u : result.image.pixels.front();
+		return std::array<int, 3>{static_cast<int>((pixel >> 16) & 0xff), static_cast<int>((pixel >> 8) & 0xff),
+		                          static_cast<int>(pixel & 0xff)};
+	};
+	const auto close_to = [](const std::array<int, 3>& a, const std::array<int, 3>& b)
+	{ return std::abs(a[0] - b[0]) <= 2 && std::abs(a[1] - b[1]) <= 2 && std::abs(a[2] - b[2]) <= 2; };
+	// The same colour, as sRGB states it and as the file's profile does.
+	constexpr std::array<int, 3> srgb{200, 100, 50};
+	constexpr std::array<int, 3> own_colours{187, 105, 62};
+	iw::imaging::DecodeOptions options;
+	options.mapToSrgb = true;
+	const auto shown = iw::imaging::decode(file.path, options);
+	IW_CHECK(static_cast<bool>(shown));
+	IW_CHECK(close_to(channels(shown), srgb));
+	options.mapToSrgb = false;
+	const auto own = iw::imaging::decode(file.path, options);
+	IW_CHECK(static_cast<bool>(own));
+	IW_CHECK(close_to(channels(own), own_colours));
 }
 
 namespace
@@ -471,8 +622,13 @@ IW_TEST(WebPAndWindowsCodecLoadersServeNativeDocuments)
 	icon.insert(icon.end(), encoded.begin(), encoded.end());
 	IW_CHECK(!iw::imaging::native_supports_extension(L".ico"));
 	const auto decoded = iw::imaging::decode_document(icon, L".ico");
-	IW_CHECK(static_cast<bool>(decoded));
-	if (decoded) IW_CHECK(iw::imaging::frame_pixels(decoded).pixels == source.pixels);
+	// An icon is the system's to decode, and where the system decodes none it is refused as unsupported.
+	if (iw::imaging::supports_extension(L".ico"))
+	{
+		IW_CHECK(static_cast<bool>(decoded));
+		if (decoded) IW_CHECK(iw::imaging::frame_pixels(decoded).pixels == source.pixels);
+	}
+	else IW_CHECK(decoded.error == iw::imaging::ImageError::unsupported);
 }
 
 IW_TEST(WebPDecodeBudgetsAndFailuresAreReportedBeforePublication)
@@ -597,7 +753,7 @@ IW_TEST(NativeStillDecodeDoesNotRetryARejectedImageInWindows)
 	IW_CHECK(refused.error == iw::imaging::ImageError::resource_limit && refused.image.pixels.empty());
 }
 
-IW_TEST(PlatformFileStreamKeepsReadingAfterSharedRename)
+IW_TEST(FileStreamKeepsReadingAfterSharedRename)
 {
 	TemporaryImage source;
 	const std::array<std::uint8_t, 4> original{10, 20, 30, 40};
@@ -608,16 +764,16 @@ IW_TEST(PlatformFileStreamKeepsReadingAfterSharedRename)
 	IW_CHECK(file->flush());
 	file.reset();
 
-	iw::imaging::PlatformFileStream reader(source.path);
-	IW_CHECK(reader.is_open());
-	if (!reader.is_open()) return;
+	const auto reader = iw::imaging::open_file_stream(source.path);
+	IW_CHECK(reader != nullptr);
+	if (!reader) return;
 	auto renamed = source.path;
 	renamed += L".shared";
 	const auto moved = platform::move_file(iw::imaging::desktop_file_path(source.path),
 	                                       iw::imaging::desktop_file_path(renamed), false);
 	IW_CHECK(!moved.failed());
 	std::array<std::uint8_t, 4> read{};
-	IW_CHECK_EQ(reader.read(0, read.data(), read.size()), read.size());
+	IW_CHECK_EQ(reader->read(0, read.data(), read.size()), read.size());
 	IW_CHECK(read == original);
 	IW_CHECK(!platform::move_file(iw::imaging::desktop_file_path(renamed), iw::imaging::desktop_file_path(source.path),
 	                              false)
@@ -653,7 +809,7 @@ IW_TEST(DamagedLaterTiffDirectoryKeepsTheCompletePages)
 {
 	TemporaryImage file;
 	{
-		std::unique_ptr<TIFF, decltype(&TIFFClose)> encoded(TIFFOpenW(file.path.c_str(), "w"), TIFFClose);
+		std::unique_ptr<TIFF, decltype(&TIFFClose)> encoded(create_tiff(file.path), TIFFClose);
 		IW_CHECK(encoded != nullptr);
 		if (!encoded) return;
 		IW_CHECK(TIFFSetField(encoded.get(), TIFFTAG_IMAGEWIDTH, 3));

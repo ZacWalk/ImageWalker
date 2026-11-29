@@ -10,7 +10,7 @@
 // the colour profile it carries, through libfiles' summary of the profile: the file read where libfiles
 // asks, a few blocks of it. ImageWalker 3.0 formats what it shows of them.
 
-#include <iw/imaging/detail/PlatformFileStream.h>
+#include <iw/imaging/detail/FileStream.h>
 #include <iw/imaging/Codec.h>
 
 #include <libfiles/icc.h>
@@ -20,23 +20,14 @@
 
 namespace iw::imaging
 {
-	inline libfiles::properties read_properties(const std::filesystem::path& path)
-	{
-		PlatformFileStream file(path);
-		if (!file.is_open()) return {};
-
-		libfiles::reader reader(file);
-		return libfiles::read_properties(reader);
-	}
-
 	inline std::optional<libfiles::icc_summary> read_colour_profile(const std::filesystem::path& path)
 	{
-		PlatformFileStream file(path);
-		if (!file.is_open()) return {};
+		const auto file = open_file_stream(path);
+		if (!file) return {};
 
 		try
 		{
-			libfiles::reader reader(file);
+			libfiles::reader reader(*file);
 			const auto scanned = libfiles::scan(reader);
 			return libfiles::summarize_icc(scanned.metadata.icc);
 		}

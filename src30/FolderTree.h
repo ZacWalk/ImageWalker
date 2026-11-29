@@ -10,7 +10,9 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <cstdint>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -126,17 +128,20 @@ namespace iw::folders
 		// The folder drawn at loc, in the control's own coordinates.
 		std::optional<std::filesystem::path> folder_at(core::pointi loc) const;
 		int row_height() const { return rowHeight_; }
+		// Where a row's folder is drawn now, after its expander, in the control's own coordinates: outside the view
+		// where it is scrolled away, until reveal_row scrolls it into view.
+		core::recti row_bounds(size_t row) const;
+		void reveal_row(size_t row) { ensure_visible(row); }
 
 		void on_placed(render::measure_context& mc) override;
 		void paint(render::draw_context& dc, bool focused) const override;
 		bool on_key(char32_t key, ::platform::key_state keys) override;
-		void on_mouse_down(core::pointi loc, ::platform::key_state keys) override;
-		void on_mouse_move(core::pointi loc, bool captured) override;
-		void on_double_click(core::pointi loc, ::platform::key_state keys) override;
-		void on_mouse_leave() override;
-		bool on_wheel(core::pointi loc, int delta, ::platform::key_state keys) override;
+		void on_pointer_down(const ::platform::pointer_event& e) override;
+		void on_pointer_move(const ::platform::pointer_event& e) override;
+		void on_double_click(const ::platform::pointer_event& e) override;
+		void on_pointer_leave(const ::platform::pointer_event& e) override;
+		bool on_wheel(const ::platform::wheel_event& e) override;
 		void scale_changed() override;
-		void dispatch_event(const ::ui::element_event& event) override;
 
 	private:
 		enum class Part
@@ -157,7 +162,6 @@ namespace iw::folders
 		void ensure_visible(size_t row);
 		Hit hit_test(core::pointi loc) const;
 		void report_if_changed(const std::optional<std::filesystem::path>& before);
-		const render::texture_ptr& glyph(render::draw_context& dc, bool drive) const;
 
 		FolderTreeModel model_;
 		Events events_;
@@ -168,7 +172,58 @@ namespace iw::folders
 		int iconSize_{16};
 		int padding_{4};
 		int hot_{-1};
-		mutable render::texture_ptr folderGlyph_;
-		mutable render::texture_ptr driveGlyph_;
+	};
+
+	// The folders a tree starts from: the drives on Windows; on Linux the home folder, then the mounted drives and the
+	// root last, so a folder is shown under the nearest of them.
+	std::vector<Folder> folder_roots();
+	// The folders in folder that are not hidden, in the order shown; none where it cannot be read.
+	std::optional<std::vector<Folder>> list_subfolders(const std::filesystem::path& folder, const std::stop_token& stop);
+
+	// The tree in a pane of its own beside the window's body: drives and folders listed off the UI thread, and files
+	// dropped on a folder handed to the window, which copies them there, or moves them with Shift.
+	class FolderPane final : public ::ui::frame_host, public std::enable_shared_from_this<FolderPane>
+	{
+	public:
+		struct Events
+		{
+			std::function<void(const std::filesystem::path&)> selected;
+			std::function<void(std::vector<std::filesystem::path> files, const std::filesystem::path& folder, bool move)>
+				dropped;
+		};
+
+		explicit FolderPane(Events events);
+		~FolderPane() override;
+		FolderPane(const FolderPane&) = delete;
+		FolderPane& operator=(const FolderPane&) = delete;
+
+		// Makes its pane in parent; false where there is none.
+		bool create(const ::ui::frame_ptr& parent);
+		const ::ui::frame_ptr& frame() const { return frame_; }
+		const std::shared_ptr<FolderTreeView>& view() const { return view_; }
+		// Selects path once it is shown, opening the folders above it.
+		void reveal(const std::filesystem::path& path);
+		// Lists the drives again; the folder selected is shown again under them.
+		void refresh();
+		bool has_focus() const;
+		void focus();
+
+		// frame_host
+		void on_window_layout(render::measure_context& mc, core::sizei extent, bool is_minimized) override;
+		void on_window_paint(render::draw_context& dc) override;
+		void visit_elements(const std::function<void(const ::ui::element_ptr&, core::pointi)>& visit) override;
+		::platform::drop_effect drag_over(const ::platform::clipboard_data& data, ::platform::key_state keys,
+		                                  core::pointi loc) override;
+		::platform::drop_effect drag_drop(::platform::clipboard_data& data, ::platform::key_state keys,
+		                                  core::pointi loc) override;
+
+	private:
+		void list(const std::filesystem::path& folder);
+		std::optional<std::filesystem::path> drop_target(core::pointi loc) const;
+
+		Events events_;
+		::ui::frame_ptr frame_;
+		std::shared_ptr<FolderTreeView> view_;
+		std::uint64_t rootsGeneration_{};
 	};
 }

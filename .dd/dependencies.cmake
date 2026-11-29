@@ -1,4 +1,13 @@
 include_guard(GLOBAL)
+# Every project in one build that vendors dd includes its own copy of this file, and CMake's functions are global, so
+# the copy included last would replace the others' definitions. The newest copy is kept instead, whichever order the
+# projects are added in: a copy returns at once where one of its level or a later one has already defined the
+# functions. The level rises when what these functions accept changes; level 2 brought sibling checkouts.
+get_property(dd_defined_level GLOBAL PROPERTY DD_DEPENDENCIES_LEVEL)
+if(dd_defined_level AND dd_defined_level GREATER_EQUAL 2)
+    return()
+endif()
+set_property(GLOBAL PROPERTY DD_DEPENDENCIES_LEVEL 2)
 if(NOT CMAKE_SCRIPT_MODE_FILE)
     include(FetchContent)
     include(ExternalProject)
@@ -29,6 +38,35 @@ function(dd_dependency_arguments manifest name output)
     endif()
     if(url MATCHES "[;\"$\\ \t\r\n]")
         message(FATAL_ERROR "Invalid acquisition URL")
+    endif()
+    string(JSON sibling ERROR_VARIABLE no_sibling GET "${declarations}" dependencies "${name}" sibling)
+    if(NOT no_sibling)
+        if(NOT missing_hash OR NOT sibling MATCHES "^\\.\\./[A-Za-z0-9][A-Za-z0-9._-]*$")
+            message(FATAL_ERROR "Dependency ${name}: a sibling is ../FOLDER, beside the project, and only a Git dependency has one")
+        endif()
+        # A declaration may name the checkout a developer keeps beside the project ("sibling": "../libdesktop").
+        # Where the project turns DD_SIBLINGS on, that checkout - HEAD and local edits included - is built instead of
+        # the pin, which stays recorded; a clone without the sibling builds the pin. DD_SIBLINGS is the project's own
+        # option: this file never declares it, so no build tree caches a value the project did not choose. The
+        # manifest is <project>/cmake/dd-dependencies.json, and a sibling sits beside <project>.
+        get_filename_component(manifest_directory "${manifest}" DIRECTORY)
+        get_filename_component(project_directory "${manifest_directory}" DIRECTORY)
+        get_filename_component(checkout "${project_directory}/${sibling}" ABSOLUTE)
+        # A build tree configured before the declaration named the sibling may still hold that checkout as a
+        # FetchContent override. Whether the sibling builds is DD_SIBLINGS' decision, so that override is forgotten.
+        string(REPLACE "-" "_" content_name "${name}")
+        string(TOUPPER "${content_name}" upper_name)
+        if(DEFINED CACHE{FETCHCONTENT_SOURCE_DIR_${upper_name}}
+           AND NOT "$CACHE{FETCHCONTENT_SOURCE_DIR_${upper_name}}" STREQUAL "")
+            get_filename_component(override "$CACHE{FETCHCONTENT_SOURCE_DIR_${upper_name}}" ABSOLUTE)
+            if(override STREQUAL checkout)
+                unset(FETCHCONTENT_SOURCE_DIR_${upper_name} CACHE)
+            endif()
+        endif()
+        if(DD_SIBLINGS AND EXISTS "${checkout}/CMakeLists.txt" AND NOT IS_SYMLINK "${checkout}")
+            set(arguments SOURCE_DIR "${checkout}")
+            message(STATUS "dd: ${name} builds from the sibling checkout ${checkout}, not its pin ${commit}")
+        endif()
     endif()
     set(${output} "${arguments}" PARENT_SCOPE)
 endfunction()
@@ -129,12 +167,42 @@ function(dd_load_dependencies manifest)
         endif()
         string(REPLACE "-" "_" content_name "${name}")
         string(TOUPPER "${content_name}" upper_name)
+        list(GET acquisition 0 first_argument)
+        # dd_dependency_arguments has forgotten an override naming the declared sibling; any other bypasses the pin.
         if(DEFINED FETCHCONTENT_SOURCE_DIR_${upper_name} AND NOT "${FETCHCONTENT_SOURCE_DIR_${upper_name}}" STREQUAL "")
             message(FATAL_ERROR "Source overrides bypass recorded pins: ${name}. Use a separate development integration explicitly.")
         endif()
         set(cache "${CMAKE_BINARY_DIR}/_deps")
         if(IS_SYMLINK "${cache}")
             message(FATAL_ERROR "Refusing linked dependency cache: ${cache}")
+        endif()
+        set(external_arguments
+            CMAKE_ARGS "-DCMAKE_INSTALL_PREFIX:PATH=<INSTALL_DIR>"
+                "-DCMAKE_BUILD_TYPE:STRING=${CMAKE_BUILD_TYPE}"
+                "-DCMAKE_C_COMPILER:FILEPATH=${CMAKE_C_COMPILER}"
+                "-DCMAKE_CXX_COMPILER:FILEPATH=${CMAKE_CXX_COMPILER}"
+                "-DCMAKE_CXX_STANDARD:STRING=20"
+                "-DCMAKE_MSVC_RUNTIME_LIBRARY:STRING=${CMAKE_MSVC_RUNTIME_LIBRARY}")
+        if(first_argument STREQUAL "SOURCE_DIR")
+            # A sibling checkout is the developer's own tree: built where it lies, local edits included, and never
+            # held to the pin or fingerprinted, since it is not dd's to protect.
+            list(GET acquisition 1 source)
+            set(binary "${cache}/${name}-sibling-build")
+            set(install "${cache}/${name}-sibling-install")
+            if(method STREQUAL "fetchcontent")
+                FetchContent_Declare(${content_name} SOURCE_DIR "${source}" BINARY_DIR "${binary}")
+                FetchContent_MakeAvailable(${content_name})
+            else()
+                ExternalProject_Add(dd-dep-${name}
+                    PREFIX "${cache}/${name}-sibling-external"
+                    SOURCE_DIR "${source}" BINARY_DIR "${binary}" INSTALL_DIR "${install}"
+                    BUILD_ALWAYS TRUE
+                    ${external_arguments})
+            endif()
+            set(${content_name}_SOURCE_DIR "${source}" PARENT_SCOPE)
+            set(${content_name}_BINARY_DIR "${binary}" PARENT_SCOPE)
+            set(${content_name}_INSTALL_DIR "${install}" PARENT_SCOPE)
+            continue()
         endif()
         set(source "${cache}/${name}-${commit}-src")
         string(SUBSTRING "${commit}" 0 16 short_commit)
@@ -175,12 +243,7 @@ function(dd_load_dependencies manifest)
                 PREFIX "${prefix}"
                 SOURCE_DIR "${source}" BINARY_DIR "${binary}" INSTALL_DIR "${install}"
                 UPDATE_COMMAND ""
-                CMAKE_ARGS "-DCMAKE_INSTALL_PREFIX:PATH=<INSTALL_DIR>"
-                    "-DCMAKE_BUILD_TYPE:STRING=${CMAKE_BUILD_TYPE}"
-                    "-DCMAKE_C_COMPILER:FILEPATH=${CMAKE_C_COMPILER}"
-                    "-DCMAKE_CXX_COMPILER:FILEPATH=${CMAKE_CXX_COMPILER}"
-                    "-DCMAKE_CXX_STANDARD:STRING=20"
-                    "-DCMAKE_MSVC_RUNTIME_LIBRARY:STRING=${CMAKE_MSVC_RUNTIME_LIBRARY}")
+                ${external_arguments})
             if(NOT not_archive)
                 ExternalProject_Add_Step(dd-dep-${name} verify-source
                     COMMAND "${CMAKE_COMMAND}" "-DDD_ARCHIVE_SOURCE=${source}" -DDD_ARCHIVE_INITIALIZE=ON -P "${CMAKE_CURRENT_FUNCTION_LIST_FILE}"

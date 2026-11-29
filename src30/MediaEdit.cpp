@@ -272,7 +272,12 @@ namespace iw::media::edit
 			}
 			av_packet_unref(packet.get());
 			if (!found)
-				return fail(stop.stop_requested() ? error_text(AVERROR_EXIT) : L"No usable trim keyframe found.");
+			{
+				if (stop.stop_requested()) return fail(error_text(AVERROR_EXIT));
+				if (code < 0 && code != AVERROR_EOF)
+					return fail(L"The source could not be read completely: " + error_text(code));
+				return fail(L"No usable trim keyframe found.");
+			}
 			if (av_seek_frame(&in, video, av_rescale_q(first, microTime, anchor.time_base), AVSEEK_FLAG_BACKWARD) < 0)
 				return fail(L"Cannot return to the chosen keyframe.");
 		}
