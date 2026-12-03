@@ -96,6 +96,10 @@ if(NOT WIN32)
         "${IW_OUTPUT_DIR}/imagewalker30-tools.json" COPYONLY)
 endif()
 
+# The release version: the version resource and About box, and the version its setup, ZIP and GitHub release carry
+# (docs/build.md#releases).
+set(IW30_VERSION 3.0.0.8)
+
 libdesktop_add_app(imagewalker30
     SOURCES ${IW30_SOURCES}
     EMBED ${IW30_EMBED}
@@ -103,11 +107,12 @@ libdesktop_add_app(imagewalker30
     ICON_BITMAP "${CMAKE_CURRENT_SOURCE_DIR}/Res/app-icon.bmp"
     DESCRIPTION "ImageWalker 3.0"
     COMPANY "Zac Walker"
-    VERSION "3.0.0.0"
+    VERSION "${IW30_VERSION}"
     OUTPUT_NAME imagewalker30)
 
 target_include_directories(imagewalker30 PRIVATE
     "${CMAKE_SOURCE_DIR}/include")
+target_compile_definitions(imagewalker30 PRIVATE IW30_VERSION="${IW30_VERSION}")
 
 target_compile_features(imagewalker30 PRIVATE cxx_std_20)
 target_link_libraries(imagewalker30 PRIVATE libdesktop::ui

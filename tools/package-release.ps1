@@ -1,41 +1,87 @@
 #requires -Version 7.4
+# Builds, tests, signs and packages ImageWalker's two products from this checkout: ImageWalker 3.0, and the Legacy
+# Collection of 1.0, 2.0, 2.2 and 2.3. Each gets a setup, a portable ZIP, SHA256SUMS.txt and imagewalker-release.json
+# in a folder of its own, which tools\publish-release.ps1 publishes (docs/build.md#releases).
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)]
     [ValidatePattern('^[0-9A-Fa-f]{40}$')]
     [string]$CertificateThumbprint,
     [Parameter(Mandatory)]
-    [ValidatePattern('^\d+\.\d+\.\d+\.\d+$')]
-    [string]$CollectionVersion,
+    [ValidatePattern('^20\d\d\.(1[0-2]|[1-9])(\.[1-9]\d*)?$')]
+    [string]$LegacyVersion,
     [string]$OutputDirectory,
     [ValidateRange(1, 64)]
-    [int]$Jobs = 6
+    [int]$Jobs = 6,
+    # Packages any tree without signing, to test setup and packaging; publish-release.ps1 refuses the result.
+    [switch]$Unsigned,
+    # Reports the products, versions and commit, and builds nothing.
+    [switch]$DryRun
 )
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $root = Split-Path $PSScriptRoot
-$versions = 10, 20, 22, 23, 30
 $architectures = 'x86', 'x64'
 $timestamp = 'http://timestamp.sectigo.com/?td=sha256'
+
+function Get-Pattern([string]$Path, [string]$Pattern) {
+    $match = [regex]::Match((Get-Content -LiteralPath (Join-Path $root $Path) -Raw), $Pattern)
+    if (-not $match.Success) { throw "No match for $Pattern in $Path." }
+    $match.Groups[1].Value
+}
+
+# 3.0's version is the one its executable carries; the Legacy Collection's is the setup's own, dated.
+$iw30Version = Get-Pattern 'src30\CMakeLists.txt' '(?m)^set\(IW30_VERSION (\d+\.\d+\.\d+\.\d+)\)'
+$legacyNumeric = (@($LegacyVersion.Split('.')) + @('0', '0'))[0..3] -join '.'
+$products = @(
+    [pscustomobject]@{
+        Key = '3.0'; Id = '30'; Name = 'ImageWalker 3.0'; Editions = @(30); Version = $iw30Version
+        Numeric = $iw30Version; Tag = "v$iw30Version"; Readme = 'Setup\Readme-3.0.txt'
+        Setup = 'imagewalker-3.0-setup.exe'; Zip = 'imagewalker-3.0-portable.zip'
+    }
+    [pscustomobject]@{
+        Key = 'legacy'; Id = 'legacy'; Name = 'ImageWalker Legacy Collection'; Editions = @(10, 20, 22, 23)
+        Version = $LegacyVersion; Numeric = $legacyNumeric; Tag = "legacy-$LegacyVersion"; Readme = 'Setup\Readme-legacy.txt'
+        Setup = 'imagewalker-legacy-setup.exe'; Zip = 'imagewalker-legacy-portable.zip'
+    }
+)
+
+$commit = (git -C $root rev-parse HEAD).Trim()
+$changes = @(git -C $root status --porcelain)
+git -C $root fetch --quiet origin
+$published = [bool](git -C $root branch -r --contains $commit)
 if (-not $OutputDirectory) {
     $OutputDirectory = Join-Path $root "out\release-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
 }
 $release = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
+if ($DryRun) {
+    [ordered]@{
+        commit = $commit; clean = $changes.Count -eq 0; published = $published; signed = -not $Unsigned; output = $release
+        products = @($products | ForEach-Object { [ordered]@{ product = $_.Key; version = $_.Version; tag = $_.Tag } })
+    } | ConvertTo-Json -Depth 4
+    return
+}
+if (-not $Unsigned) {
+    if (-not $CertificateThumbprint) { throw 'Give -CertificateThumbprint, or -Unsigned for a test package.' }
+    if ($changes) { throw 'Commit every change first: a release is built from a clean checkout.' }
+    if (-not $published) { throw "Push $commit first: each release tags a commit on GitHub." }
+}
 if (Test-Path -LiteralPath $release) { throw "Release output already exists: $release" }
 
-$certificate = Get-Item -LiteralPath "Cert:\CurrentUser\My\$CertificateThumbprint"
-if (-not $certificate.HasPrivateKey -or $certificate.NotAfter -le (Get-Date) -or
-    $certificate.NotBefore -gt (Get-Date) -or $certificate.Subject -eq $certificate.Issuer) {
-    throw 'Select a currently valid, CA-issued publisher certificate with a private key.'
+if (-not $Unsigned) {
+    $certificate = Get-Item -LiteralPath "Cert:\CurrentUser\My\$CertificateThumbprint"
+    if (-not $certificate.HasPrivateKey -or $certificate.NotAfter -le (Get-Date) -or
+        $certificate.NotBefore -gt (Get-Date) -or $certificate.Subject -eq $certificate.Issuer) {
+        throw 'Select a currently valid, CA-issued publisher certificate with a private key.'
+    }
+    $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+    $signTool = Get-ChildItem -LiteralPath $sdk -Directory | Where-Object Name -Match '^\d+\.\d+\.\d+\.\d+$' |
+        Sort-Object { [version]$_.Name } -Descending | ForEach-Object { Join-Path $_.FullName 'x64\signtool.exe' } |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if (-not $signTool) { throw 'SignTool is required from the Windows SDK.' }
 }
 $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
 if (-not (Test-Path -LiteralPath $nsis -PathType Leaf)) { throw 'Install NSIS 3.08 or later.' }
-$sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
-$signTool = Get-ChildItem -LiteralPath $sdk -Directory | Where-Object Name -Match '^\d+\.\d+\.\d+\.\d+$' |
-    Sort-Object { [version]$_.Name } -Descending | ForEach-Object { Join-Path $_.FullName 'x64\signtool.exe' } |
-    Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-if (-not $signTool) { throw 'SignTool is required from the Windows SDK.' }
 
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
 $vs = & $vswhere -latest -products '*' -version '[18.0,19.0)' -requires `
@@ -44,9 +90,7 @@ if (-not $vs) { throw 'Visual Studio 2026 with x86/x64 C++ and ATL is required.'
 $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvarsall.bat'
 $payload = Join-Path $release 'payload'
 $buildOutput = Join-Path $root 'out\shipping'
-$shared = Join-Path $payload 'shared'
-$licenses = Join-Path $shared 'Licenses'
-$null = New-Item -ItemType Directory -Path $release, $payload, $shared, $licenses
+$null = New-Item -ItemType Directory -Path $release, $payload
 
 function Sign-Files([string[]]$Files, [string]$Description) {
     & $signTool sign /fd SHA256 /sha1 $CertificateThumbprint /d $Description /tr $timestamp /td SHA256 @Files
@@ -72,10 +116,11 @@ function Assert-Edition([string]$File, [int]$Edition, [string]$Architecture) {
             throw "Not a $Architecture build: $File"
         }
     } finally { $stream.Dispose() }
-    $version = '{0}.{1}' -f [math]::Floor($Edition / 10), ($Edition % 10)
+    $label = '{0}.{1}' -f [math]::Floor($Edition / 10), ($Edition % 10)
+    $version = if ($Edition -eq 30) { $iw30Version } else { "$label.0.0" }
     $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($File)
-    if ($info.FileVersion -ne "$version.0.0" -or $info.ProductVersion -ne "$version.0.0" -or
-        $info.FileDescription -ne "ImageWalker $version") {
+    if ($info.FileVersion -ne $version -or $info.ProductVersion -ne $version -or
+        $info.FileDescription -ne "ImageWalker $label") {
         throw "Unexpected version resource in $File"
     }
 }
@@ -94,29 +139,14 @@ try {
         }
         & $env:ComSpec /d /c "call `"$vcvars`" $vcArch >nul && cmake --build $build --parallel $Jobs"
         ctest --test-dir $build -L headless --output-on-failure --no-tests=error
-
-        $destination = Join-Path $payload $arch
-        $null = New-Item -ItemType Directory -Path $destination
-        foreach ($edition in $versions) {
-            $name = "imagewalker$edition.exe"
-            $binary = Join-Path $output $name
-            Assert-Edition $binary $edition $arch
-            Copy-Item -LiteralPath $binary -Destination $destination
-        }
     }
 
     $deps = Join-Path $root 'build\shipping-x64\_deps'
-    $licenseFiles = [ordered]@{
+    $commonLicenses = [ordered]@{
         'ImageWalker-MIT.txt' = 'LICENSE'
-        'WTL-MS-PL.txt' = 'include\wtl\MS-PL.txt'
-        'ColorButton.txt' = 'include\iw\ColorButton.h'
-        'RSA-MD5.txt' = 'src23\UtilMd5.cpp'
         'libdesktop-MPL-2.0.txt' = "$deps\libdesktop-src\LICENSE"
         'libfiles-MPL-2.0.txt' = "$deps\libfiles-src\LICENSE"
         'LGPL-2.1.txt' = "$deps\libfiles-src\licences\LGPL-2.1.txt"
-        'Hunspell-MPL-1.1.txt' = "$deps\hunspell-src\COPYING.MPL"
-        'Hunspell-notice.txt' = "$deps\hunspell-src\license.hunspell"
-        'MySpell.txt' = "$deps\hunspell-src\license.myspell"
         'GIFLIB.txt' = "$deps\giflib-src\COPYING"
         'libjpeg-turbo.txt' = "$deps\libjpeg_turbo-src\LICENSE.md"
         'IJG.txt' = "$deps\libjpeg_turbo-src\README.ijg"
@@ -127,59 +157,141 @@ try {
         'RapidJSON.txt' = "$deps\rapidjson-src\license.txt"
         'zlib-ng.txt' = "$deps\zlib_ng-src\LICENSE.md"
     }
-    foreach ($name in $licenseFiles.Keys) {
-        Copy-Item -LiteralPath $licenseFiles[$name] -Destination (Join-Path $licenses $name)
+    $productLicenses = @{
+        '3.0' = [ordered]@{
+            'libopenmpt-BSD-3-Clause.txt' = "$deps\iw_openmpt_source-src\LICENSE"
+            'lib64-MIT.txt' = "$deps\lib64-src\LICENSE"
+            'FluentSystemIcons-MIT.txt' = 'src30\Res\FluentSystemIcons-LICENSE.txt'
+        }
+        'legacy' = [ordered]@{
+            'WTL-MS-PL.txt' = 'include\wtl\MS-PL.txt'
+            'ColorButton.txt' = 'include\iw\ColorButton.h'
+            'RSA-MD5.txt' = 'src23\UtilMd5.cpp'
+            'Hunspell-MPL-1.1.txt' = "$deps\hunspell-src\COPYING.MPL"
+            'Hunspell-notice.txt' = "$deps\hunspell-src\license.hunspell"
+            'MySpell.txt' = "$deps\hunspell-src\license.myspell"
+        }
     }
-    $licenseFiles.Keys | ForEach-Object { 'Delete "$INSTDIR\Licenses\{0}"' -f $_ } |
-        Set-Content -LiteralPath (Join-Path $payload 'ImageWalkerLicenses.nsh') -Encoding ascii
-    Copy-Item -LiteralPath 'Setup\Readme.txt', 'exe\imagewalker30-tools.json' -Destination $shared
-    $dictionary = Join-Path $shared 'dic'
-    $null = New-Item -ItemType Directory -Path $dictionary
-    Copy-Item -LiteralPath 'exe\dic\en_GB.aff', 'exe\dic\en_GB.dic', 'exe\dic\en_US.aff', 'exe\dic\en_US.dic' `
-        -Destination $dictionary
 
-    $exes = foreach ($arch in $architectures) {
-        foreach ($edition in $versions) { Join-Path $payload "$arch\imagewalker$edition.exe" }
+    $pins = (Get-Content -LiteralPath 'cmake\dd-dependencies.json' -Raw | ConvertFrom-Json).dependencies
+    $ffmpegRevision = Get-Pattern 'third-party\FFmpeg.cmake' 'set\(IW_FFMPEG_REVISION ([0-9a-f]{40})\)'
+    $ffmpegSource = "https://github.com/FFmpeg/FFmpeg/archive/$ffmpegRevision.tar.gz"
+    $ffmpegOptions = Get-Content -LiteralPath 'third-party\configure-ffmpeg.sh' | Where-Object { $_ -match '^\s*--' } |
+        ForEach-Object { '  ' + $_.Trim().TrimEnd('\').TrimEnd() }
+    $dependencies = @{
+        '3.0' = [ordered]@{
+            libdesktop = $pins.libdesktop.commit; libfiles = $pins.libfiles.commit; lib64 = $pins.lib64.commit
+            libopenmpt = $pins.openmpt.url; ffmpeg = $ffmpegRevision
+        }
+        'legacy' = [ordered]@{
+            libdesktop = $pins.libdesktop.commit; libfiles = $pins.libfiles.commit
+            hunspell = Get-Pattern 'third-party\CMakeLists.txt' 'set\(IW_HUNSPELL_VERSION ([\d.]+)\)'
+        }
     }
-    Sign-Files $exes 'ImageWalker'
-    & $nsis /WX /INPUTCHARSET UTF8 "/DPAYLOAD_DIR=$payload" "/DRELEASE_DIR=$release" `
-        "/DCOLLECTION_VERSION=$CollectionVersion" "/DSIGN_TOOL=$signTool" `
-        "/DCERTIFICATE=$CertificateThumbprint" "/DTIMESTAMP_URL=$timestamp" 'Setup\ImageWalker.nsi'
-    $installer = Join-Path $release 'imagewalker-setup.exe'
-    Sign-Files @($installer) 'ImageWalker Collection Setup'
 
-    $archive = [IO.Compression.ZipFile]::Open((Join-Path $release 'imagewalker-portable.zip'), 'Create')
-    try {
+    $exes = foreach ($product in $products) {
+        $productPayload = Join-Path $payload $product.Key
         foreach ($arch in $architectures) {
-            foreach ($edition in $versions) {
-                $name = "imagewalker$edition.exe"
-                [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-                    $archive, (Join-Path $payload "$arch\$name"), "$arch/$name",
-                    [IO.Compression.CompressionLevel]::SmallestSize)
-            }
-            foreach ($file in Get-ChildItem -LiteralPath $shared -Recurse -File) {
-                if ($file.Name -eq 'Readme.txt') { continue }
-                $name = [IO.Path]::GetRelativePath($shared, $file.FullName).Replace('\', '/')
-                [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-                    $archive, $file.FullName, "$arch/$name", [IO.Compression.CompressionLevel]::SmallestSize)
+            $destination = Join-Path $productPayload $arch
+            $null = New-Item -ItemType Directory -Path $destination
+            foreach ($edition in $product.Editions) {
+                $binary = Join-Path $buildOutput "$arch\imagewalker$edition.exe"
+                Assert-Edition $binary $edition $arch
+                Copy-Item -LiteralPath $binary -Destination $destination
+                Join-Path $destination "imagewalker$edition.exe"
             }
         }
-        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-            $archive, (Join-Path $shared 'Readme.txt'), 'Readme.txt', [IO.Compression.CompressionLevel]::SmallestSize)
-    } finally { $archive.Dispose() }
 
-    $files = [ordered]@{}
-    $downloads = 'imagewalker-setup.exe', 'imagewalker-portable.zip'
-    foreach ($name in $downloads) {
-        $file = Get-Item -LiteralPath (Join-Path $release $name)
-        if ($file.Length -gt 32000000) { throw "$name exceeds App Engine's 32 MB static-file limit." }
-        $sha256 = (Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant()
-        $files[$name] = @{ bytes = $file.Length; sha256 = $sha256 }
-        "$sha256  $name"
+        $shared = Join-Path $productPayload 'shared'
+        $licenses = Join-Path $shared 'Licenses'
+        $null = New-Item -ItemType Directory -Path $shared, $licenses
+        $names = foreach ($set in $commonLicenses, $productLicenses[$product.Key]) {
+            foreach ($name in $set.Keys) {
+                Copy-Item -LiteralPath $set[$name] -Destination (Join-Path $licenses $name)
+                $name
+            }
+        }
+        if ($product.Key -eq '3.0') {
+            $notice = @(
+                'ImageWalker 3.0 uses code of FFmpeg (https://ffmpeg.org/), licensed under the GNU Lesser General'
+                'Public License 2.1 or later (LGPL-2.1.txt) and statically linked. Its source can be downloaded here:'
+                ''
+                $ffmpegSource
+                ''
+                "Revision $ffmpegRevision, configured with no GPL, version-3 or nonfree component:"
+                ''
+                $ffmpegOptions
+                ''
+                "ImageWalker's source at tag $($product.Tag), https://github.com/ZacWalk/imagewalker/tree/$($product.Tag),"
+                'holds the scripts that fetch, configure and link this FFmpeg, and docs/build.md describes rebuilding'
+                'ImageWalker 3.0 with a modified FFmpeg.'
+            )
+            Set-Content -LiteralPath (Join-Path $licenses 'FFmpeg.txt') -Value $notice -Encoding ascii
+            $names = @($names) + 'FFmpeg.txt'
+            Copy-Item -LiteralPath 'exe\imagewalker30-tools.json' -Destination $shared
+        } else {
+            $dictionary = Join-Path $shared 'dic'
+            $null = New-Item -ItemType Directory -Path $dictionary
+            Copy-Item -LiteralPath 'exe\dic\en_GB.aff', 'exe\dic\en_GB.dic', 'exe\dic\en_US.aff', 'exe\dic\en_US.dic' `
+                -Destination $dictionary
+        }
+        $names | ForEach-Object { 'Delete "$INSTDIR\Licenses\{0}"' -f $_ } |
+            Set-Content -LiteralPath (Join-Path $productPayload 'ImageWalkerLicenses.nsh') -Encoding ascii
+        Copy-Item -LiteralPath $product.Readme -Destination (Join-Path $shared 'Readme.txt')
     }
-    @{ version = $CollectionVersion; files = $files } | ConvertTo-Json -Depth 4 |
-        Set-Content -LiteralPath (Join-Path $release 'imagewalker-release.json') -Encoding utf8
-    Write-Host "Release packages: $release"
+    if (-not $Unsigned) { Sign-Files $exes 'ImageWalker' }
+
+    foreach ($product in $products) {
+        $productPayload = Join-Path $payload $product.Key
+        $shared = Join-Path $productPayload 'shared'
+        $productRelease = Join-Path $release $product.Key
+        $null = New-Item -ItemType Directory -Path $productRelease
+        $nsisArguments = @('/WX', '/INPUTCHARSET', 'UTF8', "/DPRODUCT_ID=$($product.Id)",
+            "/DPRODUCT_VERSION=$($product.Numeric)", "/DDISPLAY_VERSION=$($product.Version)",
+            "/DPAYLOAD_DIR=$productPayload", "/DRELEASE_DIR=$productRelease")
+        if (-not $Unsigned) {
+            $nsisArguments += "/DSIGN_TOOL=$signTool", "/DCERTIFICATE=$CertificateThumbprint", "/DTIMESTAMP_URL=$timestamp"
+        }
+        & $nsis @nsisArguments 'Setup\ImageWalker.nsi'
+        if (-not $Unsigned) { Sign-Files @(Join-Path $productRelease $product.Setup) "$($product.Name) Setup" }
+
+        $archive = [IO.Compression.ZipFile]::Open((Join-Path $productRelease $product.Zip), 'Create')
+        try {
+            foreach ($arch in $architectures) {
+                foreach ($edition in $product.Editions) {
+                    $name = "imagewalker$edition.exe"
+                    [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                        $archive, (Join-Path $productPayload "$arch\$name"), "$arch/$name",
+                        [IO.Compression.CompressionLevel]::SmallestSize)
+                }
+                foreach ($file in Get-ChildItem -LiteralPath $shared -Recurse -File) {
+                    $name = [IO.Path]::GetRelativePath($shared, $file.FullName).Replace('\', '/')
+                    if ($name -eq 'Readme.txt') { continue }
+                    [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                        $archive, $file.FullName, "$arch/$name", [IO.Compression.CompressionLevel]::SmallestSize)
+                }
+            }
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $archive, (Join-Path $shared 'Readme.txt'), 'Readme.txt', [IO.Compression.CompressionLevel]::SmallestSize)
+        } finally { $archive.Dispose() }
+
+        $files = [ordered]@{}
+        $sums = foreach ($name in $product.Setup, $product.Zip) {
+            $file = Get-Item -LiteralPath (Join-Path $productRelease $name)
+            $sha256 = (Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant()
+            $files[$name] = [ordered]@{ bytes = $file.Length; sha256 = $sha256 }
+            "$sha256  $name"
+        }
+        # LF endings, so sha256sum -c reads the file on any system.
+        [IO.File]::WriteAllText((Join-Path $productRelease 'SHA256SUMS.txt'), ($sums -join "`n") + "`n")
+        [ordered]@{
+            schema = 1; product = $product.Key; name = $product.Name; version = $product.Version; tag = $product.Tag
+            commit = $commit; signed = -not $Unsigned
+            editions = @($product.Editions | ForEach-Object { '{0}.{1}' -f [math]::Floor($_ / 10), ($_ % 10) })
+            dependencies = $dependencies[$product.Key]; files = $files
+        } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $productRelease 'imagewalker-release.json') -Encoding utf8
+        Write-Host "$($product.Name) $($product.Version): $productRelease"
+    }
 } finally {
     Pop-Location
 }

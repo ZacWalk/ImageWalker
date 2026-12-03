@@ -202,42 +202,71 @@ Linux backend builds with
 PulseAudio or PipeWire development packages SDL3 builds its video and audio
 backends from.
 
-## Collection release
+## Releases
+
+ImageWalker ships as two products, each a signed setup and a portable ZIP,
+published as GitHub releases that [imagewalker.com](https://imagewalker.com/)
+links to:
+
+| Product | Editions | Version | Tag |
+|---|---|---|---|
+| ImageWalker 3.0 | 3.0 | `IW30_VERSION` in `src30/CMakeLists.txt`, which its version resource and About box show | `v3.0.0.8` |
+| ImageWalker Legacy Collection | 1.0, 2.0, 2.2 and 2.3 | A year and month, given when packaging; the editions keep their own versions | `legacy-2026.12` |
+
+Raise `IW30_VERSION` in a commit of its own for each 3.0 release. Release the
+Legacy Collection only when 1.0 to 2.3, or the libraries they link, change.
 
 Install NSIS 3.08 or later and the Windows SDK's SignTool on an x64 build PC,
-and select the thumbprint of the current code-signing certificate in the
-current user's Personal store. From PowerShell 7.4 or later:
+select the thumbprint of the current code-signing certificate in the current
+user's Personal store, and connect its key's signing service. From PowerShell
+7.4 or later, at a clean commit that is on GitHub:
 
 ```powershell
-.\tools\package-release.ps1 -CollectionVersion 3.0.0.1 -CertificateThumbprint <publisher-thumbprint>
+.\dd.ps1 package --legacy-version 2026.12 --certificate <publisher-thumbprint> --yes
+.\dd.ps1 release --package out\release-<time>\3.0 --notes <changes.md> --yes
+.\dd.ps1 release --package out\release-<time>\legacy --yes
 ```
 
-The script builds and tests both architectures in separate shipping trees,
-using the published dependency pins, never a sibling checkout. It copies only
-the five release binaries per architecture, dictionaries, tools configuration
-and notices into the payload, verifies each executable's version and
-architecture, and requires valid timestamped Authenticode signatures. The
-portable ZIP contains `x86\` and `x64\`; setup installs only the native set into
-the current user's writable folder and adds five Start shortcuts. Setup and its
-uninstaller are signed. Uninstall leaves user settings, tools configuration,
-logs and recovery data intact. Update and uninstall check managed files before
-changing the collection and report the path of any locked or inaccessible file;
-close every edition before upgrading. The preflight does not provide rollback
-for a later I/O failure.
+`package` runs `tools\package-release.ps1`, which builds and tests both
+architectures in separate shipping trees, using the published dependency pins,
+never a sibling checkout. It copies each product's release binaries, notices
+and Readme into its payload, with the dictionaries for the Legacy Collection
+and the tools configuration for 3.0, verifies each executable's version and
+architecture, and requires valid timestamped Authenticode signatures. Each
+product's folder holds its setup, its portable ZIP with `x86\` and `x64\`,
+`SHA256SUMS.txt`, and `imagewalker-release.json`, which records the commit and
+the dependency pins. `--unsigned true` packages any tree without signing, to
+test setup; `release` refuses such a package.
 
-The output directory holds the installer, the portable ZIP and a hash manifest.
-Before offering the binaries publicly, push and tag their exact source revision
-in the [ImageWalker repository](https://github.com/ZacWalk/imagewalker) with the
-Collection version (`v` followed by the four-part version). The tag must include
-these build instructions and the dependency pins needed to obtain the
-corresponding source and relink (see the [licence requirements](../README.md#licence)).
-To relink with a modified library, select its checkout with
+`release` runs `tools\publish-release.ps1`. It tags the package's commit and
+publishes the GitHub release with those four files, under notes that start with
+the `--notes` file and name the source. ImageWalker 3.0 becomes the latest
+release; the Legacy Collection never does. The tag includes these build
+instructions and the dependency pins needed to obtain the corresponding source
+and relink (see the [licence requirements](../README.md#licence)), and 3.0's
+`Licenses\FFmpeg.txt` names FFmpeg's revision, source and configuration. To
+relink with a modified library, select its checkout with
 `FETCHCONTENT_SOURCE_DIR_LIBFILES` or `FETCHCONTENT_SOURCE_DIR_LIBDESKTOP`.
 
-Before publishing, clean-install and update on Windows 10 and 11. Launch all
-five Start shortcuts and verify their About versions, F1 topics and settings
+Each setup installs the native set into the current user's writable folder:
+3.0 with one Start shortcut, the Legacy Collection with four in a Start folder.
+Setup and its uninstaller are signed. Uninstall leaves user settings, tools
+configuration, logs and recovery data intact. Update and uninstall check
+managed files before changing anything and report the path of any locked or
+inaccessible file; close every edition before upgrading. The preflight does not
+provide rollback for a later I/O failure.
+
+The ImageWalker Collection, up to 3.0.0.7, installed all five editions in one
+folder. The Legacy Collection keeps its uninstall entry, so it updates such an
+install in place, keeping the settings of 1.0 to 2.3, and removes its 3.0. The
+3.0 setup moves 3.0's settings, tools configuration and undo history from that
+folder into its own. Either order leaves the same result.
+
+Before publishing, clean-install and update on Windows 10 and 11, including
+over a 3.0.0.7 Collection with the two setups run in each order. Launch every
+Start shortcut and verify its About version, F1 topics and settings
 persistence; uninstall and confirm the shortcuts disappear and settings remain.
-Extract the portable ZIP to a writable path with spaces and run from both
+Extract each portable ZIP to a writable path with spaces and run from both
 directories on x64; use a native 32-bit Windows 10 machine or VM for the x86
 setup branch. Exercise browse, zoom and fullscreen in 1.0, descriptions and
 print preview in 2.x, tagging and metadata in 2.3, and video/audio, Edit/Convert
@@ -246,7 +275,7 @@ advertising its media support.
 
 ### Older Windows
 
-Advertise the Collection for Windows 10 and 11 on x86/x64, as the OS's
+Advertise both products for Windows 10 and 11 on x86/x64, as the OS's
 architecture supports. The 1.0 and 2.x targets use Windows 7-era SDK
 declarations and a 6.01 subsystem header, but that proves no OS compatibility:
 the [v145 toolset](https://learn.microsoft.com/en-us/cpp/overview/what-s-new-for-msvc?view=msvc-180)

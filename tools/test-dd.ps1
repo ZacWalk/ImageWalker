@@ -40,7 +40,8 @@ $result = Test-Driver @('help')
 if (-not @($result.data.commands | Where-Object { $_ -like 'run *' }).Count -or
     @($result.data.commands | Where-Object { $_ -like 'launch *' }).Count) { throw 'The shared driver must offer run without a separate launch command.' }
 $result = Test-Driver @('commands')
-if ($result.data.commands.Count -ne 2 -or @($result.data.commands | Where-Object { -not $_.scriptExists }).Count) {
+if ((@($result.data.commands.name | Sort-Object) -join ',') -cne 'check-help,package,release,test-app' -or
+    @($result.data.commands | Where-Object { -not $_.scriptExists }).Count) {
     throw 'Project commands are missing their implementation.'
 }
 $result = Test-Driver @('test-app', '--app', 'iw10', '--dry-run')
@@ -56,4 +57,7 @@ $null = Test-Driver @('test-app', '--app', 'iw30') 2
 $null = Test-Driver @('dep', 'install', 'zlib') 2
 $null = Test-Driver @('run', '30') 2
 $null = Test-Driver @('test', '30') 2
+# A package needs the Legacy Collection's version, and a release the package it publishes.
+$null = Test-Driver @('package', '--dry-run') 2
+$null = Test-Driver @('release', '--dry-run') 2
 Write-Output 'Shared dd manifest and project-command contracts passed.'

@@ -1560,7 +1560,8 @@ namespace iw
 		};
 		::platform::modal_definition definition;
 		definition.title = "About ImageWalker";
-		definition.message = "ImageWalker 3.0 (2026)\nA lightweight photo browser and editor for Windows and Linux.\n"
+		definition.message = "ImageWalker 3.0 (2026)\nVersion " IW30_VERSION
+		                     "\nA lightweight photo browser and editor for Windows and Linux.\n"
 		                     "Copyright (C) Zac Walker";
 		definition.fields.push_back(std::move(website));
 		definition.fields.push_back(std::move(song));

@@ -1004,6 +1004,8 @@ namespace iw::tests
 			for (const auto& field : about.fields) ids.insert(field.id);
 			reporter.check(about.fields.size() == 2 && ids.size() == about.fields.size(),
 			               L"the About dialog's links have distinct field ids, so the dialog opens");
+			reporter.check(about.message.find("Version " IW30_VERSION) != std::string::npos,
+			               L"the About dialog names the release version its setup carries");
 		}
 
 		void test_supported_images(Reporter& reporter)

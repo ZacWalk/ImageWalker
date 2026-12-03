@@ -7,8 +7,9 @@ years, and [features.md](features.md) what each offers.
 
 Each About box names the application, its release year and its theme song, with
 a link to the song. The 1.0 and 2.x About boxes give the architecture and
-describe features available in the executable. The Collection installer has its
-own package version, which leaves the five app versions unchanged.
+describe features available in the executable; ImageWalker 3.0's gives its
+release version. The Legacy Collection's setup has a dated version of its own,
+which leaves the four app versions unchanged.
 
 | Application | Theme song |
 |---|---|

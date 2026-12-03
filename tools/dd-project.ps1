@@ -22,7 +22,7 @@ function Import-IWEnvironment {
 
 try {
     $request = [Console]::In.ReadToEnd() | ConvertFrom-Json -AsHashtable
-    if ($request.schema -ne 1 -or $request.command -notin @('test-app', 'check-help')) {
+    if ($request.schema -ne 1 -or $request.command -notin @('test-app', 'check-help', 'package', 'release')) {
         throw 'Expected an ImageWalker project command request with schema 1.'
     }
     $root = Split-Path $PSScriptRoot
@@ -57,6 +57,32 @@ try {
                 Invoke-IWTool 'cmake' @('--preset', $preset)
                 Invoke-IWTool 'cmake' @('--build', '--preset', $preset, '--target', 'iw_check_help')
             }
+        }
+        'package' {
+            $parameters = $request.parameters
+            $output = Join-Path $root "out\release-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+            $arguments = @('-NoProfile', '-File', (Join-Path $root 'tools\package-release.ps1'),
+                '-LegacyVersion', $parameters['legacy-version'], '-OutputDirectory', $output, '-Jobs', $parameters.jobs)
+            if ($parameters.unsigned) { $arguments += '-Unsigned' }
+            elseif ($parameters.certificate) { $arguments += '-CertificateThumbprint', $parameters.certificate }
+            if ($request.dryRun) { $arguments += '-DryRun' }
+            Invoke-IWTool $script:PowerShell $arguments
+            $data.output = $output
+            if (-not $request.dryRun) {
+                $data.products = @(foreach ($product in '3.0', 'legacy') {
+                        Get-Content -LiteralPath (Join-Path $output "$product\imagewalker-release.json") -Raw |
+                            ConvertFrom-Json
+                    })
+            }
+        }
+        'release' {
+            $parameters = $request.parameters
+            $arguments = @('-NoProfile', '-File', (Join-Path $root 'tools\publish-release.ps1'),
+                '-PackageDirectory', $parameters.package)
+            if ($parameters.notes) { $arguments += '-NotesFile', $parameters.notes }
+            if ($request.dryRun) { $arguments += '-DryRun' }
+            Invoke-IWTool $script:PowerShell $arguments
+            $data.package = $parameters.package
         }
     }
     [Console]::Out.WriteLine((@{ schema = 1; data = $data; files = $files } | ConvertTo-Json -Depth 10 -Compress))

@@ -4,32 +4,70 @@ Unicode True
 !include "WinVer.nsh"
 !include "x64.nsh"
 
-!define PRODUCT "ImageWalker Collection"
+; tools\package-release.ps1 defines PRODUCT_ID - 30 for ImageWalker 3.0, legacy for the Legacy Collection - with
+; PRODUCT_VERSION (four numbers), DISPLAY_VERSION, PAYLOAD_DIR and RELEASE_DIR, and SIGN_TOOL, CERTIFICATE and
+; TIMESTAMP_URL when it signs.
 !define PUBLISHER "Zac Walker"
-!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\ImageWalkerCollection"
-!define SHORTCUT_DIR "$SMPROGRAMS\${PRODUCT}"
+!define UNINSTALL_ROOT "Software\Microsoft\Windows\CurrentVersion\Uninstall"
+; The ImageWalker Collection, 3.0.0.0 to 3.0.0.7, installed all five editions into one folder under this uninstall
+; entry, with their shortcuts in this Start folder. Each product takes its own editions over from it.
+!define COLLECTION_KEY "${UNINSTALL_ROOT}\ImageWalkerCollection"
+!define COLLECTION_SHORTCUTS "$SMPROGRAMS\ImageWalker Collection"
+
+!if "${PRODUCT_ID}" == "30"
+    !define PRODUCT "ImageWalker 3.0"
+    !define UNINSTALL_KEY "${UNINSTALL_ROOT}\ImageWalker30"
+    !define SETUP_FILE "imagewalker-3.0-setup.exe"
+    ; Its one shortcut sits at the top of Start.
+    !define SHORTCUT_DIR "$SMPROGRAMS"
+    !define ICON_EDITION 30
+    !define WELCOME_TEXT "Install ImageWalker 3.0.$\r$\n$\r$\nSetup picks the right 32-bit or 64-bit build for this PC and adds ImageWalker 3.0 to Start. ImageWalker 1.0 to 2.3 are a separate download, the ImageWalker Legacy Collection."
+    !macro ImageWalkerVersions Action
+        !insertmacro ${Action} 30 "3.0"
+    !macroend
+!else if "${PRODUCT_ID}" == "legacy"
+    !define PRODUCT "ImageWalker Legacy Collection"
+    ; The Legacy Collection keeps the Collection's uninstall entry, so it updates a Collection install in its folder.
+    !define UNINSTALL_KEY "${COLLECTION_KEY}"
+    !define SETUP_FILE "imagewalker-legacy-setup.exe"
+    !define SHORTCUT_DIR "$SMPROGRAMS\${PRODUCT}"
+    !define SHORTCUT_FOLDER
+    !define ICON_EDITION 23
+    !define WELCOME_TEXT "Install ImageWalker 1.0, 2.0, 2.2 and 2.3 side by side.$\r$\n$\r$\nSetup picks the right 32-bit or 64-bit build for this PC. Choose an edition from the ImageWalker Legacy Collection folder in Start. ImageWalker 3.0 is a separate download."
+    !macro ImageWalkerVersions Action
+        !insertmacro ${Action} 10 "1.0"
+        !insertmacro ${Action} 20 "2.0"
+        !insertmacro ${Action} 22 "2.2"
+        !insertmacro ${Action} 23 "2.3"
+    !macroend
+!else
+    !error "Define PRODUCT_ID as 30 or legacy."
+!endif
 
 Var PreflightPath
+!if "${PRODUCT_ID}" == "30"
+    Var CollectionDir
+!endif
 
 Name "${PRODUCT}"
-OutFile "${RELEASE_DIR}\imagewalker-setup.exe"
+OutFile "${RELEASE_DIR}\${SETUP_FILE}"
 InstallDir "$LOCALAPPDATA\Programs\${PRODUCT}"
 InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
-VIProductVersion "${COLLECTION_VERSION}"
+VIProductVersion "${PRODUCT_VERSION}"
 VIAddVersionKey "ProductName" "${PRODUCT}"
-VIAddVersionKey "ProductVersion" "${COLLECTION_VERSION}"
-VIAddVersionKey "FileDescription" "ImageWalker Collection Setup"
-VIAddVersionKey "FileVersion" "${COLLECTION_VERSION}"
+VIAddVersionKey "ProductVersion" "${DISPLAY_VERSION}"
+VIAddVersionKey "FileDescription" "${PRODUCT} Setup"
+VIAddVersionKey "FileVersion" "${PRODUCT_VERSION}"
 VIAddVersionKey "CompanyName" "${PUBLISHER}"
 VIAddVersionKey "LegalCopyright" "Copyright (c) Zac Walker"
 
 !define MUI_ICON "setup.ico"
 !define MUI_UNICON "setup.ico"
 !define MUI_ABORTWARNING
-!define MUI_WELCOMEPAGE_TEXT "Install ImageWalker 1.0, 2.0, 2.2, 2.3 and 3.0 side by side.$\r$\n$\r$\nSetup picks the right 32-bit or 64-bit build for this PC. Choose an edition from the ImageWalker Collection folder in Start."
+!define MUI_WELCOMEPAGE_TEXT "${WELCOME_TEXT}"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -38,16 +76,8 @@ VIAddVersionKey "LegalCopyright" "Copyright (c) Zac Walker"
 !insertmacro MUI_LANGUAGE "English"
 
 !ifdef SIGN_TOOL
-    !uninstfinalize '"${SIGN_TOOL}" sign /fd SHA256 /sha1 ${CERTIFICATE} /d "ImageWalker Collection Uninstaller" /tr "${TIMESTAMP_URL}" /td SHA256 "%1"' = 0
+    !uninstfinalize '"${SIGN_TOOL}" sign /fd SHA256 /sha1 ${CERTIFICATE} /d "${PRODUCT} Uninstaller" /tr "${TIMESTAMP_URL}" /td SHA256 "%1"' = 0
 !endif
-
-!macro ImageWalkerVersions Action
-    !insertmacro ${Action} 10 "1.0"
-    !insertmacro ${Action} 20 "2.0"
-    !insertmacro ${Action} 22 "2.2"
-    !insertmacro ${Action} 23 "2.3"
-    !insertmacro ${Action} 30 "3.0"
-!macroend
 
 !macro FileX64 Id Label
     File "${PAYLOAD_DIR}\x64\imagewalker${Id}.exe"
@@ -80,10 +110,12 @@ VIAddVersionKey "LegalCopyright" "Copyright (c) Zac Walker"
 
 !macro SharedFiles Action
     !insertmacro ${Action} "Readme.txt"
-    !insertmacro ${Action} "dic\en_GB.aff"
-    !insertmacro ${Action} "dic\en_GB.dic"
-    !insertmacro ${Action} "dic\en_US.aff"
-    !insertmacro ${Action} "dic\en_US.dic"
+    !if "${PRODUCT_ID}" == "legacy"
+        !insertmacro ${Action} "dic\en_GB.aff"
+        !insertmacro ${Action} "dic\en_GB.dic"
+        !insertmacro ${Action} "dic\en_US.aff"
+        !insertmacro ${Action} "dic\en_US.dic"
+    !endif
     !define LicenseRemaining `${LicenseManifest}`
     !insertmacro LicenseFiles ${Action}
     !undef LicenseRemaining
@@ -130,13 +162,84 @@ VIAddVersionKey "LegalCopyright" "Copyright (c) Zac Walker"
 
 !macro Preflight
     !insertmacro CheckManagedPath "$INSTDIR" 0x10
-    !insertmacro CheckManagedPath "$INSTDIR\dic" 0x10
+    !if "${PRODUCT_ID}" == "legacy"
+        !insertmacro CheckManagedPath "$INSTDIR\dic" 0x10
+    !endif
     !insertmacro CheckManagedPath "$INSTDIR\Licenses" 0x10
     !insertmacro CheckManagedPath "${SHORTCUT_DIR}" 0x10
     !insertmacro ImageWalkerVersions CheckEdition
     !insertmacro SharedFiles CheckShared
     !insertmacro CheckManagedPath "$INSTDIR\Uninstall.exe" 0
 !macroend
+
+; What each product takes over from a Collection install: 3.0 moves its settings, tools file and undo history into
+; its own folder and removes the Collection's copy of it; the Legacy Collection, installed in the Collection's
+; folder, removes 3.0 from it and the Collection's Start folder. Either order leaves the same result.
+!if "${PRODUCT_ID}" == "30"
+    !macro PreflightCollection
+        ${If} $CollectionDir != ""
+            !insertmacro CheckManagedPath "$CollectionDir\imagewalker30.exe" 0
+            !insertmacro CheckManagedPath "$CollectionDir\imagewalker30.ini" 0
+            !insertmacro CheckManagedPath "$CollectionDir\imagewalker30-tools.json" 0
+            !insertmacro CheckManagedPath "$CollectionDir\imagewalker30.undo" 0x10
+            !insertmacro CheckManagedPath "${COLLECTION_SHORTCUTS}\ImageWalker 3.0.lnk" 0
+        ${EndIf}
+    !macroend
+
+    !macro MoveFromCollection Name
+        ${IfNot} ${FileExists} "$INSTDIR\${Name}"
+        ${AndIf} ${FileExists} "$CollectionDir\${Name}"
+            Rename "$CollectionDir\${Name}" "$INSTDIR\${Name}"
+            IfErrors install_failed
+        ${EndIf}
+    !macroend
+
+    !macro TakeOverCollection
+        ${If} $CollectionDir != ""
+            !insertmacro MoveFromCollection "imagewalker30.ini"
+            !insertmacro MoveFromCollection "imagewalker30-tools.json"
+            !insertmacro MoveFromCollection "imagewalker30.undo"
+            Delete "$CollectionDir\imagewalker30.exe"
+            IfErrors install_failed
+            Delete "${COLLECTION_SHORTCUTS}\ImageWalker 3.0.lnk"
+            IfErrors install_failed
+            RMDir "${COLLECTION_SHORTCUTS}"
+            ClearErrors
+        ${EndIf}
+    !macroend
+!else
+    !macro CollectionEditions Action
+        !insertmacro ${Action} "1.0"
+        !insertmacro ${Action} "2.0"
+        !insertmacro ${Action} "2.2"
+        !insertmacro ${Action} "2.3"
+        !insertmacro ${Action} "3.0"
+    !macroend
+
+    !macro CheckCollectionShortcut Label
+        !insertmacro CheckManagedPath "${COLLECTION_SHORTCUTS}\ImageWalker ${Label}.lnk" 0
+    !macroend
+
+    !macro RemoveCollectionShortcut Label
+        Delete "${COLLECTION_SHORTCUTS}\ImageWalker ${Label}.lnk"
+        IfErrors install_failed
+    !macroend
+
+    !macro PreflightCollection
+        !insertmacro CheckManagedPath "$INSTDIR\imagewalker30.exe" 0
+        !insertmacro CheckManagedPath "${COLLECTION_SHORTCUTS}" 0x10
+        !insertmacro CollectionEditions CheckCollectionShortcut
+    !macroend
+
+    ; 3.0's settings, tools file and undo history stay for its own setup to move.
+    !macro TakeOverCollection
+        Delete "$INSTDIR\imagewalker30.exe"
+        IfErrors install_failed
+        !insertmacro CollectionEditions RemoveCollectionShortcut
+        RMDir "${COLLECTION_SHORTCUTS}"
+        ClearErrors
+    !macroend
+!endif
 
 !macro DefinePathCheck Prefix FileAccess CheckDirectoryWrite
 Function ${Prefix}CheckManagedPath
@@ -190,7 +293,7 @@ FunctionEnd
 
 Function .onInit
     ${IfNot} ${AtLeastWin10}
-        MessageBox MB_OK|MB_ICONSTOP "ImageWalker Collection requires Windows 10 or later." /SD IDOK
+        MessageBox MB_OK|MB_ICONSTOP "${PRODUCT} requires Windows 10 or later." /SD IDOK
         SetErrorLevel 1
         Abort
     ${EndIf}
@@ -203,27 +306,41 @@ Function .onInit
 FunctionEnd
 
 Section
+    !if "${PRODUCT_ID}" == "30"
+        ReadRegStr $CollectionDir HKCU "${COLLECTION_KEY}" "InstallLocation"
+        ${If} $CollectionDir == $INSTDIR
+            StrCpy $CollectionDir ""
+        ${EndIf}
+    !endif
     !insertmacro Preflight
+    !insertmacro PreflightCollection
 
     ClearErrors
     SetOutPath "$INSTDIR"
     IfErrors install_failed
-    CreateDirectory "$INSTDIR\dic"
-    IfErrors install_failed
+    !if "${PRODUCT_ID}" == "legacy"
+        CreateDirectory "$INSTDIR\dic"
+        IfErrors install_failed
+    !endif
     CreateDirectory "$INSTDIR\Licenses"
     IfErrors install_failed
-    CreateDirectory "${SHORTCUT_DIR}"
-    IfErrors install_failed
+    !ifdef SHORTCUT_FOLDER
+        CreateDirectory "${SHORTCUT_DIR}"
+        IfErrors install_failed
+    !endif
+    !insertmacro TakeOverCollection
     ${If} ${IsNativeAMD64}
         !insertmacro ImageWalkerVersions FileX64
     ${Else}
         !insertmacro ImageWalkerVersions FileX86
     ${EndIf}
 
-    SetOverwrite off
-    File "${PAYLOAD_DIR}\shared\imagewalker30-tools.json"
-    IfErrors install_failed
-    SetOverwrite on
+    !if "${PRODUCT_ID}" == "30"
+        SetOverwrite off
+        File "${PAYLOAD_DIR}\shared\imagewalker30-tools.json"
+        IfErrors install_failed
+        SetOverwrite on
+    !endif
     !insertmacro SharedFiles InstallShared
 
     WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -231,8 +348,8 @@ Section
     !insertmacro ImageWalkerVersions MakeShortcut
 
     WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${PRODUCT}"
-    WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${COLLECTION_VERSION}"
-    WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\imagewalker30.exe"
+    WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${DISPLAY_VERSION}"
+    WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\imagewalker${ICON_EDITION}.exe"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "${PUBLISHER}"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
@@ -262,8 +379,12 @@ Section "Uninstall"
     !insertmacro ImageWalkerVersions RemoveEdition
     !insertmacro SharedFiles RemoveShared
     !insertmacro RemoveManaged "$INSTDIR\Uninstall.exe"
-    RMDir "${SHORTCUT_DIR}"
-    RMDir "$INSTDIR\dic"
+    !ifdef SHORTCUT_FOLDER
+        RMDir "${SHORTCUT_DIR}"
+    !endif
+    !if "${PRODUCT_ID}" == "legacy"
+        RMDir "$INSTDIR\dic"
+    !endif
     RMDir "$INSTDIR\Licenses"
     RMDir "$INSTDIR"
     DeleteRegKey HKCU "${UNINSTALL_KEY}"

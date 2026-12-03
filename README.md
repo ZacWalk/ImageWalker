@@ -29,10 +29,12 @@ do.
 
 Every application is portable and free: settings sit beside the executable,
 each executable carries its own help, and there is no registration, reminder
-screen or feature limit. The Collection setup installs the five editions side by
-side, and the portable ZIP carries both architectures; see
-[build.md](docs/build.md#collection-release) for packaging and Windows
-requirements. For help or to report a bug, use
+screen or feature limit. ImageWalker 3.0 and the Legacy Collection of 1.0 to 2.3
+each come as a setup and a portable ZIP of both architectures, from
+[imagewalker.com](https://imagewalker.com/) or
+[GitHub Releases](https://github.com/ZacWalk/imagewalker/releases); see
+[build.md](docs/build.md#releases) for packaging and Windows requirements. For
+help or to report a bug, use
 [GitHub Issues](https://github.com/ZacWalk/imagewalker/issues).
 
 ## Screenshots

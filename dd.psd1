@@ -93,5 +93,55 @@
                 }
             }
         }
+        package = @{
+            description = 'Build, test, sign and package ImageWalker 3.0 and the Legacy Collection'
+            script = 'tools/dd-project.ps1'
+            effects = 'write'
+            'supports-dry-run' = $true
+            'timeout-secs' = 9999
+            platforms = @('x64-windows')
+            parameters = @{
+                'legacy-version' = @{
+                    type = 'string'
+                    required = $true
+                    description = 'The Legacy Collection version, a year and month such as 2026.12'
+                }
+                certificate = @{
+                    type = 'string'
+                    default = ''
+                    description = 'Thumbprint of the code-signing certificate'
+                }
+                unsigned = @{
+                    type = 'boolean'
+                    default = $false
+                    description = 'Package any tree without signing, to test setup; release refuses the result'
+                }
+                jobs = @{
+                    type = 'integer'
+                    default = 6
+                    description = 'Parallel build jobs'
+                }
+            }
+        }
+        release = @{
+            description = 'Publish one packaged product as a GitHub release'
+            script = 'tools/dd-project.ps1'
+            effects = 'write'
+            'supports-dry-run' = $true
+            'timeout-secs' = 1800
+            platforms = @('x64-windows')
+            parameters = @{
+                package = @{
+                    type = 'string'
+                    required = $true
+                    description = 'A product folder package wrote, such as out/release-<time>/3.0'
+                }
+                notes = @{
+                    type = 'string'
+                    default = ''
+                    description = 'A Markdown file saying what changed, for the top of the release notes'
+                }
+            }
+        }
     }
 }
