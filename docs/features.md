@@ -43,7 +43,8 @@ Diffractor's window:
 - Diffractor's title bar: ImageWalker's four-colour mark and name; Back,
   Forward, Up and Refresh; breadcrumbs for the folder shown in place of an
   address box - each part opening its folder, each chevron its subfolders - and
-  then Open folder and "..." (Settings and more, Alt+F). The status bar holds
+  then the Favorite star button (to add or remove the folder on the side bar),
+  Open folder and "..." (Settings and more, Alt+F). The status bar holds
   the status, its progress and the view's buttons, and a task's commands while
   it is open.
 - The main menu laid out as Chrome's and Diffractor's: Open folder and Open
@@ -51,9 +52,11 @@ Diffractor's window:
   screen in another, with Play, Slideshow and Mute; the tools, and Organize for
   what is done to the files; Settings, with the theme and the layout; Help;
   Exit. Each item shows its icon and keys; a dimmed one says why in a bubble.
-- A side bar of modes and places: Pictures, Videos and Music, then Documents,
-  Desktop and Downloads, before the folders pinned to it. Its Folders button
-  shows the folder tree.
+- An icon-only side bar of navigation and modes down the left edge, each symbol
+  named in a tooltip bubble with its shortcut: Folders to toggle the folder
+  tree; Edit, Convert, Batch rename and Full screen; and places (Pictures,
+  Videos, Music, Documents, Desktop and Downloads) before starred favourite
+  folders, with an overflow menu when the window is short.
 - Diffractor's items list: a folder's items in groups by type - folders,
   photos, videos, audio, documents and other - each headed by its name and how
   many it holds, SID tunes and tracker modules with the audio and Commodore 64
@@ -77,10 +80,13 @@ Diffractor's window:
   the window keeps the list and the properties. A photo zooms there apart from
   the window, as the window zooms one: the wheel steps it about the pointer, a
   press held looks at it at 100% until let go, a drag moves it and a
-  double-click goes between Fit and 100%. Each frames on its picture what the
+  double-click goes between Fit and 100%. Changing the picture ends any held
+  inspect or pan gesture before carrying its durable zoom to the new picture.
+  Each frames on its picture what the
   other shows of it, and the window's frame, dragged, moves what that screen
   shows. Close fades in at its top right while the pointer moves over it. Full
-  screen hides it, as full screen shows the picture already.
+  screen hides it, as full screen shows the picture already. With nothing to
+  present, ImageWalker's icon is centred on black.
 - The display stays awake while a video or sound plays, a Commodore 64 runs, a
   slideshow runs or the window is full screen.
 - Pictures are shown in sRGB: a photo's embedded colour profile is mapped to

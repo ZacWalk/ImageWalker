@@ -102,7 +102,6 @@ public:
 		SetScrollSizeList(true);
 		UpdateBars();
 		ResetCounters();
-		UpdateScrollSize();
 		Invalidate();
 	}
 
@@ -388,9 +387,10 @@ public:
 		return 0;
 	}	
 
-	LRESULT OnDestroy(UINT /*uMsg*/, WPARAM wParam, LPARAM lParam, BOOL& /*bHandled*/)
+	LRESULT OnDestroy(UINT /*uMsg*/, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 	{
 		ATLTRACE(_T("Destroy CFolderCtrl\n")); 		
+		bHandled = FALSE;
 		return 0;
 	}
 
@@ -479,19 +479,21 @@ public:
 		if (!::IsClipboardFormatAvailable(CF_HDROP) &&
 			::IsClipboardFormatAvailable(CF_DIB))
 		{
-			OpenClipboard();
+			IW::Image dib;
+			if (OpenClipboard())
+			{
+				HGLOBAL hglb = ::GetClipboardData(CF_DIB); 
 
-			HGLOBAL hglb = ::GetClipboardData(CF_DIB); 
+				if (hglb)
+				{			  
+					dib.Copy(hglb);
+				}
 
-			if (hglb)
-			{			  
-				IW::Image dib;
-				dib.Copy(hglb);
-
-				SaveNewImage(dib);
+				::CloseClipboard();
 			}
 
-			::CloseClipboard();
+			if (!dib.IsEmpty())
+				SaveNewImage(dib);
 		}
 		else
 		{

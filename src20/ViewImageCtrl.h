@@ -847,8 +847,7 @@ public:
 
 	CRect CollageCaptionRect() const
 	{
-		CRect rc;
-		GetClientRect(rc);
+		CRect rc = GetImageClientRect();
 
 		const int cy = 22;
 
@@ -1158,8 +1157,7 @@ public:
 		if (_cells.empty())
 			return;
 
-		CRect rectView;
-		GetClientRect(rectView);
+		CRect rectView = GetImageClientRect();
 		rectView.top = CollageCaptionRect().bottom;
 
 		if (rectView.IsRectEmpty())

@@ -37,17 +37,23 @@ namespace IW
 	{
 		CRect rectOut(rectIn);
 
-		if (rectIn.top < rectLimit.top)
+		if (rectOut.top < rectLimit.top)
 			rectOut.top = rectLimit.top;
 
-		if (rectIn.left < rectLimit.left)
+		if (rectOut.left < rectLimit.left)
 			rectOut.left = rectLimit.left;
 
-		if (rectIn.bottom > rectLimit.bottom)
+		if (rectOut.bottom > rectLimit.bottom)
 			rectOut.bottom = rectLimit.bottom;
 
-		if (rectIn.right > rectLimit.right)
+		if (rectOut.right > rectLimit.right)
 			rectOut.right = rectLimit.right;
+
+		if (rectOut.right < rectOut.left)
+			rectOut.right = rectOut.left;
+
+		if (rectOut.bottom < rectOut.top)
+			rectOut.bottom = rectOut.top;
 
 		return rectOut;
 	}
@@ -243,26 +249,56 @@ namespace IW
 		}
 
 
+		static void SplitPathComponents(const CString& strPath, CString& strDir, CString& strFileName, CString& strExt)
+		{
+			const int slash = (std::max)(strPath.ReverseFind(_T('\\')), strPath.ReverseFind(_T('/')));
+			const int nameStart = slash >= 0 ? slash + 1 : 0;
+			strDir = strPath.Left(nameStart);
+			const CString leaf = strPath.Mid(nameStart);
+			const int dot = leaf.ReverseFind(_T('.'));
+			if (dot > 0)
+			{
+				strFileName = leaf.Left(dot);
+				strExt = leaf.Mid(dot);
+			}
+			else
+			{
+				strFileName = leaf;
+				strExt.Empty();
+			}
+		}
+
+		static CString JoinPathComponents(LPCTSTR szDrive, LPCTSTR szDir, LPCTSTR szFileName, LPCTSTR szExt)
+		{
+			CString result;
+			if (szDrive) result += szDrive;
+			if (szDir) result += szDir;
+			if (szFileName) result += szFileName;
+			if (szExt && szExt[0] != 0)
+			{
+				if (szExt[0] != _T('.')) result += _T('.');
+				result += szExt;
+			}
+			return result;
+		}
+
 		void RemoveIllegalFromFileName()
 		{
-			TCHAR szFileName[_MAX_FNAME];
-			TCHAR szExt[_MAX_EXT];
-			TCHAR szDrive[_MAX_DRIVE];
-			TCHAR szDir[_MAX_DIR];
+			CString strDir, strFileName, strExt;
+			SplitPathComponents(_strPath, strDir, strFileName, strExt);
 
-			_tsplitpath_s( _strPath, szDrive, countof(szDrive), szDir, countof(szDir), szFileName, countof(szFileName), szExt, countof(szExt));
+			RemoveIllegalFromFileName(strFileName.GetBuffer());
+			strFileName.ReleaseBuffer();
+			RemoveIllegalFromFileName(strExt.GetBuffer());
+			strExt.ReleaseBuffer();
 
-			RemoveIllegalFromFileName(szFileName);
-			RemoveIllegalFromFileName(szExt);
-
-			MakePath(szDrive, szDir, szFileName, szExt);
+			_strPath = JoinPathComponents(nullptr, strDir, strFileName, strExt);
 		}
 
 
 		void MakePath(LPCTSTR szDrive, LPCTSTR szDir, LPCTSTR szFileName, LPCTSTR szExt)
 		{
-			_tmakepath_s(_strPath.GetBuffer(MAX_PATH), MAX_PATH, szDrive, szDir, szFileName, szExt);
-			_strPath.ReleaseBuffer();
+			_strPath = JoinPathComponents(szDrive, szDir, szFileName, szExt);
 		}
 
 		void RemoveIllegalFromFileName(LPTSTR sz)
@@ -289,28 +325,23 @@ namespace IW
 
 		CString GetFileName() const
 		{
-			TCHAR szFileName[_MAX_FNAME];
-			_tsplitpath_s(_strPath, NULL, 0, NULL, 0, szFileName, _MAX_FNAME, NULL, 0);
-			return szFileName;
+			CString strDir, strFileName, strExt;
+			SplitPathComponents(_strPath, strDir, strFileName, strExt);
+			return strFileName;
 		}
 
 		void SetExtension(LPCTSTR szExt)
 		{
-			TCHAR szFileName[_MAX_FNAME];
-			TCHAR szDrive[_MAX_DRIVE];
-			TCHAR szDir[_MAX_DIR];
-
-			_tsplitpath_s(_strPath, szDrive, countof(szDrive), szDir, countof(szDir), szFileName, countof(szFileName), NULL, 0);
-			MakePath(szDrive, szDir, szFileName, szExt);
+			CString strDir, strFileName, strExt;
+			SplitPathComponents(_strPath, strDir, strFileName, strExt);
+			_strPath = JoinPathComponents(nullptr, strDir, strFileName, szExt);
 		}
 
 		void SetFileNameAndExtension(LPCTSTR szFileName, LPCTSTR szExt)
 		{
-			TCHAR szDrive[_MAX_DRIVE];
-			TCHAR szDir[_MAX_DIR];
-
-			_tsplitpath_s(_strPath, szDrive, countof(szDrive), szDir, countof(szDir), NULL, 0, NULL, 0);
-			MakePath(szDrive, szDir, szFileName, szExt);
+			CString strDir, strFileName, strExt;
+			SplitPathComponents(_strPath, strDir, strFileName, strExt);
+			_strPath = JoinPathComponents(nullptr, strDir, szFileName, szExt);
 		}
 
 
@@ -333,18 +364,14 @@ namespace IW
 
 		void RemoveFileName()
 		{
-			TCHAR szDrive[_MAX_DRIVE];
-			TCHAR szDir[_MAX_DIR];
-
-			_tsplitpath_s(_strPath, szDrive, countof(szDrive), szDir, countof(szDir), NULL, 0, NULL, 0);
-			MakePath(szDrive, szDir, NULL, NULL);
+			CString strDir, strFileName, strExt;
+			SplitPathComponents(_strPath, strDir, strFileName, strExt);
+			_strPath = strDir;
 		}
 
 		void StripToFilename()
 		{
-			TCHAR szFileName[_MAX_FNAME];
-			_tsplitpath_s(_strPath, NULL, 0, NULL, 0, szFileName, countof(szFileName), NULL, 0);
-			_strPath = szFileName;
+			_strPath = GetFileName();
 		}
 
 		void StripToExtension()
@@ -643,10 +670,11 @@ namespace IW
 		{
 			assert(hFile != INVALID_HANDLE_VALUE);
 
-			DWORD nHigh = 0;
-			DWORD nLow = ::GetFileSize(hFile, &nHigh);
+			LARGE_INTEGER size = {};
+			if (!::GetFileSizeEx(hFile, &size) || size.QuadPart < 0)
+				return FileSize();
 
-			return FileSize(nHigh, nLow);
+			return FileSize(static_cast<unsigned __int64>(size.QuadPart));
 		}
 
 		CString ToString(LCID locale = LOCALE_USER_DEFAULT) const

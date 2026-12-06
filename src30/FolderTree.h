@@ -4,6 +4,7 @@
 #pragma once
 
 #include <libdesktop/ui.h>
+#include <libdesktop/ui/pane.h>
 #include <libdesktop/ui/views/view_base.h>
 
 #include <cstddef>
@@ -132,16 +133,14 @@ namespace iw::folders
 		// where it is scrolled away, until reveal_row scrolls it into view.
 		core::recti row_bounds(size_t row) const;
 		void reveal_row(size_t row) { ensure_visible(row); }
+		// When true, the adjacent split_scroll_control draws and tracks the vertical scrollbar in one combined column.
+		void set_external_scrollbar(const bool external) { externalScrollbar_ = external; }
+		void set_scroll_changed_handler(std::function<void()> handler) { scrollChanged_ = std::move(handler); }
+		void set_scroll_y(int y);
+		std::vector<int> selection_marks() const;
 
-		void on_placed(render::measure_context& mc) override;
 		void paint(render::draw_context& dc, bool focused) const override;
-		bool on_key(char32_t key, ::platform::key_state keys) override;
-		void on_pointer_down(const ::platform::pointer_event& e) override;
-		void on_pointer_move(const ::platform::pointer_event& e) override;
-		void on_double_click(const ::platform::pointer_event& e) override;
-		void on_pointer_leave(const ::platform::pointer_event& e) override;
-		bool on_wheel(const ::platform::wheel_event& e) override;
-		void scale_changed() override;
+		bool on_event(const ::ui::control_event& e) override;
 
 	private:
 		enum class Part
@@ -160,11 +159,14 @@ namespace iw::folders
 		void update_metrics(render::measure_context& mc);
 		void rows_changed();
 		void ensure_visible(size_t row);
+		void notify_scroll_changed() const;
 		Hit hit_test(core::pointi loc) const;
 		void report_if_changed(const std::optional<std::filesystem::path>& before);
 
 		FolderTreeModel model_;
 		Events events_;
+		std::function<void()> scrollChanged_;
+		bool externalScrollbar_{};
 		render::font_face font_{render::font_face::dialog};
 		double scale_{1.0};
 		int rowHeight_{20};
@@ -178,29 +180,34 @@ namespace iw::folders
 	// root last, so a folder is shown under the nearest of them.
 	std::vector<Folder> folder_roots();
 	// The folders in folder that are not hidden, in the order shown; none where it cannot be read.
-	std::optional<std::vector<Folder>> list_subfolders(const std::filesystem::path& folder, const std::stop_token& stop);
+	std::optional<std::vector<Folder>> list_subfolders(const std::filesystem::path& folder,
+	                                                   const std::stop_token& stop);
 
 	// The tree in a pane of its own beside the window's body: drives and folders listed off the UI thread, and files
-	// dropped on a folder handed to the window, which copies them there, or moves them with Shift.
-	class FolderPane final : public ::ui::frame_host, public std::enable_shared_from_this<FolderPane>
+	// dropped on a folder handed to the window, which copies them there, or moves them with Shift. It draws in a pane of
+	// the window's tree (FolderPane), which owns it, and owns the tree's control.
+	class FolderTree final : public ::ui::frame_host
 	{
 	public:
 		struct Events
 		{
 			std::function<void(const std::filesystem::path&)> selected;
-			std::function<void(std::vector<std::filesystem::path> files, const std::filesystem::path& folder, bool move)>
+			std::function<void(std::vector<std::filesystem::path> files, const std::filesystem::path& folder,
+			                   bool move)>
 				dropped;
 		};
 
-		explicit FolderPane(Events events);
-		~FolderPane() override;
-		FolderPane(const FolderPane&) = delete;
-		FolderPane& operator=(const FolderPane&) = delete;
+		// Its control draws in pane and finds the pane's frame itself, so the tree keeps nothing of it.
+		FolderTree(::ui::pane& pane, Events events);
+		~FolderTree() override;
+		FolderTree(const FolderTree&) = delete;
+		FolderTree& operator=(const FolderTree&) = delete;
 
-		// Makes its pane in parent; false where there is none.
-		bool create(const ::ui::frame_ptr& parent);
-		const ::ui::frame_ptr& frame() const { return frame_; }
-		const std::shared_ptr<FolderTreeView>& view() const { return view_; }
+		// The frame its pane is made with: one that takes the keyboard through the tree's control alone.
+		static ::ui::frame_style pane_style();
+
+		FolderTreeView& view() { return view_; }
+		const FolderTreeView& view() const { return view_; }
 		// Selects path once it is shown, opening the folders above it.
 		void reveal(const std::filesystem::path& path);
 		// Lists the drives again; the folder selected is shown again under them.
@@ -211,19 +218,25 @@ namespace iw::folders
 		// frame_host
 		void on_window_layout(render::measure_context& mc, core::sizei extent, bool is_minimized) override;
 		void on_window_paint(render::draw_context& dc) override;
-		void visit_elements(const std::function<void(const ::ui::element_ptr&, core::pointi)>& visit) override;
+		void visit_elements(core::function_ref<void(::ui::element&, core::pointi)> visit) override;
 		::platform::drop_effect drag_over(const ::platform::clipboard_data& data, ::platform::key_state keys,
 		                                  core::pointi loc) override;
 		::platform::drop_effect drag_drop(::platform::clipboard_data& data, ::platform::key_state keys,
 		                                  core::pointi loc) override;
 
 	private:
+		FolderTreeView::Events tree_events();
 		void list(const std::filesystem::path& folder);
 		std::optional<std::filesystem::path> drop_target(core::pointi loc) const;
 
 		Events events_;
-		::ui::frame_ptr frame_;
-		std::shared_ptr<FolderTreeView> view_;
+		FolderTreeView view_;
 		std::uint64_t rootsGeneration_{};
+		// What the listings the workers make come back through: nothing once the tree has gone. Declared last, so it goes
+		// first.
+		::platform::ui_scope scope_;
 	};
+
+	// The folder tree in the pane it draws in, which owns it: what the window holds.
+	using FolderPane = ::ui::pane_of<FolderTree>;
 }

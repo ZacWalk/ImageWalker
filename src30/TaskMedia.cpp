@@ -3,12 +3,14 @@
 
 #include "TaskMedia.h"
 
+#include "DesktopServices.h"
 #include "DiagnosticLog.h"
 #include "Paths.h"
 #include "TaskEdit.h"
 #include "Theme.h"
 #include "Undo.h"
 #include "Work.h"
+#include <libdesktop/ui/dialogs.h>
 
 #include <algorithm>
 #include <cwctype>
@@ -39,6 +41,7 @@ namespace iw
 			removeSound,
 			saveHeading,
 			indexFirst,
+			repairDamaged,
 			saveDivider
 		};
 
@@ -178,8 +181,26 @@ namespace iw
 		for (const int id : {turnLeft, turnRight, resetTurn}) panel_.find(id)->buttonRow = 2;
 		label(saveDivider, {}, Kind::separator);
 		label(saveHeading, L"Save options", Kind::heading, icon_index::save);
-		label(indexFirst, L"Write MP4 and QuickTime files with their index at the front", Kind::checkBox);
-		panel_.set_checked(indexFirst, true);
+		const auto store = ::platform::settings();
+		label(indexFirst, L"Write MP4s with their index at the front", Kind::checkBox);
+		panel_.set_checked(indexFirst, store->get("Edit", "MediaIndexFirst", true));
+		panel_.find(indexFirst)->changed = [this]
+		{
+			if (const auto* c = panel_.find(indexFirst))
+				::platform::settings()->write("Edit", "MediaIndexFirst", c->checked);
+		};
+		repair_ = store->get("Edit", "MediaRepair", false);
+		label(repairDamaged, L"Attempt to fix damaged files (don't fail on file errors)", Kind::checkBox);
+		panel_.set_checked(repairDamaged, repair_);
+		panel_.find(repairDamaged)->changed = [this]
+		{
+			if (const auto* c = panel_.find(repairDamaged))
+			{
+				repair_ = c->checked;
+				::platform::settings()->write("Edit", "MediaRepair", repair_);
+				refresh_commands();
+			}
+		};
 		inspect_media();
 		update_edit();
 	}
@@ -187,7 +208,8 @@ namespace iw
 	std::vector<CommandPtr> TaskMedia::commands()
 	{
 		if (!commands_.empty()) return commands_;
-		const auto weak = std::weak_ptr<TaskMedia>(std::static_pointer_cast<TaskMedia>(shared_from_this()));
+		// The window's bars hold these, and may run or ask them after the task has gone: through the task's scope, they
+		// do nothing then.
 		const auto add = [&](const std::string_view id, const std::string_view name, const icon_index icon, auto run,
 		                     auto enabled, const bool highlight = false, const bool labelled = false)
 		{
@@ -195,15 +217,8 @@ namespace iw
 			                             .text = std::string(name),
 			                             .icon = icon,
 			                             .barText = labelled ? std::string(name) : std::string{},
-			                             .invoke = [weak, run]
-			{
-				if (const auto self = weak.lock()) run(*self);
-			},
-			                             .enabled = [weak, enabled]
-			{
-				const auto self = weak.lock();
-				return self && enabled(*self);
-			}});
+			                             .invoke = scope().guard([this, run] { run(*this); }),
+			                             .enabled = scope().guard([this, enabled] { return enabled(*this); })});
 			command->command()->highlight = highlight;
 			commands_.push_back(std::move(command));
 		};
@@ -225,14 +240,16 @@ namespace iw
 			add("media_save_as", "Save as", icon_index::save_copy, [](TaskMedia& self) { self.save_edit(true); },
 			    [](const TaskMedia& self) { return self.can_copy(); }, false, true);
 			add("media_save", "Save", icon_index::save, [](TaskMedia& self) { self.save_edit(false); },
-			    [](const TaskMedia& self) { return self.can_copy() && self.draft_.changed(); }, false, true);
+			    [](const TaskMedia& self) { return self.can_copy() && (self.draft_.changed() || self.repair_); }, false,
+			    true);
 			return commands_;
 		}
 		for (const auto& [id, name, icon, command] :
 		     {std::tuple{playButton, "Play", icon_index::play, "media_play"},
 		      std::tuple{pauseButton, "Pause", icon_index::pause, "media_pause"},
 		      std::tuple{stopButton, "Stop", icon_index::stop, "media_stop"}})
-			add(command, name, icon, [id](TaskMedia& self)
+			add(command, name, icon,
+			    [id](TaskMedia& self)
 			{
 				if (auto* control = self.panel_.find(id)) self.control_activated(*control);
 			}, [id](const TaskMedia& self)
@@ -247,11 +264,11 @@ namespace iw
 	{
 		if (initialized_ || closing_) return;
 		initialized_ = true;
-		const auto weak = std::weak_ptr<TaskMedia>(std::static_pointer_cast<TaskMedia>(shared_from_this()));
-		player_ = media::create_player(frame_, [weak](const media::PlaybackStatus& status)
+		// The player is the task's, and reports on the UI thread while both are there.
+		player_ = media::create_player(pane_.frame(), scope().guard([this](const media::PlaybackStatus& status)
 		{
-			if (const auto self = weak.lock(); self && !self->closing_) self->update_playback(status);
-		});
+			if (!closing_) update_playback(status);
+		}));
 		if (player_)
 		{
 			player_->bounds(video_bounds(contentBounds_));
@@ -265,7 +282,21 @@ namespace iw
 		}
 		if (editing_) return;
 		const auto stop = metadataStop_.get_token();
-		work::queue(work::Queue::metadata, [weak, path = path_, stop]
+		// Made here, on the UI thread, and called there with what the worker read: nothing once the task has gone.
+		auto described = scope().guard([this, stop](const media::Info& info)
+		{
+			if (closing_ || stop.stop_requested()) return;
+			std::wstring text = info.error;
+			if (info.hasDuration) text += L"\nDuration: " + media::duration_text(info.duration);
+			if (info.width > 0 && info.height > 0)
+				text += std::format(L"\nVideo: {} x {} pixels", info.width, info.height);
+			if (info.frameRate > 0) text += std::format(L"\nFrame rate: {:.3f} fps", info.frameRate);
+			if (!info.codec.empty()) text += L"\n" + info.codec;
+			if (text.empty()) text = L"No media information is available.";
+			if (auto* control = panel_.find(metadataLabel)) control->label = std::move(text);
+			invalidate();
+		});
+		work::queue(work::Queue::metadata, [described, path = path_, stop]
 		{
 			media::Info info;
 			try
@@ -277,20 +308,7 @@ namespace iw
 				info.error = L"Unable to read media information.";
 			}
 			if (stop.stop_requested()) return;
-			::platform::run_ui([weak, info = std::move(info), stop]
-			{
-				const auto self = weak.lock();
-				if (!self || self->closing_ || stop.stop_requested()) return;
-				std::wstring text = info.error;
-				if (info.hasDuration) text += L"\nDuration: " + media::duration_text(info.duration);
-				if (info.width > 0 && info.height > 0)
-					text += std::format(L"\nVideo: {} x {} pixels", info.width, info.height);
-				if (info.frameRate > 0) text += std::format(L"\nFrame rate: {:.3f} fps", info.frameRate);
-				if (!info.codec.empty()) text += L"\n" + info.codec;
-				if (text.empty()) text = L"No media information is available.";
-				if (auto* control = self->panel_.find(metadataLabel)) control->label = std::move(text);
-				self->invalidate();
-			});
+			::platform::run_ui([described, info = std::move(info)]() mutable { described(info); });
 		});
 	}
 
@@ -317,8 +335,8 @@ namespace iw
 		              {picture.x + inset, picture.y + inset, (std::max)(0, picture.width - inset * 2),
 		               (std::max)(0, picture.height - inset * 2)},
 		              {230, 230, 230},
-		              ui::TextFormat::center | ui::TextFormat::verticalCenter |
-		                  ui::TextFormat::singleLine | ui::TextFormat::endEllipsis);
+		              ui::TextFormat::center | ui::TextFormat::verticalCenter | ui::TextFormat::singleLine |
+		                  ui::TextFormat::endEllipsis);
 	}
 
 	void TaskMedia::update_playback(const media::PlaybackStatus& status)
@@ -406,25 +424,26 @@ namespace iw
 		if (editing_)
 		{
 			const auto key = input.key;
-			if (input.key == ::platform::keys::ESCAPE && content_dragging())
+			if (input.key == ::platform::key::escape && content_dragging())
 			{
 				finish_drag(true);
 				return true;
 			}
-			if (input.control && key == L'Z') return undo_draft();
-			if ((input.alt && input.key == ::platform::keys::RETURN) || (input.control && key == L'S'))
+			if (input.control && key == ::platform::key::z) return undo_draft();
+			if ((input.alt && input.key == ::platform::key::enter) || (input.control && key == ::platform::key::s))
 			{
 				save_edit(input.shift);
 				return true;
 			}
-			if (!input.control && !input.alt && !input.shift && (key == L'I' || key == L'O') && can_copy())
+			if (!input.control && !input.alt && !input.shift &&
+			    (key == ::platform::key::i || key == ::platform::key::o) && can_copy())
 			{
-				set_cut(key == L'I', position_);
+				set_cut(key == ::platform::key::i, position_);
 				return true;
 			}
 		}
 		if (!player_ || input.control || input.alt || input.shift || saving_) return false;
-		if (input.key == ::platform::keys::F7)
+		if (input.key == ::platform::key::f7)
 		{
 			if (const auto* volume = panel_.find(volumeSlider))
 			{
@@ -434,19 +453,19 @@ namespace iw
 			}
 			return true;
 		}
-		if (input.key == ::platform::keys::SPACE)
+		if (input.key == ::platform::key::space)
 		{
 			toggle_play();
 			return true;
 		}
-		if (input.key == ::platform::keys::LEFT || input.key == ::platform::keys::RIGHT)
+		if (input.key == ::platform::key::left || input.key == ::platform::key::right)
 		{
 			const auto step = 5 * media::ticksPerSecond;
 			const auto position = editing_ ? position_ : playback_.position;
 			const auto duration = editing_ ? editInfo_.duration : playback_.duration;
-			const auto target = input.key == ::platform::keys::LEFT ? (std::max)(std::int64_t{0}, position - step)
-			                    : position < duration - step         ? position + step
-			                                                         : duration;
+			const auto target = input.key == ::platform::key::left ? (std::max)(std::int64_t{0}, position - step)
+			                    : position < duration - step       ? position + step
+			                                                       : duration;
 			seek(target);
 			return true;
 		}
@@ -462,9 +481,19 @@ namespace iw
 		digest_.reset();
 		editInfo_ = {};
 		const auto stop = metadataStop_.get_token();
-		const auto weak = weak_from_this();
-		if (!work::queue(work::Queue::metadata,
-		                          [weak, path = path_, stop, job = metadataStop_]() mutable
+		// Made here, on the UI thread, and called there with what the worker found: nothing once the task has gone.
+		auto inspected = scope().guard(
+			[this, stop](const std::optional<files::FileSnapshot>& source,
+		                 const std::optional<std::array<unsigned char, 32>>& digest, const media::edit::Info& info)
+		{
+			if (stop.stop_requested() || closing_) return;
+			source_ = source;
+			digest_ = digest;
+			editInfo_ = info;
+			inspecting_ = false;
+			update_edit();
+		});
+		if (!work::queue(work::Queue::metadata, [inspected, path = path_, stop, job = metadataStop_]() mutable
 		{
 			const std::stop_callback exit(work::exit_token(), [&] { job.request_stop(); });
 			media::edit::Info info;
@@ -487,16 +516,8 @@ namespace iw
 				info.error = L"Could not inspect the media file.";
 			}
 			if (stop.stop_requested()) return;
-			::platform::run_ui([weak, source, digest, info = std::move(info), stop]
-			{
-				const auto self = std::static_pointer_cast<TaskMedia>(weak.lock());
-				if (!self || stop.stop_requested() || self->closing_) return;
-				self->source_ = source;
-				self->digest_ = digest;
-				self->editInfo_ = info;
-				self->inspecting_ = false;
-				self->update_edit();
-			});
+			::platform::run_ui([inspected, source, digest, info = std::move(info)]() mutable
+			{ inspected(source, digest, info); });
 		}))
 		{
 			inspecting_ = false;
@@ -541,6 +562,7 @@ namespace iw
 		panel_.set_enabled(turnRight, ready && editInfo_.turn);
 		panel_.set_enabled(resetTurn, ready && draft_.turn != 0);
 		panel_.set_enabled(indexFirst, ready && (editInfo_.mp4 || editInfo_.turn));
+		panel_.set_enabled(repairDamaged, ready);
 		const bool video = inspecting_ || editInfo_.video;
 		for (const int id : {turnHeading, turnLeft, turnRight, resetTurn, removeSound})
 			panel_.find(id)->visible = video;
@@ -548,11 +570,26 @@ namespace iw
 		{
 			note->label = inspecting_ ? L"Checking the media tracks..." : editInfo_.error;
 			if (!inspecting_ && note->label.empty())
+			{
 				note->label =
 					editInfo_.duration > 0
-						? L"Drag the handles at each end of the scrubber to choose what is kept, or press I and O to "
-						  L"start or end at the frame shown. The copy may start at the key frame before its start."
+						? (editInfo_.exactStart
+				               ? L"Drag the handles at each end of the scrubber to choose what is kept, or press I and "
+				                 L"O to start or end at the frame shown."
+				               : L"Drag the handles at each end of the scrubber to choose what is kept, or press I and "
+				                 L"O to start or end at the frame shown. The copy may start at the key frame before "
+				                 L"its start.")
 						: L"This file has no known duration. It can be copied, but not trimmed.";
+				if (!editInfo_.droppedStreams.empty())
+				{
+					note->label += L"\nStreams not supported by the target format will be omitted: ";
+					for (size_t i = 0; i < editInfo_.droppedStreams.size(); ++i)
+					{
+						if (i > 0) note->label += L", ";
+						note->label += editInfo_.droppedStreams[i];
+					}
+				}
+			}
 		}
 		set_edit_status();
 		refresh_commands();
@@ -670,7 +707,7 @@ namespace iw
 		const auto how = std::exchange(drag_, Drag::none);
 		if (cancel) draft_ = beforeDrag_;
 		else push_undo(beforeDrag_);
-		if (frame_) frame_->capture_pointer(false);
+		pane_.frame().capture_pointer(false);
 		seek(cancel || how != Drag::playhead ? position_ : dragPosition_);
 		if (resumeAfterDrag_ && player_)
 		{
@@ -705,7 +742,7 @@ namespace iw
 			beforeDrag_ = draft_;
 			resumeAfterDrag_ = playback_.state == media::PlaybackState::playing;
 			if (player_) player_->pause();
-			if (frame_) frame_->capture_pointer(true);
+			pane_.frame().capture_pointer(true);
 		}
 		if (!content_dragging()) return false;
 		if (message == Mouse::move || message == Mouse::leftButtonDown || message == Mouse::leftButtonUp)
@@ -780,15 +817,70 @@ namespace iw
 		saveStop_ = {};
 		panel_.set_interactive(false);
 		const auto stop = saveStop_.get_token();
-		const auto weak = weak_from_this();
 		const auto source = *source_;
 		const auto digest = *digest_;
 		const auto index = panel_.find(indexFirst)->checked;
+		const bool repair = repair_;
 		set_status(std::format(L"Copying media to {}...", destination.filename().wstring()));
 		refresh_commands();
-		if (work::queue(work::Queue::task,
-		                         [weak, destination, expected = *expected, inPlace, path = path_, source, digest,
-		                          draft = draft_, index, stop, job = saveStop_]() mutable
+		// Made here, on the UI thread, and called there once the copy is done: nothing once the task has gone.
+		auto copied = scope().guard(
+			[this, destination, inPlace](const media::edit::Result& result, const std::wstring& warning)
+		{
+			if (closing_) return;
+			// What the host does with the copy may close the task, which then lasts until this returns.
+			const ::platform::dispatch_scope dispatching;
+			saving_ = false;
+			const bool close = std::exchange(closeAfterSave_, false);
+			panel_.set_interactive(true);
+			if (!warning.empty()) show_error(warning);
+			if (!result)
+			{
+				update_edit();
+				if (player_) player_->open(path_, false);
+				show_error(result.error + L" The draft was kept.");
+				return;
+			}
+			if (result.actualFirst != draft_.first && result.actualFirst >= 0)
+				diagnostics::write(L"Media copy starts at " + media::duration_text(result.actualFirst) + L".");
+			// Diffractor's repair report after copying a damaged file.
+			if (result.repairSkipped > 0 || result.repairEndedAt >= 0.0)
+			{
+				std::wstring report = L"The file is damaged. The copy keeps what could be read.";
+				if (result.repairSkipped > 0)
+					report += std::format(L"\nDamaged parts left out: {}", result.repairSkipped);
+				if (result.repairEndedAt >= 0.0)
+				{
+					const auto endedTicks =
+						static_cast<std::int64_t>(std::llround(result.repairEndedAt * media::ticksPerSecond));
+					report += std::format(L"\nThe copy ends at {}, where the file could be read no further.",
+					                      media::duration_text(endedTicks));
+				}
+				::ui::show_message_box(pane_.frame(), desktop::utf8(report), "Edit media",
+				                       {::platform::message_box_buttons::ok, ::platform::message_box_icon::info});
+			}
+			draft_ = {};
+			undo_.clear();
+			if (const auto saved = host_.saved) saved(destination, !inPlace && !close);
+			if (close)
+			{
+				ask_host_to_close();
+				return;
+			}
+			if (inPlace)
+			{
+				inspect_media();
+				update_edit();
+				if (player_)
+				{
+					player_->turn(0);
+					player_->open(path_, false);
+					apply_volume();
+				}
+			}
+		});
+		if (work::queue(work::Queue::task, [copied, destination, expected = *expected, path = path_, source, digest,
+		                                    draft = draft_, index, repair, stop, job = saveStop_]() mutable
 		{
 			const std::stop_callback exit(work::exit_token(), [&] { job.request_stop(); });
 			media::edit::Result result;
@@ -811,7 +903,7 @@ namespace iw
 						                                              [&](const files::StagedStream& stream)
 						{
 							result = media::edit::copy(path, paths::lowercase_extension(destination), draft, index,
-							                           stream, stop);
+							                           stream, stop, repair);
 							return static_cast<bool>(result);
 						}, [&]
 						{
@@ -833,45 +925,8 @@ namespace iw
 			{
 				result.error = L"Media editing failed. Check whether a copy appeared before trying again.";
 			}
-			::platform::run_ui([weak, destination, inPlace, result = std::move(result), warning = std::move(warning)]
-			{
-				const auto self = std::static_pointer_cast<TaskMedia>(weak.lock());
-				if (!self || self->closing_) return;
-				self->saving_ = false;
-				const bool close = std::exchange(self->closeAfterSave_, false);
-				self->panel_.set_interactive(true);
-				if (!warning.empty()) self->show_error(warning);
-				if (!result)
-				{
-					self->update_edit();
-					if (self->player_) self->player_->open(self->path_, false);
-					self->show_error(result.error + L" The draft was kept.");
-					return;
-				}
-				if (result.actualFirst != self->draft_.first && result.actualFirst >= 0)
-					diagnostics::write(L"Media copy starts at " + media::duration_text(result.actualFirst) +
-					                           L".");
-				self->draft_ = {};
-				self->undo_.clear();
-				const auto saved = self->host_.saved;
-				if (saved) saved(destination, !inPlace && !close);
-				if (close)
-				{
-					self->ask_host_to_close();
-					return;
-				}
-				if (inPlace)
-				{
-					self->inspect_media();
-					self->update_edit();
-					if (self->player_)
-					{
-						self->player_->turn(0);
-						self->player_->open(self->path_, false);
-						self->apply_volume();
-					}
-				}
-			});
+			::platform::run_ui([copied, result = std::move(result), warning = std::move(warning)]() mutable
+			{ copied(result, warning); });
 		}))
 			return true;
 		saving_ = closeAfterSave_ = false;

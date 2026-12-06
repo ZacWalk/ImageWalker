@@ -37,21 +37,43 @@ namespace iw::files
 		duration
 	};
 
-	using imaging::ImageSaveFormat;
+	// ImageWalker 3.0's own output formats: matches Diffractor's JPEG, PNG, WebP, JPEG XL, and AVIF
+	// set (keeping historical numeric values for saved PasteImageFormat settings and internal BMP/TIFF).
+	enum class ImageSaveFormat
+	{
+		png = 0,
+		jpeg = 1,
+		bmp = 2,
+		tiff = 3,
+		webp = 4,
+		jxl = 5,
+		avif = 6
+	};
 
 	struct Metadata
 	{
 		std::uintmax_t size{};
 		std::filesystem::file_time_type modified{};
 		std::wstring camera;
+		std::wstring cameraMake;
+		std::wstring cameraModel;
 		// The capture date as EXIF writes it, "2024:05:01 14:30:00", which rename tokens read.
 		std::wstring dateTaken;
 		std::wstring exposure;
 		std::wstring aperture;
 		std::wstring iso;
 		std::wstring focalLength;
+		std::wstring focalLength35mm;
 		// The colour profile's name, which read_metadata leaves to read_colour_profile: only a view shows it.
 		std::wstring colourProfile;
+		std::wstring colourMapping;
+		std::wstring pixelFormat;
+		int bitDepth{};
+		bool hdr{};
+		std::wstring hdrTransfer;
+		bool gainMap{};
+		bool animated{};
+		std::uint16_t orientation{1};
 		bool hasSize{};
 		bool hasModified{};
 		std::int64_t duration{}; // Media Foundation 100-nanosecond units.
@@ -59,6 +81,12 @@ namespace iw::files
 		int videoHeight{};
 		double frameRate{};
 		std::wstring codec;
+		std::wstring videoCodec;
+		std::int64_t bitrate{};
+		std::wstring audioCodec;
+		int audioSampleRate{};
+		int audioChannels{};
+		std::wstring audioSampleType;
 		std::wstring mediaError;
 		bool hasDuration{};
 		bool hasVideo{};
@@ -67,17 +95,42 @@ namespace iw::files
 		std::wstring title;
 		// 1 to 5 stars, 0 for none and -1 for rejected; absent where the file keeps none.
 		std::optional<int> rating;
+		std::wstring label;
 		std::wstring lens;
 		// Where it was taken: the position, and the place's names, city first.
 		std::optional<double> latitude;
 		std::optional<double> longitude;
 		std::wstring place;
+		std::wstring city;
+		std::wstring state;
+		std::wstring country;
 		std::vector<std::wstring> keywords;
+		std::vector<std::wstring> people;
 		std::wstring description;
+		std::wstring comment;
+		std::wstring synopsis;
 		std::wstring artist;
+		std::wstring albumArtist;
 		std::wstring album;
 		std::wstring genre;
+		std::wstring composer;
+		std::wstring performer;
+		std::wstring publisher;
+		std::wstring encoder;
+		std::wstring show;
+		int season{};
+		int episode{};
+		int track{};
+		int disc{};
 		int year{};
+		std::wstring copyrightNotice;
+		std::wstring copyrightCreator;
+		std::wstring copyrightCredit;
+		std::wstring copyrightSource;
+		std::wstring copyrightUrl;
+		std::wstring retroSystem;
+		std::wstring retroGame;
+		std::vector<std::wstring> retroContents;
 		// A photo's own pixels, upright; zero where they were not read.
 		int width{};
 		int height{};
@@ -168,11 +221,17 @@ namespace iw::files
 	DecodedImage load_shown_image(const std::filesystem::path& path, int maximumWidth, int maximumHeight);
 	DecodedImage load_thumbnail(const std::filesystem::path& path, int maximumWidth, int maximumHeight);
 	using imaging::downsample_bgra_2x;
-	using imaging::writable_image_formats;
-	using imaging::image_save_format_name;
-	using imaging::image_save_extension;
+	std::vector<ImageSaveFormat> writable_image_formats();
+	const wchar_t* image_save_format_name(ImageSaveFormat format);
+	const wchar_t* image_save_extension(ImageSaveFormat format);
+	bool is_raw_extension(std::wstring_view extension);
 
 	std::wstring in_place_edit_block_reason(const std::filesystem::path& path, ImageSaveFormat outputFormat);
+	// Rotates a photo 90 degrees clockwise or anti-clockwise (losslessly for JPEG when MCU-aligned).
+	bool rotate_image_file(const std::filesystem::path& path, bool clockwise, bool keepBackup = true,
+	                       std::wstring* errorOut = nullptr);
+	// Fast CRC32C of a file's bytes for comparison equality checks; 0 on read failure.
+	std::uint32_t file_crc32c(const std::filesystem::path& path, const std::stop_token& stop = {});
 
 	// Returns an empty path when the bounded search finds no unused name.
 	std::filesystem::path next_image_path(const std::filesystem::path& folder, ImageSaveFormat format);
@@ -226,8 +285,6 @@ namespace iw::files
 
 	// A name no concurrently running instance will pick: 32 random hexadecimal digits.
 	std::wstring unique_suffix();
-	// A temporary folder of that name no concurrently running instance will pick; empty where there is none.
-	std::filesystem::path unique_temp_folder(std::wstring_view name);
 
 	// A 32-bit BMP the executable embeds, by its file name, as straight-alpha BGRA rows from the top; empty where
 	// it is not there or not such a bitmap.

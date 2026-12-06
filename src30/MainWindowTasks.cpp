@@ -80,23 +80,61 @@ namespace iw
 
 	void MainWindow::configure_mode_bar()
 	{
-		if (!modeBar_) return;
-		modeBar_->set_modes({
-			{modeBrowse, ModeBar::Glyph::browse, L"Browse", {}, !task_},
-			{modeFolders, ModeBar::Glyph::folders, L"Folders", {}, showTree_},
-			{modeConvert, ModeBar::Glyph::convert, L"Convert"},
-			{modeRename, ModeBar::Glyph::rename, L"Rename"},
-			{modeEdit, ModeBar::Glyph::edit, L"Edit"},
-			{modeFullscreen, ModeBar::Glyph::fullscreen, L"Full", {}, fullscreen_},
-		});
 		update_mode_bar();
 	}
 
 	void MainWindow::update_mode_bar()
 	{
-		if (!modeBar_) return;
+		using key = ::platform::key;
+		const bool busy = fileOperationActive_ || task_active();
+		const bool hasSelection = !busy && canvas().selection_count() > 0;
+		const bool hasPhotos = !busy && has_photo_selection();
+		const bool hasEditable = !busy && !editable_item().empty();
+
+		mode_bar().set_modes({
+			{.id = modeFolders,
+		     .glyph = ModeBar::Glyph::folders,
+		     .caption = L"Folders",
+		     .checked = showTree_,
+		     .enabled = !busy,
+		     .tooltip = L"Folder tree",
+		     .keys = {accelerator(key::f4, false, true)},
+		     .separatorAfter = true},
+			{.id = modeEdit,
+		     .glyph = ModeBar::Glyph::edit,
+		     .caption = L"Edit",
+		     .checked = task_ && task()->mode_id() == modeEdit,
+		     .enabled = hasEditable,
+		     .tooltip = L"Edit image",
+		     .detail = hasEditable ? std::wstring{} : L"Select a photo, video or audio file to edit",
+		     .keys = {accelerator(key::e)}},
+			{.id = modeConvert,
+		     .glyph = ModeBar::Glyph::convert,
+		     .caption = L"Convert",
+		     .checked = task_ && task()->mode_id() == modeConvert,
+		     .enabled = hasPhotos,
+		     .tooltip = L"Convert or resize",
+		     .detail = hasPhotos ? std::wstring{} : L"Select photos to convert",
+		     .keys = {accelerator(key::f8, true)}},
+			{.id = modeRename,
+		     .glyph = ModeBar::Glyph::rename,
+		     .caption = L"Rename",
+		     .checked = task_ && task()->mode_id() == modeRename,
+		     .enabled = hasSelection,
+		     .tooltip = L"Batch rename",
+		     .detail = hasSelection ? std::wstring{} : L"Select the items to rename",
+		     .keys = {accelerator(key::r, true, true)}},
+			{.id = modeFullscreen,
+		     .glyph = ModeBar::Glyph::fullscreen,
+		     .caption = L"Full screen",
+		     .checked = fullscreen_,
+		     .enabled = !busy,
+		     .tooltip = L"Full screen",
+		     .keys = {accelerator(key::f11)}},
+		});
+
 		std::vector<ModeBar::Button> buttons;
-		buttons.reserve(shortcuts_.size() + 1);
+		buttons.reserve(shortcuts_.size());
 		int id = shortcutFirst;
 		for (const auto& path : shortcuts_)
 		{
@@ -110,67 +148,98 @@ namespace iw
 			button.caption = shortcut_caption(path);
 			button.path = path;
 			button.checked = paths::equal(path, folder_);
+			button.enabled = !busy;
 			button.removable = place == places_.end();
+			button.tooltip = button.caption;
+			button.detail = path.wstring();
 			buttons.push_back(std::move(button));
 		}
-		ModeBar::Button pin;
-		pin.id = id;
-		pin.glyph = ModeBar::Glyph::pin;
-		pin.caption = L"Pin";
-		pin.enabled = !folder_.empty() && shortcuts_.size() < maximumShortcuts * 2 &&
-		              std::ranges::none_of(shortcuts_,
-		                                   [this](const auto& existing) { return paths::equal(existing, folder_); });
-		buttons.push_back(std::move(pin));
-		modeBar_->set_shortcuts(std::move(buttons));
+		mode_bar().set_shortcuts(std::move(buttons));
+	}
 
-		modeBar_->set_checked(task_ ? task_->mode_id() : modeBrowse);
-		modeBar_->set_enabled(modeConvert, has_photo_selection());
-		modeBar_->set_enabled(modeRename, canvas_.selection_count() > 0);
-		modeBar_->set_enabled(modeEdit, !editable_item().empty());
+	bool MainWindow::is_place_folder(const std::filesystem::path& path) const
+	{
+		return !path.empty() &&
+		       std::ranges::any_of(places_, [&path](const auto& known) { return paths::equal(known.path, path); });
+	}
+
+	bool MainWindow::is_favorite_folder(const std::filesystem::path& path) const
+	{
+		return !path.empty() &&
+		       std::ranges::any_of(shortcuts_, [&path](const auto& existing) { return paths::equal(existing, path); });
+	}
+
+	bool MainWindow::is_pinned_folder(const std::filesystem::path& path) const
+	{
+		return is_favorite_folder(path) && !is_place_folder(path);
+	}
+
+	bool MainWindow::can_add_favorite_folder() const
+	{
+		size_t pinnedCount = 0;
+		for (const auto& path : shortcuts_)
+			if (!is_place_folder(path)) ++pinnedCount;
+		return pinnedCount < maximumShortcuts;
+	}
+
+	void MainWindow::toggle_favorite_folder()
+	{
+		if (fileOperationActive_ || task_active() || folder_.empty() || is_place_folder(folder_)) return;
+		if (is_pinned_folder(folder_))
+		{
+			std::erase_if(shortcuts_, [this](const auto& existing) { return paths::equal(existing, folder_); });
+		}
+		else if (can_add_favorite_folder())
+		{
+			shortcuts_.push_back(folder_);
+		}
+		else
+		{
+			return;
+		}
+		save_shortcuts();
+		update_mode_bar();
+		tooltips_.hide();
+		refresh_commands();
 	}
 
 	void MainWindow::mode_bar_command(const ModeBar::Button& button)
 	{
+		if (fileOperationActive_) return;
 		switch (button.id)
 		{
 		case modeBrowse: close_task(); return;
 
 		case modeFolders:
 			showTree_ = !showTree_;
-			configure_mode_bar();
+			update_mode_bar();
 			update_visibility();
 			return;
 
 		case modeConvert:
-			if (task_ && task_->mode_id() == modeConvert) close_task();
+			if (task_ && task()->mode_id() == modeConvert) close_task();
 			else open_convert_task();
 			return;
 
 		case modeRename:
-			if (task_ && task_->mode_id() == modeRename) close_task();
+			if (task_ && task()->mode_id() == modeRename) close_task();
 			else open_rename_task();
 			return;
 
 		case modeEdit:
-			if (task_ && task_->mode_id() == modeEdit) close_task();
+			if (task_ && task()->mode_id() == modeEdit) close_task();
 			else open_edit_task();
 			return;
 
 		case modeFullscreen:
 			if (!close_task()) return;
 			set_fullscreen(!fullscreen_);
-			configure_mode_bar();
+			update_mode_bar();
 			return;
 
 		default: break;
 		}
 		if (!button.path.empty() && close_task()) open_folder(button.path);
-		else if (button.glyph == ModeBar::Glyph::pin && !folder_.empty())
-		{
-			shortcuts_.push_back(folder_);
-			save_shortcuts();
-			update_mode_bar();
-		}
 	}
 
 	void MainWindow::remove_shortcut(const ModeBar::Button& button)
@@ -181,18 +250,19 @@ namespace iw
 		if (!removed) return;
 		save_shortcuts();
 		update_mode_bar();
+		refresh_commands();
 	}
 
 	bool MainWindow::has_photo_selection() const
 	{
-		const auto selected = canvas_.selected_paths();
+		const auto selected = canvas().selected_paths();
 		return !selected.empty() &&
 		       std::ranges::all_of(selected, [](const auto& path) { return files::is_supported_image(path); });
 	}
 
 	std::vector<std::filesystem::path> MainWindow::photo_selection() const
 	{
-		auto selected = canvas_.selected_paths();
+		auto selected = canvas().selected_paths();
 		if (selected.empty()) return {};
 		for (const auto& path : selected)
 		{
@@ -215,25 +285,28 @@ namespace iw
 			std::error_code error;
 			return std::filesystem::is_regular_file(files::native_path(path), error);
 		};
-		const int focused = canvas_.focused_index();
-		if (focused >= 0 && static_cast<size_t>(focused) < files_.size() && editable(files_[static_cast<size_t>(focused)]))
+		const int focused = canvas().focused_index();
+		if (focused >= 0 && static_cast<size_t>(focused) < files_.size() &&
+		    editable(files_[static_cast<size_t>(focused)]))
 			return files_[static_cast<size_t>(focused)];
-		const auto selected = canvas_.selected_paths();
+		const auto selected = canvas().selected_paths();
 		if (selected.size() == 1 && editable(selected.front())) return selected.front();
 		return {};
 	}
 
-	bool MainWindow::set_task(TaskViewPtr task)
+	bool MainWindow::open_task(std::unique_ptr<::ui::pane> pane)
 	{
+		if (fileOperationActive_) return false;
 		if (!close_task()) return false;
-		if (!task) return false;
-		const auto weak = weak_from_this();
-		const auto taskWeak = std::weak_ptr<TaskView>(task);
+		if (!pane) return false;
+		tooltips_.hide();
+		// The pane's host is the task, as set_task makes sure.
+		auto& task = static_cast<TaskView&>(pane->host());
+		// The task is the window's, and calls these while both are there.
 		TaskView::Host host;
-		host.closed = [weak]
+		host.closed = [this]
 		{
-			if (const auto self = weak.lock())
-				if (self->close_task() && self->closeApplicationAfterTask_ && self->frame_) self->frame_->close();
+			if (close_task() && closeApplicationAfterTask_ && frame_) frame_->close();
 		};
 		host.status = [this](std::wstring text)
 		{
@@ -244,46 +317,41 @@ namespace iw
 		{
 			update_progress(complete, total);
 		};
-		host.refreshChrome = [weak]
+		host.refreshChrome = [this]
 		{
-			if (const auto self = weak.lock()) self->refresh_commands();
+			refresh_commands();
 		};
-		host.completed = [weak](const tasks::TaskPlan& plan)
+		host.completed = [this](const tasks::TaskPlan& plan)
 		{
-			if (const auto self = weak.lock())
+			for (const auto& row : plan.rows)
 			{
-				for (const auto& row : plan.rows)
-				{
-					if (row.state != tasks::RowState::success && row.state != tasks::RowState::failed) continue;
-					self->canvas_.invalidate_file(row.source);
-					self->canvas_.invalidate_file(row.destination);
-				}
-				self->open_folder(self->folder_, false);
+				if (row.state != tasks::RowState::success && row.state != tasks::RowState::failed) continue;
+				canvas().invalidate_file(row.source);
+				canvas().invalidate_file(row.destination);
 			}
+			open_folder(folder_, false);
 		};
-		host.saved = [weak, taskWeak](const std::filesystem::path& path, const bool saveAs)
+		// A save the task finished after another took its place still refreshes the files, but no longer reaches it.
+		host.saved = [this, saving = pane->id()](const std::filesystem::path& path, const bool saveAs)
 		{
-			const auto self = weak.lock();
-			const auto savedTask = taskWeak.lock();
-			if (!self || !self->frame_ || (self->task_ && self->task_ != savedTask)) return;
-			self->canvas_.invalidate_file(path);
+			if (!frame_ || (task_ && task_->id() != saving)) return;
+			canvas().invalidate_file(path);
 			if (saveAs)
 			{
-				if (self->close_task() && self->open_folder(path.parent_path())) self->open_image(path);
+				if (close_task() && open_folder(path.parent_path())) open_image(path);
 			}
-			else self->open_folder(self->folder_, false);
+			else open_folder(folder_, false);
 		};
-		canvas_.stop_media();
+		canvas().stop_media();
 		if (editingAddress_) finish_address_edit(false);
-		if (!task->create(frame_, std::move(host))) return false;
-		task_ = std::move(task);
+		task.attach(std::move(host));
+		task_ = std::move(pane);
 		informationProgressActive_ = false;
 		scanning_ = false;
 		progressPercent_ = 100;
-		task_->set_dpi(dpi_);
-		task_->show(true);
+		task.set_dpi(dpi_);
 		// The status bar ends with the task's own commands, the one it runs last.
-		taskCommands_ = task_->commands();
+		taskCommands_ = task.commands();
 		std::vector<::ui::command_ptr> buttons;
 		for (const auto& command : taskCommands_)
 			if (command) buttons.push_back(command->command());
@@ -291,30 +359,29 @@ namespace iw
 		update_bars();
 		update_title();
 		configure_mode_bar();
+		// Laid out, the task's pane takes the canvas's place, and the keyboard.
 		update_visibility();
-		if (task_ && task_->frame()) task_->frame()->focus();
-		if (task_) task_->initialize();
+		if (task_) task_->frame().focus();
+		if (auto* const opened = this->task()) opened->initialize();
 		refresh_commands();
 		return true;
 	}
 
 	bool MainWindow::close_task()
 	{
-		if (!task_) return true;
-		if (!task_->request_close()) return false;
+		auto* const task = this->task();
+		if (!task) return true;
+		if (!task->request_close()) return false;
 		auto closing = std::move(task_);
-		task_.reset();
 		if (taskBar_) taskBar_->is_visible(false);
 		taskBar_.reset();
 		taskCommands_.clear();
-		taskRegion_->child = nullptr;
 		update_bars();
-		closing->dispose();
-		if (canvas_.frame())
-		{
-			canvas_.restore_surface();
-			canvas_.frame()->focus();
-		}
+		task->dispose();
+		// Let go of from one of its own events - its Close - it lasts until that event returns.
+		closing.reset();
+		canvas().restore_surface();
+		canvas_->frame().focus();
 		progressPercent_ = 100;
 		update_title();
 		update_selection_status();
@@ -325,6 +392,7 @@ namespace iw
 
 	bool MainWindow::can_exit()
 	{
+		if (fileOperationActive_ || checkingForUpdates_) return false;
 		if (task_ && !close_task()) return false;
 		save_settings();
 		return true;
@@ -332,18 +400,19 @@ namespace iw
 
 	void MainWindow::request_exit()
 	{
+		if (fileOperationActive_ || checkingForUpdates_) return;
 		if (close_task())
 		{
 			if (frame_) frame_->close();
 		}
-		else closeApplicationAfterTask_ = task_ && task_->closing();
+		else closeApplicationAfterTask_ = task_ && task()->closing();
 	}
 
 	void MainWindow::open_convert_task()
 	{
-		if (canvas_.selection_count() == 0)
+		if (canvas().selection_count() == 0)
 		{
-			show_error(L"Select one or more photos before converting.", L"Convert or Resize", frame_);
+			show_error(L"Select one or more photos before converting.", L"Convert or Resize", frame());
 			return;
 		}
 		auto selected = photo_selection();
@@ -351,28 +420,30 @@ namespace iw
 		{
 			show_error(L"The selection contains a folder, non-photo, missing file, or unreadable file. "
 			           L"Select only local photo files before converting.",
-			           L"Convert or Resize", frame_);
+			           L"Convert or Resize", frame());
 			return;
 		}
-		auto task = std::make_shared<TaskConvert>();
-		task->set_mode_id(modeConvert);
-		task->set_targets(std::move(selected));
-		task->set_initial_destination(folder_);
-		set_task(std::move(task));
+		auto pane = make_task<TaskConvert>();
+		auto& task = pane->host();
+		task.set_mode_id(modeConvert);
+		task.set_targets(std::move(selected));
+		task.set_initial_destination(folder_);
+		set_task(std::move(pane));
 	}
 
 	void MainWindow::open_rename_task()
 	{
-		auto selected = canvas_.selected_paths();
+		auto selected = canvas().selected_paths();
 		if (selected.empty())
 		{
-			show_error(L"Select one or more items before renaming.", L"Batch Rename", frame_);
+			show_error(L"Select one or more items before renaming.", L"Batch Rename", frame());
 			return;
 		}
-		auto task = std::make_shared<TaskRename>();
-		task->set_mode_id(modeRename);
-		task->set_targets(std::move(selected));
-		set_task(std::move(task));
+		auto pane = make_task<TaskRename>();
+		auto& task = pane->host();
+		task.set_mode_id(modeRename);
+		task.set_targets(std::move(selected));
+		set_task(std::move(pane));
 	}
 
 	void MainWindow::open_edit_task()
@@ -380,15 +451,16 @@ namespace iw
 		const auto photo = editable_item();
 		if (photo.empty())
 		{
-			show_error(L"Select a photo, video or audio file to edit.", L"Edit", frame_);
+			show_error(L"Select a photo, video or audio file to edit.", L"Edit", frame());
 			return;
 		}
 		if (const auto kind = files::classify(photo); kind == files::ItemKind::video || kind == files::ItemKind::audio)
 		{
-			auto task = std::make_shared<TaskMedia>();
-			task->set_mode_id(modeEdit);
-			task->set_media(photo, true);
-			set_task(std::move(task));
+			auto pane = make_task<TaskMedia>();
+			auto& task = pane->host();
+			task.set_mode_id(modeEdit);
+			task.set_media(photo, true);
+			set_task(std::move(pane));
 			return;
 		}
 		// The selector strip offers the editable photos of this folder, and nothing else.
@@ -396,10 +468,11 @@ namespace iw
 		for (const auto& path : files_)
 			if (files::is_editable_image(path)) editable.push_back(path);
 		if (editable.empty()) editable.push_back(photo);
-		auto task = std::make_shared<TaskEdit>();
-		task->set_mode_id(modeEdit);
-		task->set_targets(std::move(editable));
-		task->set_photo(photo);
-		set_task(std::move(task));
+		auto pane = make_task<TaskEdit>();
+		auto& task = pane->host();
+		task.set_mode_id(modeEdit);
+		task.set_targets(std::move(editable));
+		task.set_photo(photo);
+		set_task(std::move(pane));
 	}
 }

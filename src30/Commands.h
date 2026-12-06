@@ -28,6 +28,8 @@ namespace iw
 		std::string tooltip{};
 		// What a bar shows beside its icon: nothing for an icon alone.
 		std::string barText{};
+		// Paints the toolbar button with the accent fill so it stands out.
+		bool highlight{};
 		std::vector<::platform::keyboard_accelerator_t> keys{};
 		std::function<void()> invoke{};
 		std::function<bool()> enabled{};
@@ -36,6 +38,8 @@ namespace iw
 		std::function<std::string()> label{};
 		// What its row and button are called now, where that changes: the zoom, "38%".
 		std::function<std::string()> name{};
+		// What its bubble says now, where that changes: the available update version.
+		std::function<std::string()> tooltipOf{};
 		// What its icon is now, where that changes: an arrow turned to the screen it shows on.
 		std::function<icon_index()> iconOf{};
 		// Why it is dimmed now, which its bubble says.
@@ -68,8 +72,8 @@ namespace iw
 	CommandPtr make_command(CommandSpec spec);
 
 	// A key with the modifiers held, as an accelerator.
-	::platform::keyboard_accelerator_t accelerator(char32_t key, bool control = false, bool shift = false,
-	                                                bool alt = false);
+	::platform::keyboard_accelerator_t accelerator(::platform::key key, bool control = false, bool shift = false,
+	                                               bool alt = false);
 
 	// A menu's rows: its commands' libdesktop commands, a null command for a separator.
 	std::vector<::ui::command_ptr> menu_rows(const std::vector<CommandPtr>& commands);

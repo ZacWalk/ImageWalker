@@ -129,6 +129,16 @@ enum class icon_index
 	next_image = 0xEA5C,           // image_arrow_forward
 	lightbulb = 0xEB3A,            // lightbulb
 	scan_text = 0xEFBD,            // scan_text
+	headphones = 0xE9FF,           // headphones
+	small_left = 0xE3DB,           // caret_left
+	small_right = 0xE3DD,          // caret_right
+	orientation = 0xED02,          // orientation
+	retro = 0xE967,                // games
+	disk = 0xF18B,                 // storage
+	person = 0xEDB3,               // person
+	link = 0xEB68,                 // link
+	repair = 0xF5FD,               // wrench
+	copyright = 0xA9,
 };
 
 namespace iw::icons

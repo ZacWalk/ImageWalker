@@ -9,10 +9,10 @@
 
 #include <libfiles/encode.h>
 
-#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <format>
+#include <utility>
 #include <vector>
 
 namespace iw::capture
@@ -21,17 +21,21 @@ namespace iw::capture
 	{
 		void report(const std::wstring_view text, const std::filesystem::path& output)
 		{
-			diagnostics::write(std::format(L"ImageWalker screenshot: {}{}{}\n", text, output.empty() ? L"" : L" ",
-			                               output.wstring()));
+			diagnostics::write(
+				std::format(L"ImageWalker screenshot: {}{}{}\n", text, output.empty() ? L"" : L" ", output.wstring()));
 		}
 
 		// The window as it is drawn, as a PNG file's bytes; empty where it cannot be captured.
-		std::vector<std::uint8_t> window_png(const ::ui::frame_ptr& frame)
+		std::vector<std::uint8_t> window_png(const ::ui::frame& frame)
 		{
-			const auto surface = frame ? ::platform::capture_window_surface(frame->handle()) : nullptr;
+			const auto surface = ::platform::capture_window_surface(frame.handle());
 			if (!surface) return {};
 			const auto size = surface->dimensions();
 			if (size.cx <= 0 || size.cy <= 0 || static_cast<std::uint64_t>(size.cx) * size.cy > 40'000'000) return {};
+			static_assert(std::to_underlying(::core::pixel_format::bgra8) ==
+			              std::to_underlying(libfiles::pixel_format::bgra8));
+			static_assert(std::to_underlying(::core::pixel_format::bgrx8) ==
+			              std::to_underlying(libfiles::pixel_format::bgrx8));
 			auto view = ::core::view_as<libfiles::image_view>(surface->view());
 			// A window is opaque: its picture is kept as colour alone, with no alpha channel.
 			if (view.format == libfiles::pixel_format::bgra8) view.format = libfiles::pixel_format::bgrx8;
@@ -39,7 +43,7 @@ namespace iw::capture
 			return png ? std::move(png->data) : std::vector<std::uint8_t>{};
 		}
 
-		bool save(const ::ui::frame_ptr& frame, const std::filesystem::path& output)
+		bool save(const ::ui::frame& frame, const std::filesystem::path& output)
 		{
 			const auto png = window_png(frame);
 			if (png.empty()) return false;
@@ -84,15 +88,13 @@ namespace iw::capture
 
 	struct Timer::Impl
 	{
-		struct State
-		{
-			std::atomic<bool> attempted{};
-			std::atomic<bool> saved{};
-		};
-
 		Request request;
-		std::shared_ptr<State> state = std::make_shared<State>();
-		::platform::worker_thread_ptr waiter;
+		bool attempted{};
+		bool saved{};
+		::platform::work_queue queue{"screenshot timer"};
+		::platform::worker_ptr strand;
+		// Declared last, so it goes first.
+		::platform::ui_scope scope;
 	};
 
 	Timer::Timer(const Request& request) : impl_(std::make_unique<Impl>())
@@ -102,36 +104,39 @@ namespace iw::capture
 
 	Timer::~Timer() = default;
 
-	bool Timer::start(const ::ui::window_frame_ptr& frame)
+	bool Timer::start(const ::ui::window_frame& frame)
 	{
 		auto& d = *impl_;
 		if (!d.request.enabled) return true;
-		if (!frame) return false;
-		// Ten seconds - unless the timer is let go first - then the window is saved and closed on the UI thread.
-		auto countdown =
-			[state = d.state, output = d.request.output, window = std::weak_ptr<::ui::window_frame>(frame)](auto& self)
+		if (&frame == &::ui::no_frame()) return false;
+		if (!d.strand)
 		{
-			self.wait(std::chrono::seconds(10));
-			if (self.stopping()) return;
-			::platform::run_ui([state, output, window]
-			{
-				const auto frame = window.lock();
-				if (!frame) return;
-				state->attempted = true;
-				state->saved = save(frame, output);
-				report(state->saved ? L"saved:" : L"could not capture or write a new PNG:", output);
-				frame->close();
-			});
-		};
-		d.waiter = ::platform::start_thread("screenshot timer", std::move(countdown));
-		return d.waiter != nullptr;
+			::platform::strand_options options;
+			options.name = "screenshot timer";
+			options.priority = ::platform::task_priority::background;
+			d.strand = ::platform::start_strand({&d.queue}, std::move(options));
+		}
+		if (!d.strand) return false;
+		// Ten seconds - unless the timer is let go first - then the window, found by its id where it is still there, is
+		// saved and closed on the UI thread.
+		auto capture = d.scope.guard([&d, window = frame.id()]
+		{
+			auto* const target = ::ui::find_window_frame(window);
+			if (!target) return;
+			d.attempted = true;
+			d.saved = save(*target, d.request.output);
+			report(d.saved ? L"saved:" : L"could not capture or write a new PNG:", d.request.output);
+			target->close();
+		});
+		return d.queue.replace_after(std::chrono::seconds(10),
+		                             [capture = std::move(capture)] { ::platform::run_ui(capture); });
 	}
 
 	int Timer::result(const int code) const
 	{
 		const auto& d = *impl_;
-		if (!d.request.enabled || code != 0 || d.state->saved) return code;
-		if (!d.state->attempted) report(L"the window closed before a screenshot was saved.");
+		if (!d.request.enabled || code != 0 || d.saved) return code;
+		if (!d.attempted) report(L"the window closed before a screenshot was saved.");
 		return 1;
 	}
 }

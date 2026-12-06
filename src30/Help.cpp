@@ -110,13 +110,12 @@ namespace iw::help
 		return folder / "iw30.html";
 	}
 
-	bool show(const ::ui::frame_ptr& owner)
+	bool show(::ui::frame& owner)
 	{
 		const auto report = [&owner](const std::string_view message)
 		{
-			if (owner)
-				::ui::show_message_box(owner, message, "ImageWalker help",
-				                       {::platform::message_box_buttons::ok, ::platform::message_box_icon::error});
+			::ui::show_message_box(owner, message, "ImageWalker help",
+			                       {::platform::message_box_buttons::ok, ::platform::message_box_icon::error});
 		};
 		const auto page = prepare_pages();
 		if (page.empty())

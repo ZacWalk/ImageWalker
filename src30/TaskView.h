@@ -13,8 +13,11 @@
 #include "AppLayout.h"
 
 #include <libdesktop/ui/controls.h>
+#include <libdesktop/ui/pane.h>
+#include <libdesktop/ui/scroller.h>
 #include <libdesktop/ui/text/table_layout.h>
 
+#include <concepts>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -28,7 +31,8 @@ namespace iw
 	{
 		// A drawn edit placed over a view's own drawing, at the bounds the view gives it: libdesktop's edit, which the
 		// view's pane gives the keyboard and pointer to. Return, Escape and Tab go to its options rather than the
-		// pane, and text set by the owner is its own, so it is not reported to changed.
+		// pane, and text set by the owner is its own, so it is not reported to changed. The view owns it, and it the
+		// edit.
 		class TextField
 		{
 		public:
@@ -44,8 +48,12 @@ namespace iw
 				std::function<void(bool backwards)> tabbed;
 			};
 
-			explicit TextField(Options options);
+			// The field for the panel control controlId.
+			TextField(int controlId, Options options);
+			TextField(const TextField&) = delete;
+			TextField& operator=(const TextField&) = delete;
 
+			int control_id() const { return controlId_; }
 			void set_bounds(app::recti bounds);
 			app::recti bounds() const { return bounds_; }
 			void show(bool visible);
@@ -57,28 +65,30 @@ namespace iw
 			// Puts value in the edit as typing would, so the owner hears of it: for an agent and the window's tests.
 			void type(std::wstring_view value);
 			// The edit itself, which its pane gives the keyboard and a test drives directly.
-			::ui::control_ptr control() const { return edit_; }
+			::ui::control* control() const { return edit_; }
 			// The edit inside its one-pixel edge, which the pane lays out and draws.
 			const ::ui::element_ptr& element() const { return field_; }
 
 		private:
-			// The edit holds the callbacks only weakly, as it can outlive the field in a frame's tree.
-			static bool key(const Options& options, char32_t key, ::platform::key_state keys);
+			bool key(::platform::key key, ::platform::key_state keys) const;
 
-			std::shared_ptr<Options> options_;
-			::ui::edit_ptr edit_;
+			int controlId_{};
+			Options options_;
+			// Part of field_, which the field owns.
+			::ui::edit* edit_ = nullptr;
 			::ui::element_ptr field_;
 			app::recti bounds_;
 			bool visible_{};
+			// What the edit calls back through, as a control let go in the middle of its own event lasts until the
+			// event returns: nothing once the field has gone. Declared last, so it goes first.
+			::platform::ui_scope scope_;
 		};
-
-		using TextFieldPtr = std::shared_ptr<TextField>;
 	}
 
-	// The Items surface is replaced by one of these while a task is open: a pane of its own over the window's body.
-	// Concrete views supply columns, controls, an analyse function and a run function, and the commands the status
-	// bar ends with; they contain no windowing code.
-	class TaskView : public ::ui::frame_host, public std::enable_shared_from_this<TaskView>
+	// The Items surface is replaced by one of these while a task is open: it draws in a pane of its own over the window's
+	// body (TaskPane), an element of the window's tree, which owns it. Concrete views supply columns, controls, an analyse
+	// function and a run function, and the commands the status bar ends with; they contain no windowing code.
+	class TaskView : public ::ui::frame_host
 	{
 	public:
 		struct Column
@@ -99,20 +109,20 @@ namespace iw
 			std::function<void(const std::filesystem::path&, bool saveAs)> saved;
 		};
 
-		// Runs its analysis and its run where the executor says: by default on the task queue, or a test's, to control
-		// ordering.
-		explicit TaskView(::platform::executor executor = work::executor(work::Queue::task));
+		// Draws in pane, and runs its analysis and its run where the executor says: by default on the task queue, or a
+		// test's, to control ordering.
+		explicit TaskView(::ui::pane& pane, ::platform::executor executor = work::executor(work::Queue::task));
 		~TaskView() override;
 		TaskView(const TaskView&) = delete;
 		TaskView& operator=(const TaskView&) = delete;
 
-		// Makes the task's pane in parent, hidden until shown.
-		bool create(const ::ui::frame_ptr& parent, Host host);
-		const ::ui::frame_ptr& frame() const { return frame_; }
+		// The frame a task's pane is made with.
+		static ::ui::frame_style pane_style();
+
+		// Hears what the window holding it asks of it - host - and makes its controls: once, before it is shown.
+		void attach(Host host);
 		void set_dpi(unsigned int dpi);
-		void set_bounds(app::recti bounds);
-		void show(bool visible);
-		// After request_close succeeds, destroys the pane.
+		// After request_close succeeds, lets go of what the task shows and hears, before its window lets go of it.
 		bool dispose();
 
 		void set_targets(std::vector<std::filesystem::path> targets);
@@ -157,16 +167,17 @@ namespace iw
 		// frame_host
 		void on_window_layout(render::measure_context& mc, core::sizei extent, bool is_minimized) override;
 		void on_window_paint(render::draw_context& dc) override;
-		void on_window_destroy() override;
-		void on_pointer_move(const ::platform::pointer_event& e) override;
-		void on_pointer_down(const ::platform::pointer_event& e) override;
-		void on_pointer_up(const ::platform::pointer_event& e) override;
-		void on_double_click(const ::platform::pointer_event& e) override;
-		void on_pointer_leave(const ::platform::pointer_event& e) override;
-		bool on_wheel(const ::platform::wheel_event& e) override;
-		bool key_down(char32_t key, ::platform::key_state keys) override;
-		void tick() override;
-		void visit_elements(const std::function<void(const ::ui::element_ptr&, core::pointi)>& visit) override;
+		bool on_event(const ::ui::frame_event& e) override;
+		void on_window_destroy();
+		void on_pointer_move(const ::platform::pointer_event& e);
+		void on_pointer_down(const ::platform::pointer_event& e);
+		void on_pointer_up(const ::platform::pointer_event& e);
+		void on_double_click(const ::platform::pointer_event& e);
+		void on_pointer_leave(const ::platform::pointer_event& e);
+		bool on_wheel(const ::platform::wheel_event& e);
+		bool key_down(::platform::key key, ::platform::key_state keys);
+		void tick();
+		void visit_elements(core::function_ref<void(::ui::element&, core::pointi)> visit) override;
 
 		// The pointer as the pane would be given it: for the window's own tests.
 		bool pointer(ui::MouseMessage message, const ui::MouseInput& input);
@@ -213,7 +224,7 @@ namespace iw
 		virtual int tool_panel_width() const { return 400; }
 		virtual bool panel_shows_targets() const { return uses_plan(); }
 		// libdesktop elements the view draws over its own drawing, beyond its text fields: a video.
-		virtual void visit_hosted_elements(const std::function<void(const ::ui::element_ptr&)>&) const {}
+		virtual void visit_hosted_elements(core::function_ref<void(::ui::element&)>) const {}
 
 		// False means the view has no reviewed plan, so no analysis and no runner.
 		virtual bool uses_plan() const { return true; }
@@ -224,6 +235,7 @@ namespace iw
 		virtual bool content_key(const ui::KeyInput& input);
 		virtual bool content_key_first(const ui::KeyInput&) const { return false; }
 		virtual bool content_dragging() const { return false; }
+		virtual void cancel_content_drag() {}
 		virtual void content_tick() {}
 		// The panel raises anything needing a window; the base handles folder pickers and choices.
 		virtual void control_activated(ui::Control& control);
@@ -231,9 +243,12 @@ namespace iw
 		virtual void work_state_changed(bool) {}
 		virtual bool confirm_cancel_close();
 		bool control_key(const ui::KeyInput& input);
-		// A drawn edit for the panel control controlId: Escape leaves the task, and Tab moves on from the control.
-		ui::TextFieldPtr add_text_field(int controlId, ui::TextField::Options options);
-		void remove_text_field(const ui::TextFieldPtr& field);
+		// A drawn edit for the panel control controlId, which the view owns until remove_text_field: Escape leaves the
+		// task, and Tab moves on from the control.
+		ui::TextField& add_text_field(int controlId, ui::TextField::Options options);
+		// The field for the panel control controlId; null where it has none.
+		ui::TextField* text_field(int controlId) const;
+		void remove_text_field(int controlId);
 		// Diffractor's choice of what happens where a destination is taken: its question, then Block run, Skip and
 		// Auto-rename as radio buttons, Auto-rename chosen. They take the ids first to first + 3.
 		void add_collision_controls(int first, const std::function<void()>& changed);
@@ -257,11 +272,16 @@ namespace iw
 		int ask(std::wstring_view heading, std::wstring_view message,
 		        const std::vector<std::pair<int, std::wstring>>& buttons, int defaultId, bool warning) const;
 		int metric(const int value) const { return ui::scale_metric(value, dpi_); }
+		// Whether the task hears its window: from attach until dispose, or until the window goes.
+		bool attached() const { return attached_; }
+		// What the task's workers, its commands and its queued tasks come back through: nothing once it has gone.
+		const ::platform::ui_scope& scope() const { return scope_; }
 
+		// The pane the task draws in, which owns it.
+		::ui::pane& pane_;
 		ui::ControlPanel panel_;
 		tasks::TaskPlan plan_;
 		std::vector<std::filesystem::path> targets_;
-		::ui::frame_ptr frame_;
 		Host host_;
 		unsigned int dpi_{96};
 		bool finished_{};
@@ -295,19 +315,23 @@ namespace iw
 		void request_thumbnails();
 		void update_command_state();
 		void complete_pending_close();
+		void cancel_drags();
 		int row_height() const;
+		static int scroller_max(const ::ui::scroller& scroller);
+		static bool scroller_offset_by(::ui::scroller& scroller, int delta);
 		ui::MouseInput pointer_at(core::pointi loc, ::platform::key_state keys, int wheel = 0) const;
 
 		tasks::TaskRunner runner_;
-		ui::VerticalScroll reviewScroll_;
-		ui::VerticalScroll panelScroll_;
+		::ui::scroller reviewScroll_;
+		::ui::scroller panelScroll_;
 		std::vector<Thumbnail> thumbnails_;
-		std::vector<ui::TextFieldPtr> fields_;
-		// Each field with the panel control it edits.
-		std::vector<std::pair<int, std::weak_ptr<ui::TextField>>> fieldControls_;
+		// The drawn edits over the panel's controls, each knowing the control it edits.
+		std::vector<std::unique_ptr<ui::TextField>> fields_;
 		std::uint64_t thumbnailGeneration_{};
 		app::recti panelBounds_;
 		app::recti panelGround_;
+		app::recti panelSplitterColumn_;
+		app::recti panelSplitterHandle_;
 		app::recti reviewBounds_;
 		app::recti reviewHeaderBounds_;
 		app::recti statusBounds_;
@@ -323,6 +347,7 @@ namespace iw
 		size_t completed_{};
 		size_t total_{};
 		int rowHeight_{};
+		int panelWidth_{-1};
 		bool analyzing_{};
 		bool running_{};
 		bool cancelling_{};
@@ -330,11 +355,26 @@ namespace iw
 		bool closePrompt_{};
 		bool optionsChangedDuringRun_{};
 		bool panelCapture_{};
+		bool hoveringPanelSplitter_{};
+		bool draggingPanelSplitter_{};
+		int panelSplitterStart_{-1};
+		int panelSplitterGrab_{};
 		bool leftButton_{};
-		bool visible_{};
-		ui::VerticalScroll* draggedScroll_{};
+		bool attached_{};
+		// The scroll bar a drag holds: one of the two above.
+		::ui::scroller* draggedScroll_{};
 		int scrollGrab_{};
+		int scrollStart_{};
+		// Declared last, so it goes first.
+		::platform::ui_scope scope_;
 	};
 
-	using TaskViewPtr = std::shared_ptr<TaskView>;
+	// A task in the pane it draws in, which owns it: what the window holds while the task shows.
+	template <class Task> using TaskPane = ::ui::pane_of<Task>;
+
+	// Task, made in a pane of its own with args, what its constructor takes after the pane.
+	template <std::derived_from<TaskView> Task, class... Args> std::unique_ptr<TaskPane<Task>> make_task(Args&&... args)
+	{
+		return std::make_unique<TaskPane<Task>>(TaskView::pane_style(), std::forward<Args>(args)...);
+	}
 }

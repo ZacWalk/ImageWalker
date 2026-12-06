@@ -99,6 +99,8 @@ namespace Search
 			_bTaken = bTaken; 
 			_nMonth = nMonth;
 			_nYear = nYear;
+			_bDidMatchSomething = true;
+			_isNameMatch = true;
 		}
 
 
@@ -124,6 +126,8 @@ namespace Search
 			_bTaken = other._bTaken; 
 			_nMonth = other._nMonth;
 			_nYear = other._nYear;
+			_bDidMatchSomething = other._bDidMatchSomething;
+			_isNameMatch = other._isNameMatch;
 		};		
 
 		void LoadImage(IW::FolderItemPtr pThumb, CLoadAny *pLoader) const
@@ -139,7 +143,7 @@ namespace Search
 
 		bool AbortMatch(const IW::FileTime &ft, const CString &strTitle, const CString &strTags, const CString &strDescription) const
 		{
-			if (_bTaken)
+			if (_bTaken && !ft.IsEmpty())
 			{
 				if (!IsDateTaken(ft))
 					return false;
@@ -147,13 +151,17 @@ namespace Search
 				_bDidMatchSomething = true;
 			}
 
-			if (!_strText.IsEmpty())
+			if (!_strText.IsEmpty() && !_isNameMatch &&
+				(!strTitle.IsEmpty() || !strTags.IsEmpty() || !strDescription.IsEmpty()))
 			{
-				if (!_isNameMatch && !IsTextMatch(strTitle, strTags, strDescription))
+				if (!IsTextMatch(strTitle, strTags, strDescription))
 					return false;
 
 				_bDidMatchSomething = true;
 			}
+
+			if (_bOnlyShowImages || _bTaken || !_strText.IsEmpty())
+				return true;
 
 			return _bDidMatchSomething;
 		}
@@ -220,7 +228,7 @@ namespace Search
 		bool IsSizeMatch(const IW::FolderItem* pThumb) const
 		{
 			IW::FileSize sizeItem = pThumb->GetFileSize();
-			IW::FileSize sizeToMatch = _nSizeKB * 1024;
+			IW::FileSize sizeToMatch(static_cast<unsigned __int64>(IW::Max(0L, _nSizeKB)) * 1024ULL);
 
 			if (_nSizeOption == AtLeast)
 			{

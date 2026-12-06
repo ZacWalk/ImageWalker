@@ -24,6 +24,9 @@ namespace
 
 	CString FormatDate(const FILETIME& time)
 	{
+		if (time.dwLowDateTime == 0 && time.dwHighDateTime == 0)
+			return CString();
+
 		SYSTEMTIME st = {0};
 		FILETIME local = {0};
 

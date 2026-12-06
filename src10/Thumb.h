@@ -79,11 +79,11 @@ public:
 	UINT m_uExtension = 0;
 	CDib m_Dib;
 
-	bool IsFolder() const { return (m_ulAttribs & SFGAO_FOLDER) != 0; }
+	bool IsFolder() const { return (m_ulAttribs & (SFGAO_FOLDER | SFGAO_STREAM)) == SFGAO_FOLDER; }
 
 	bool IsLoadable() const
 	{
-		return (m_ulAttribs & SFGAO_FILESYSTEM) && !(m_ulAttribs & SFGAO_FOLDER);
+		return (m_ulAttribs & SFGAO_FILESYSTEM) && !IsFolder();
 	}
 
 	static int CompareDate(const CShellFolder& folder, CThumb& a, CThumb& b);

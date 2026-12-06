@@ -102,7 +102,7 @@ namespace iw::undo
 	// manifests and originals remain available for manual recovery; they are never replayed.
 	// Call once on interactive startup, AFTER handling /test. Merely calling history() never
 	// constructs a live journal; without explicit initialization it refuses the operation.
-	void initialize_live_history();
+	void initialize_live_history(const std::filesystem::path& folder = {});
 	History& history();
 
 	// Startup/test dependency injection, not a runtime setting. The supplied History must

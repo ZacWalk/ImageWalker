@@ -178,7 +178,7 @@ public:
 
 		// Dont set if currently
 		// is the same address
-		if (bFirstTime || !bIsSame)
+		if (bFirstTime || !bIsSame || IsSearchMode)
 		{
 			IW::FolderPtr pNewFolder = new IW::RefObj<IW::Folder>;
 
@@ -189,7 +189,7 @@ public:
 			}
 		}
 
-		if (!bFirstTime) bFirstTime = bSuccess;
+		if (bFirstTime && bSuccess) bFirstTime = false;
 		return bSuccess;
 	}
 
@@ -370,8 +370,9 @@ public:
 	}
 	int SelectTag(const CString &strTag)
 	{
-		return GetFolder()->SelectTag(strTag);
+		const int nMatched = GetFolder()->SelectTag(strTag);
 		SelectionDelegates.Invoke();
+		return nMatched;
 	}
 
 	inline bool HasImages() const throw()

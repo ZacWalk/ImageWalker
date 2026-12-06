@@ -33,16 +33,15 @@ namespace iw::tests
 				L"[ SKIP ] Session undo: libdesktop does not rename a file by its pinning handle on this system\n");
 			return;
 		}
-		const auto text = files::unique_suffix();
-		if (text.empty())
+		const auto root = system_fixtures::fixture_folder(L"undo-test-fixture");
+		if (root.empty())
 		{
 			reporter.check(false, L"the undo fixture obtains a unique name");
 			return;
 		}
-		const auto root = std::filesystem::current_path() / (L"undo-test-fixture-" + text);
 		if (!std::filesystem::create_directory(root))
 		{
-			reporter.check(false, L"the undo fixture is created in the project-owned working directory");
+			reporter.check(false, L"the undo fixture is created in the run's own folder");
 			return;
 		}
 		struct Cleanup
@@ -634,7 +633,8 @@ namespace iw::tests
 		undo::History editHistory(root / L"photo-edit-history");
 		{
 			undo::ScopedHistory selected(editHistory);
-			TaskEdit editor;
+			const auto editorPane = make_task<TaskEdit>();
+			auto& editor = editorPane->host();
 			EditorAccess::prepare(editor, editSource, editImage);
 			reporter
 				.check(EditorAccess::write(editor, editSource, true) && editHistory.can_undo(),
@@ -646,7 +646,8 @@ namespace iw::tests
 		const auto editCopy = root / L"undo-edit-copy.png";
 		{
 			undo::ScopedHistory selected(editHistory);
-			TaskEdit editor;
+			const auto editorPane = make_task<TaskEdit>();
+			auto& editor = editorPane->host();
 			EditorAccess::prepare(editor, editSource, editImage);
 			reporter.check(EditorAccess::write(editor, editCopy, false) && editHistory.can_undo(),
 			               L"Photo Edit Save as records its new output without claiming the source");

@@ -205,7 +205,21 @@ namespace iw::imaging
 					status->SetError(L"JPEG output requires one image frame.");
 					return false;
 				}
-				const auto pixels = image_pixels(image);
+				decltype(image_pixels(image)) pixels;
+				try
+				{
+					pixels = image_pixels(image);
+				}
+				catch (const std::bad_alloc&)
+				{
+					status->SetError(L"Not enough memory to convert the image for JPEG output.");
+					return false;
+				}
+				catch (const std::exception& error)
+				{
+					status->SetError(CString(CA2W(error.what(), CP_UTF8)));
+					return false;
+				}
 				auto& frame = converted.document.frames.front();
 				frame.left = 0;
 				frame.top = 0;
@@ -293,6 +307,11 @@ namespace iw::imaging
 			status->SetError(L"Image encoding was cancelled.");
 			return false;
 		}
-		return legacy_detail::write_stream_data(output, encoded.data);
+		if (!legacy_detail::write_stream_data(output, encoded.data))
+		{
+			status->SetError(L"Failed to write encoded image data.");
+			return false;
+		}
+		return true;
 	}
 }

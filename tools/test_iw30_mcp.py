@@ -190,8 +190,8 @@ def main():
                          "the handshake names ImageWalker 3.0")
             tools = session.tools()
             checks.check({"status", "help", "ui_state", "command_list", "command_run", "ui_controls",
-                          "dialog_respond", "menu_respond", "navigate", "select", "task_state", "task_set",
-                          "wait_until_idle", "log_read"} <= set(tools),
+                          "dialog_respond", "menu_respond", "navigate", "select", "item_info", "task_state",
+                          "task_set", "wait_until_idle", "log_read"} <= set(tools),
                          "the session offers libdesktop's tools and ImageWalker's own")
             checks.check("screenshot" not in tools and "ui_act" not in tools,
                          "a session granted nothing has no screenshot and no input of its own")
@@ -219,15 +219,60 @@ def main():
             deleted, failed = session.call("command_run", {"command": "delete"})
             checks.check(failed and "write" in text_of(deleted) and os.path.exists(os.path.join(photos, "b.png")),
                          "a command that changes files is refused without write, and changes nothing")
+            rotated, rot_failed = session.call("command_run", {"command": "rotate_left"})
+            checks.check(rot_failed and "write" in text_of(rotated),
+                         "rotate_left is refused without write")
+
+            # Verbose metadata toggle + Pin + Compare 2 items + Split compare
+            session.call("command_run", {"command": "verbose_metadata"})
+            checks.check(session.idle().get("verbose_metadata") is True,
+                         "verbose_metadata turns on verbose metadata panels")
+            session.call("command_run", {"command": "verbose_metadata"})
+            checks.check(session.idle().get("verbose_metadata") is False,
+                         "verbose_metadata toggles back off")
+
+            session.call("select", {"names": ["a.png"]})
+            session.call("command_run", {"command": "pin"})
+            pinned_state = session.idle()
+            checks.check(pinned_state.get("pinned", "").endswith("a.png"),
+                         "pin holds the focused item for comparison")
+            session.call("select", {"names": ["b.png"]})
+            cmp_state = session.idle()
+            checks.check(cmp_state.get("display") == "comparison",
+                         "selecting a second item while one is pinned opens Compare 2 items")
+            session.call("command_run", {"command": "split_compare"})
+            checks.check(session.idle().get("split_compare") is True,
+                         "split_compare toggles overlay curtain comparison on")
+            session.call("command_run", {"command": "split_compare"})
+            session.call("select", {"names": ["a.png"]})
+            session.call("command_run", {"command": "pin"})
+            checks.check(not session.idle().get("pinned"),
+                         "pin toggles off to leave comparison")
 
             title = session.control_ids("title")
-            checks.check("title/button/Settings and more" in title and "title/crumb/Photos" in title and
-                         "title/crumb-menu/Photos" in title and "title/button/Folder tree" not in title,
-                         "ui_controls lists the title bar's buttons and breadcrumbs; the folder tree's button is the "
-                         "side bar's alone")
-            checks.check("mode/button/Convert" in session.control_ids("mode") and
-                         "status/button/Options..." in session.control_ids("status"),
-                         "ui_controls lists the mode bar's modes and the status bar's buttons")
+            mode_ids = session.control_ids("mode")
+            checks.check("title/button/Favorite" in title and "title/button/Settings and more" in title and
+                         "title/crumb/Photos" in title and "title/crumb-menu/Photos" in title and
+                         "title/button/Folder tree" not in title,
+                         "ui_controls lists Favorite star beside the address bar along with breadcrumbs and menu")
+            checks.check("mode/button/Pin" not in mode_ids,
+                         "Pin button has been removed from the left mode bar")
+            status_ids = session.control_ids("status")
+            checks.check("mode/button/Convert" in mode_ids and
+                         "status/button/Options..." in status_ids and
+                         "status/button/Tools" in status_ids,
+                         "ui_controls lists the mode bar's modes and the status bar's buttons (incl. Tools)")
+
+            # Star / favorite toggle pins the current folder to the left mode bar and unpins it again
+            checks.check(session.idle().get("favorite") is False, "Photos starts unstarred")
+            session.call("command_run", {"command": "favorite"})
+            fav_on = session.idle()
+            checks.check(fav_on.get("favorite") is True and "mode/button/Photos" in session.control_ids("mode"),
+                         "Favorite star adds the current folder to the left mode bar")
+            session.call("command_run", {"command": "favorite"})
+            fav_off = session.idle()
+            checks.check(fav_off.get("favorite") is False and "mode/button/Photos" not in session.control_ids("mode"),
+                         "Favorite star toggles the folder back off the left mode bar")
 
             menu, _ = session.call("command_run", {"command": "menu"})
             rows = menu_rows(menu)
@@ -258,12 +303,23 @@ def main():
             checks.check(not structured(cancelled).get("dialogs"), "cancelling closes the dialog")
 
             session.call("select", {"names": ["a.png"]})
+            info_res, info_failed = session.call("item_info")
+            info_data = structured(info_res)
+            checks.check(not info_failed and info_data.get("name") == "a.png" and info_data.get("kind") == "image" and
+                         info_data.get("width", 0) > 0,
+                         "item_info reads selected image dimensions and metadata")
             session.call("command_run", {"command": "convert"})
             session.idle()
             task, _ = session.call("task_state")
+            panel_labels = [c.get("label", "") for c in structured(task).get("panel", [])]
             checks.check(structured(task).get("title") == "Convert or Resize" and
-                         any(c.get("name") == "task_run" for c in structured(task).get("commands", [])),
-                         "Convert opens its task with Run among its commands")
+                         any(c.get("name") == "task_run" for c in structured(task).get("commands", [])) and
+                         isinstance(structured(task).get("plan_rows"), list),
+                         "Convert opens its task with Run among its commands and plan_rows")
+            checks.check(all(any(lbl.startswith(pfx) for lbl in panel_labels)
+                             for pfx in ("JPEG -", "PNG -", "WEBP -", "JPEG XL -", "AVIF -")) and
+                         not any(lbl.startswith("TIFF -") for lbl in panel_labels),
+                         "Convert offers Diffractor's exact 5 formats (JPEG, PNG, WebP, JPEG XL, AVIF) and drops TIFF")
             checks.check("task/slider/Quality" in session.control_ids("task"),
                          "ui_controls lists the task's panel by its labels")
             _, failed = session.call("task_set", {"label": "Quality", "value": "70"})
@@ -275,6 +331,18 @@ def main():
             checks.check(failed and "write" in text_of(run), "running a task needs write")
             closed, _ = session.call("command_run", {"command": "task_close"})
             checks.check("task" not in structured(closed), "Close leaves the task")
+
+            # Photo Edit save options parity (JPEG, WebP, JPEG XL, AVIF)
+            session.call("command_run", {"command": "edit"})
+            session.idle()
+            edit_task, _ = session.call("task_state")
+            edit_labels = [c.get("label", "") for c in structured(edit_task).get("panel", [])]
+            checks.check(structured(edit_task).get("title") == "Edit" and
+                         all(lbl in edit_labels for lbl in ("JPEG save quality", "WebP save quality",
+                                                            "JPEG XL save quality", "AVIF save quality")),
+                         "Edit exposes JPEG, WebP, JPEG XL and AVIF save options")
+            session.call("command_run", {"command": "task_close"})
+            session.idle()
 
             session.call("navigate", {"path": tall})
             session.call("select", {"names": ["tall.png"]})
@@ -297,7 +365,8 @@ def main():
             checks.check(session.close() == 0, "closing the session's input ends it cleanly")
 
         print("A session that may write and take pictures")
-        session = Session([exe, "-mcp", "-mcp-allow:write,capture", "-profile:" + os.path.join(work, "profile-write"),
+        session = Session([exe, "-mcp", "-mcp-allow:write,capture,launch",
+                           "-profile:" + os.path.join(work, "profile-write"),
                            photos], os.path.join(work, "write.stderr.txt"))
         try:
             session.start()
@@ -328,7 +397,117 @@ def main():
             with open(converted, "rb") if os.path.exists(converted) else open(os.devnull, "rb") as f:
                 head = f.read(3)
             checks.check(not failed and head == b"\xff\xd8\xff", "Convert writes the photo as a JPEG beside it")
+
+            # Also convert to JPEG XL and AVIF and verify both decode cleanly
+            _, jxl_set_err = session.call("task_set", {"label": "JPEG XL - Smallest files for photos", "value": "true"})
+            session.idle(60)
+            _, jxl_run_err = session.call("command_run", {"command": "task_run"})
+            session.idle(120)
+            jxl_path = os.path.join(photos, "c.jxl")
+            jxl_info, jxl_info_err = session.call("item_info", {"path": jxl_path})
+            checks.check(not jxl_set_err and not jxl_run_err and os.path.exists(jxl_path) and not jxl_info_err and
+                         structured(jxl_info).get("width") == 96,
+                         "Convert writes a decodable JPEG XL (.jxl) file")
+
+            _, avif_set_err = session.call("task_set", {"label": "AVIF - Small files, widely supported", "value": "true"})
+            session.idle(60)
+            _, avif_run_err = session.call("command_run", {"command": "task_run"})
+            session.idle(120)
+            avif_path = os.path.join(photos, "c.avif")
+            avif_info, avif_info_err = session.call("item_info", {"path": avif_path})
+            checks.check(not avif_set_err and not avif_run_err and os.path.exists(avif_path) and not avif_info_err and
+                         structured(avif_info).get("width") == 96,
+                         "Convert writes a decodable AVIF (.avif) file")
             session.call("command_run", {"command": "task_close"})
+            session.idle()
+
+            # Copy to folder search dialog: predicts Holiday subfolder, filters on typing, and copies cleanly
+            session.call("select", {"names": ["b.png"]})
+            session.idle()
+            copy_dlg, _ = session.call("command_run", {"command": "copy_to_folder"})
+            copy_dialogs = structured(copy_dlg).get("dialogs", [])
+            copy_rows = [r.get("text", "") for r in (copy_dialogs[0].get("rows", []) if copy_dialogs else [])]
+            checks.check(len(copy_dialogs) == 1 and copy_dialogs[0].get("title") == "Copy to folder" and
+                         any(same_path(r, holiday) for r in copy_rows),
+                         "Copy to folder opens Diffractor-style search dialog predicting the Holiday subfolder")
+            filtered, _ = session.call("dialog_respond", {"fields": {"Search": "hol"}})
+            filtered_dialogs = structured(filtered).get("dialogs", [])
+            filtered_rows = [r.get("text", "") for r in (filtered_dialogs[0].get("rows", []) if filtered_dialogs else [])]
+            checks.check(bool(filtered_rows) and same_path(filtered_rows[0], holiday),
+                         "typing 'hol' in Copy to folder narrows results with Holiday ranked first")
+            copied_res, _ = session.call("dialog_respond", {"choose": filtered_rows[0] if filtered_rows else holiday})
+            # Dismiss the transfer results summary dialog if shown.
+            if structured(copied_res).get("dialogs"):
+                session.call("dialog_respond", {"button": "Close"})
+            session.idle()
+            checks.check(os.path.exists(os.path.join(holiday, "b.png")),
+                         "choosing Holiday in Copy to folder copies b.png into Holiday")
+
+            # Move to folder remembers Holiday at the top of recent predictions and cancels cleanly
+            move_dlg, _ = session.call("command_run", {"command": "move_to_folder"})
+            move_dialogs = structured(move_dlg).get("dialogs", [])
+            move_rows = [r.get("text", "") for r in (move_dialogs[0].get("rows", []) if move_dialogs else [])]
+            checks.check(len(move_dialogs) == 1 and move_dialogs[0].get("title") == "Move to folder" and
+                         bool(move_rows) and same_path(move_rows[0], holiday),
+                         "Move to folder opens with Holiday predicted first from recent destinations")
+            session.call("dialog_respond", {"cancel": True})
+            session.idle()
+
+            # Open with search dialog: lists apps & built-in tools, fuzzy-filters and invokes Convert
+            open_dlg, _ = session.call("command_run", {"command": "open_with"})
+            open_dialogs = structured(open_dlg).get("dialogs", [])
+            open_rows = [r.get("text", "") for r in (open_dialogs[0].get("rows", []) if open_dialogs else [])]
+            checks.check(len(open_dialogs) == 1 and open_dialogs[0].get("title") == "Open with app or tool" and
+                         "Convert or Resize" in open_rows and "Photo Edit" in open_rows,
+                         "Open with opens Diffractor-style search dialog listing apps and built-in tools")
+            ow_filtered, _ = session.call("dialog_respond", {"fields": {"Search": "conv"}})
+            ow_dialogs = structured(ow_filtered).get("dialogs", [])
+            ow_rows = [r.get("text", "") for r in (ow_dialogs[0].get("rows", []) if ow_dialogs else [])]
+            checks.check(bool(ow_rows) and ow_rows[0] == "Convert or Resize",
+                         "typing 'conv' in Open with narrows directly to Convert or Resize")
+            session.call("dialog_respond", {"choose": "Convert or Resize"})
+            session.idle()
+            ow_task, _ = session.call("task_state")
+            checks.check(structured(ow_task).get("title") == "Convert or Resize",
+                         "choosing Convert or Resize in Open with launches the Convert task")
+            session.call("command_run", {"command": "task_close"})
+            session.idle()
+
+            # Verify FolderTree splitter drags smoothly via real pointer input without losing capture
+            def canvas_bounds():
+                all_c = structured(session.call("ui_controls")[0]).get("controls", [])
+                cb, tw, sh = None, 0, 0
+                for c in all_c:
+                    b = c.get("bounds", [0, 0, 0, 0])
+                    if c.get("scope") == "title":
+                        tw = max(tw, b[0] + b[2])
+                    if c.get("scope") == "status":
+                        sh = max(sh, b[1] + b[3])
+                    if c.get("id", "").startswith("canvas/content/"):
+                        cb = b
+                return max(tw, (cb[0] + cb[2]) if cb else 0), max(sh, (cb[1] + cb[3] + 40) if cb else 0), cb
+
+            ww, wh, cb0 = canvas_bounds()
+            if cb0 and ww > 0 and wh > 0:
+                sx = (cb0[0] - 8.0) / ww
+                sy = (cb0[1] + 50.0) / wh
+                tx = (cb0[0] + 90.0) / ww
+                session.call("ui_input", {"steps": f"point at {sx:.4f} {sy:.4f}\ndrag at {tx:.4f} {sy + 0.12:.4f}"})
+                session.idle()
+                _, _, cb1 = canvas_bounds()
+                checks.check(cb1 is not None and cb1[0] > cb0[0] + 40,
+                             f"FolderTree splitter drags smoothly via ui_input ({cb0[0]} -> {cb1[0] if cb1 else None})")
+
+            # Light and Dark theme screenshots
+            for cmd, expected_theme in (("appearance_light", "light"), ("appearance_dark", "dark")):
+                session.call("command_run", {"command": cmd})
+                st = session.idle()
+                shot, shot_err = session.call("screenshot", {"max_size": 512})
+                imgs = [c for c in shot.get("content", []) if c.get("type") == "image"]
+                raw = base64.b64decode(imgs[0]["data"]) if imgs else b""
+                checks.check(st.get("appearance") == expected_theme and not shot_err and raw.startswith(b"\x89PNG") and
+                             len(raw) > 1000,
+                             f"{expected_theme} theme renders and captures cleanly")
 
             picture, failed = session.call("screenshot", {"max_size": 800})
             images = [c for c in picture.get("content", []) if c.get("type") == "image"]

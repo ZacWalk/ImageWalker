@@ -12,10 +12,23 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace iw::tasks
 {
+	struct ConvertReviewed;
+	struct RenameReviewed;
+
+	using RowContext =
+		std::variant<std::monostate, std::shared_ptr<const ConvertReviewed>, std::shared_ptr<const RenameReviewed>>;
+
+	template <typename T> std::shared_ptr<const T> row_context(const RowContext& ctx)
+	{
+		const auto* ptr = std::get_if<std::shared_ptr<const T>>(&ctx);
+		return ptr ? *ptr : nullptr;
+	}
+
 	enum class CollisionPolicy
 	{
 		block,
@@ -48,7 +61,7 @@ namespace iw::tasks
 		bool replace{};
 		// The view's own classification of this row. The model never interprets it.
 		int tag{};
-		std::shared_ptr<const void> context; // immutable workflow-specific reviewed snapshot
+		RowContext context; // immutable workflow-specific reviewed snapshot
 	};
 
 	// A plan is immutable once analysis completes: any control change bumps the generation and

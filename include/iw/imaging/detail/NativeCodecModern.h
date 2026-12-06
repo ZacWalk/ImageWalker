@@ -214,6 +214,7 @@ namespace iw::imaging::detail
 			}
 			catch (const std::bad_alloc&)
 			{
+				// Running out of memory fails the same way as a resample that gives nothing back, below.
 			}
 			result.image = {};
 			result.error = ImageError::resource_limit;
@@ -470,7 +471,8 @@ namespace iw::imaging::detail
 
 	inline bool native_dimensions(const libfiles::scan_result& scanned, int& width, int& height)
 	{
-		if (scanned.width == 0 || scanned.height == 0) return false;
+		constexpr auto limit = static_cast<std::uint32_t>((std::numeric_limits<int>::max)());
+		if (scanned.width == 0 || scanned.height == 0 || scanned.width > limit || scanned.height > limit) return false;
 		width = static_cast<int>(scanned.width);
 		height = static_cast<int>(scanned.height);
 		if (scanned.orientation && *scanned.orientation >= 5 && *scanned.orientation <= 8) std::swap(width, height);

@@ -34,7 +34,8 @@ namespace iw::capture
 		Timer(const Timer&) = delete;
 		Timer& operator=(const Timer&) = delete;
 
-		bool start(const ::ui::window_frame_ptr& frame);
+		// The window's frame, found by its id when the time comes; the timer starts nothing for no_frame().
+		bool start(const ::ui::window_frame& frame);
 		// The process's exit code: a failure when a screenshot was asked for and not saved.
 		int result(int code) const;
 

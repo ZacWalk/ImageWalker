@@ -14,24 +14,23 @@ namespace iw
 {
 	void ImageCanvas::create_retro()
 	{
-		const std::weak_ptr alive = alive_;
+		// The view is the canvas's, and calls these while both are there.
 		RetroView::Events events;
-		events.invalidate = [this, alive]
+		events.invalidate = [this]
 		{
-			if (!alive.expired()) invalidate();
+			invalidate();
 		};
-		events.chooseSong = [this, alive](int)
+		events.chooseSong = [this](int)
 		{
-			if (alive.expired() || !player_) return;
+			if (!player_) return;
 			// The tune chosen is another stream of the file, which the player opens where the last one was playing.
 			const bool playing = player_->status().state == media::PlaybackState::playing;
 			stop_media();
 			open_player(playing);
 			invalidate_image_pane();
 		};
-		events.machineChanged = [this, alive]
+		events.machineChanged = [this]
 		{
-			if (alive.expired()) return;
 			update_screen_saver();
 			invalidate();
 		};
@@ -43,8 +42,7 @@ namespace iw
 		{
 			return playback_.muted ? 0.0 : std::clamp(playback_.volume, 0, 100) / 100.0;
 		};
-		retro_ = std::make_unique<RetroView>(std::move(events));
-		retro_->attach(frame_);
+		retro_ = std::make_unique<RetroView>(pane_.frame(), std::move(events));
 	}
 
 	void ImageCanvas::show_retro()
@@ -59,9 +57,9 @@ namespace iw
 		return retro_ && retro_->in_place() && !collage_active() && !comparison_active();
 	}
 
-	bool ImageCanvas::machine_key(const char32_t key, const ::platform::key_state keys)
+	bool ImageCanvas::machine_key(const ::platform::key key, const ::platform::key_state keys)
 	{
-		return retro_ && frame_ && frame_->has_focus() && retro_->machine_key(key, keys);
+		return retro_ && pane_.frame().has_focus() && retro_->machine_key(key, keys);
 	}
 
 	bool ImageCanvas::machine_running() const

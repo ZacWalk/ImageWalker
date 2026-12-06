@@ -1,6 +1,10 @@
 {
   "version": 6,
-  "cmakeMinimumRequired": { "major": 3, "minor": 28, "patch": 0 },
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 28,
+    "patch": 0
+  },
   "configurePresets": [
     {
       "name": "base",
@@ -12,11 +16,17 @@
       "name": "windows",
       "hidden": true,
       "inherits": "base",
-      "architecture": { "value": "x64", "strategy": "external" },
+      "architecture": {
+        "value": "x64",
+        "strategy": "external"
+      },
       "cacheVariables": {
         "CMAKE_C_COMPILER": "cl",
         "CMAKE_CXX_COMPILER": "cl",
-        "IW_OUTPUT_DIR": { "type": "PATH", "value": "${sourceDir}/exe" }
+        "IW_OUTPUT_DIR": {
+          "type": "PATH",
+          "value": "${sourceDir}/exe"
+        }
       },
       "condition": {
         "type": "equals",
@@ -39,25 +49,50 @@
       }
     },
     {
+      "name": "macos",
+      "hidden": true,
+      "inherits": "base",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "14.0"
+      }
+    },
+    {
       "name": "x64-debug",
       "inherits": "windows",
       "displayName": "x64 Debug",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
     },
     {
       "name": "x64-release",
       "inherits": "windows",
       "displayName": "x64 Release",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" }
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+      }
     },
     {
       "name": "x86-release",
       "inherits": "windows",
       "displayName": "x86 Release",
-      "architecture": { "value": "x86", "strategy": "external" },
+      "architecture": {
+        "value": "x86",
+        "strategy": "external"
+      },
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "IW_OUTPUT_DIR": { "type": "PATH", "value": "${sourceDir}/exe/x86" }
+        "IW_OUTPUT_DIR": {
+          "type": "PATH",
+          "value": "${sourceDir}/exe/x86"
+        }
       }
     },
     {
@@ -65,8 +100,14 @@
       "displayName": "Visual Studio 2026 (x64) - .sln for IDE debugging",
       "generator": "Visual Studio 18 2026",
       "binaryDir": "${sourceDir}/build/vs",
-      "architecture": { "value": "x64", "strategy": "set" },
-      "toolset": { "value": "host=x64", "strategy": "set" },
+      "architecture": {
+        "value": "x64",
+        "strategy": "set"
+      },
+      "toolset": {
+        "value": "host=x64",
+        "strategy": "set"
+      },
       "cacheVariables": {
         "CMAKE_CONFIGURATION_TYPES": "Debug;RelWithDebInfo"
       },
@@ -80,31 +121,204 @@
       "name": "linux-debug",
       "inherits": "linux",
       "displayName": "x64 Linux Debug",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
     },
     {
       "name": "linux-release",
       "inherits": "linux",
       "displayName": "x64 Linux Release",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "macos-debug",
+      "displayName": "Debug (macOS)",
+      "inherits": "macos",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "macos-release",
+      "displayName": "Release (macOS)",
+      "inherits": "macos",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
     }
   ],
   "buildPresets": [
-    { "name": "x64-debug", "configurePreset": "x64-debug" },
-    { "name": "x64-release", "configurePreset": "x64-release" },
-    { "name": "x86-release", "configurePreset": "x86-release" },
-    { "name": "vs-debug", "configurePreset": "vs", "configuration": "Debug" },
-    { "name": "vs-release", "configurePreset": "vs", "configuration": "RelWithDebInfo" },
-    { "name": "linux-debug", "configurePreset": "linux-debug" },
-    { "name": "linux-release", "configurePreset": "linux-release" }
+    {
+      "name": "x64-debug",
+      "configurePreset": "x64-debug",
+      "nativeToolOptions": [
+        "-k",
+        "0"
+      ]
+    },
+    {
+      "name": "x64-release",
+      "configurePreset": "x64-release",
+      "nativeToolOptions": [
+        "-k",
+        "0"
+      ]
+    },
+    {
+      "name": "x86-release",
+      "configurePreset": "x86-release",
+      "nativeToolOptions": [
+        "-k",
+        "0"
+      ]
+    },
+    {
+      "name": "vs-debug",
+      "configurePreset": "vs",
+      "configuration": "Debug"
+    },
+    {
+      "name": "vs-release",
+      "configurePreset": "vs",
+      "configuration": "RelWithDebInfo"
+    },
+    {
+      "name": "linux-debug",
+      "configurePreset": "linux-debug",
+      "nativeToolOptions": [
+        "-k",
+        "0"
+      ]
+    },
+    {
+      "name": "linux-release",
+      "configurePreset": "linux-release",
+      "nativeToolOptions": [
+        "-k",
+        "0"
+      ]
+    },
+    {
+      "name": "macos-debug",
+      "configurePreset": "macos-debug",
+      "nativeToolOptions": [
+        "-k",
+        "0"
+      ]
+    },
+    {
+      "name": "macos-release",
+      "configurePreset": "macos-release",
+      "nativeToolOptions": [
+        "-k",
+        "0"
+      ]
+    }
   ],
   "testPresets": [
-    { "name": "x64-debug", "configurePreset": "x64-debug", "output": { "outputOnFailure": true, "verbosity": "verbose" } },
-    { "name": "x64-release", "configurePreset": "x64-release", "output": { "outputOnFailure": true, "verbosity": "verbose" } },
-    { "name": "x86-release", "configurePreset": "x86-release", "output": { "outputOnFailure": true, "verbosity": "verbose" } },
-    { "name": "vs-debug", "configurePreset": "vs", "configuration": "Debug", "output": { "outputOnFailure": true, "verbosity": "verbose" } },
-    { "name": "vs-release", "configurePreset": "vs", "configuration": "RelWithDebInfo", "output": { "outputOnFailure": true, "verbosity": "verbose" } },
-    { "name": "linux-debug", "configurePreset": "linux-debug", "output": { "outputOnFailure": true, "verbosity": "verbose" } },
-    { "name": "linux-release", "configurePreset": "linux-release", "output": { "outputOnFailure": true, "verbosity": "verbose" } }
+    {
+      "name": "x64-debug",
+      "configurePreset": "x64-debug",
+      "output": {
+        "outputOnFailure": true,
+        "verbosity": "verbose"
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "x64-release",
+      "configurePreset": "x64-release",
+      "output": {
+        "outputOnFailure": true,
+        "verbosity": "verbose"
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "x86-release",
+      "configurePreset": "x86-release",
+      "output": {
+        "outputOnFailure": true,
+        "verbosity": "verbose"
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "vs-debug",
+      "configurePreset": "vs",
+      "configuration": "Debug",
+      "output": {
+        "outputOnFailure": true,
+        "verbosity": "verbose"
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "vs-release",
+      "configurePreset": "vs",
+      "configuration": "RelWithDebInfo",
+      "output": {
+        "outputOnFailure": true,
+        "verbosity": "verbose"
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "linux-debug",
+      "configurePreset": "linux-debug",
+      "output": {
+        "outputOnFailure": true,
+        "verbosity": "verbose"
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "linux-release",
+      "configurePreset": "linux-release",
+      "output": {
+        "outputOnFailure": true,
+        "verbosity": "verbose"
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "macos-debug",
+      "configurePreset": "macos-debug",
+      "output": {
+        "outputOnFailure": true,
+        "verbosity": "verbose"
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "macos-release",
+      "configurePreset": "macos-release",
+      "output": {
+        "outputOnFailure": true,
+        "verbosity": "verbose"
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    }
   ]
 }

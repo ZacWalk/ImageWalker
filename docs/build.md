@@ -6,17 +6,9 @@ from source; the Python help tools use only the standard library.
 
 ## Toolchain
 
-`dd.psd1` declares the minimum Visual Studio, CMake and Python versions the
-README lists, and Visual Studio's ATL component,
-`Microsoft.VisualStudio.Component.VC.ATL`; `doctor`, builds and `toolchain`
-check them. Inspect the plan before installing anything, and run the
-installation yourself in an elevated PowerShell:
-
-```powershell
-.\dd.ps1 doctor --json
-.\dd.ps1 toolchain --dry-run
-.\dd.ps1 toolchain --yes
-```
+Windows builds require Visual Studio 2026 with C++ and ATL
+(`Microsoft.VisualStudio.Component.VC.ATL`), CMake 3.28+, Ninja and Python 3.9+.
+`dd.ps1` locates Visual Studio with ATL automatically.
 
 For the full collection, add ATL in the Visual Studio Installer and run
 `winget install --id Python.Python.3.13 --exact`, then open a new terminal. A
@@ -40,23 +32,22 @@ and output directories. Both configurations embed Help.
 ## Commands
 
 ```powershell
-.\dd.ps1 build debug --app iw30
-.\dd.ps1 run iw23 '--' 'C:\Photos with spaces'
-.\dd.ps1 run iw30 -- /test
-.\dd.ps1 test --app iw30
-.\dd.ps1 test --label imagewalker-imaging
-.\dd.ps1 check-help --yes
-.\dd.ps1 ide --yes
+.\dd.ps1 debug --target imagewalker30
+.\dd.ps1 run iw23 'C:\Photos with spaces'
+.\dd.ps1 run iw30 /test
+.\dd.ps1 test-app iw30
+.\dd.ps1 test -L imagewalker-imaging
+.\dd.ps1 check-help
+.\dd.ps1 ide
 ```
 
 Builds write `exe\imagewalker<ver>.exe`, and `exe\imagewalker<ver>d.exe` for
-Debug. `run` builds the target's Release executable - `iw30` when none is named
-- and waits for it to exit, with no time limit unless `--timeout` is given;
-arguments after `--` are passed on, and paths with spaces must be quoted. F5 in
-VS Code builds and runs under the debugger.
+Debug. `run` builds the Release preset and runs the named executable - `iw30`
+when none is named - forwarding any remaining arguments. F5 in VS Code builds
+and runs under the debugger.
 
-The project commands `check-help` and `test-app` take `--dry-run` and `--json`
-and need `--yes` to run; `test-app --app ID` runs `test --app ID`.
+`package` forwards arguments to `tools/package-release.ps1` and `publish`
+forwards arguments to `tools/publish-release.ps1`.
 
 The Ninja presets `x64-debug`, `x64-release` and `x86-release` have matching
 CTest presets. Configure and build `x86-release` in the **x64_x86 Cross Tools
@@ -65,10 +56,8 @@ x64 binaries in place. The `vs` preset makes a Visual Studio solution in
 `build/vs`, whose `vs-debug` and `vs-release` build and CTest presets select
 Debug and RelWithDebInfo. `ide` generates that solution, and `--yes` opens it.
 
-The applications are portable: keep the chosen executables, the dictionaries in
-`exe\dic` and the optional `imagewalker30-tools.json` together in a writable
-folder. Each executable carries its help; nothing needs installing, registering
-or elevation.
+The applications are portable; [deployment.md](deployment.md#how-installs-update)
+says what a copy needs beside them.
 
 ### Timed screenshots
 
@@ -87,7 +76,8 @@ executable for separate screenshot preferences.
 ### ImageWalker 3.0 agent sessions
 
 `imagewalker30.exe -mcp` serves an MCP **stdio** session through libdesktop's
-agent host ([agent.md](https://github.com/ZacWalk/libdesktop/blob/main/docs/agent.md)),
+agent host ([docs/mcp.md](mcp.md) and
+[libdesktop's docs/mcp.md](https://github.com/ZacWalk/libdesktop/blob/main/docs/mcp.md)),
 as Diffractor's `-mcp` does: the client drives ImageWalker's own window over
 stdin and stdout, and closing stdin ends the session. There is no network
 listener. The window is drawn out of sight unless `-mcp-ui:visible` puts it on
@@ -118,10 +108,9 @@ on the command line is opened first. As a server entry in an MCP client:
 ```
 
 The session has libdesktop's tools
-([agent.md](https://github.com/ZacWalk/libdesktop/blob/main/docs/agent.md#the-tools))
-and ImageWalker's own: `navigate` (a folder, or a file's folder with the file
-shown), `select` (items by file name, `open` opening the first as a double click
-does), `task_state` and `task_set` (a task's panel, by its labels).
+([docs/mcp.md](https://github.com/ZacWalk/libdesktop/blob/main/docs/mcp.md#the-tools))
+and ImageWalker's own ([mcp.md](mcp.md)): `navigate`, `select`, `item_info`,
+`task_state` and `task_set`.
 
 - `ui_state` says the folder, view, items and selection, what the selection
   shows as, the player's position, the status and the task.
@@ -161,9 +150,9 @@ python ..\libdesktop\tools\mcp_client.py --exe .\exe\imagewalker30.exe --size 12
 ## Linux
 
 ImageWalker 3.0 also builds and runs on Linux x64 with GCC 13 or later. The
-preserved releases are Win32 applications, so Linux configures neither them nor
-the ATL check, the help compiler or the Windows-only tests. dd does not yet
-build GUI targets on Linux; use CMake's presets directly:
+preserved releases are Win32 applications, so Linux and macOS configure neither
+them nor the ATL check, the help compiler or the Windows-only tests. Build with
+`./dd` or with CMake's presets directly:
 
 ```bash
 cmake --preset linux-debug
@@ -192,99 +181,26 @@ self-test and the agent-session tests. The self-test skips, and names, the
 checks that need what Linux does not give it;
 [known-issues.md](known-issues.md#imagewalker-30-on-linux) lists those
 features.
+Run the self-test on a native Linux filesystem. Windows-mounted WSL paths
+such as `/mnt/c` do not have the rename and file identity semantics the Linux
+file-operation tests require. If the build is on a Windows mount, run
+`imagewalker30[d] --test` by its absolute path from a scratch directory on the
+Linux filesystem.
 
 Besides GCC, CMake 3.28+, Ninja, Git and Python 3, Ubuntu 24.04 needs `make` and
 `nasm` for FFmpeg's and libjpeg-turbo's recipes, and the packages libdesktop's
 Linux backend builds with
 ([platform.md](https://github.com/ZacWalk/libdesktop/blob/main/docs/platform.md#using-it)):
-`libcurl4-openssl-dev`, `libjpeg-turbo8-dev`, `libmtp-dev`, `libpango1.0-dev`,
+`libcurl4-openssl-dev`, `libjpeg-turbo8-dev`, `libpango1.0-dev`,
 `libfontconfig-dev` and `libfreetype-dev`, with the X11, Wayland, ALSA,
 PulseAudio or PipeWire development packages SDL3 builds its video and audio
 backends from.
 
 ## Releases
 
-ImageWalker ships as two products, each a signed setup and a portable ZIP,
-published as GitHub releases that [imagewalker.com](https://imagewalker.com/)
-links to:
-
-| Product | Editions | Version | Tag |
-|---|---|---|---|
-| ImageWalker 3.0 | 3.0 | `IW30_VERSION` in `src30/CMakeLists.txt`, which its version resource and About box show | `v3.0.0.8` |
-| ImageWalker Legacy Collection | 1.0, 2.0, 2.2 and 2.3 | A year and month, given when packaging; the editions keep their own versions | `legacy-2026.12` |
-
-Raise `IW30_VERSION` in a commit of its own for each 3.0 release. Release the
-Legacy Collection only when 1.0 to 2.3, or the libraries they link, change.
-
-Install NSIS 3.08 or later and the Windows SDK's SignTool on an x64 build PC,
-select the thumbprint of the current code-signing certificate in the current
-user's Personal store, and connect its key's signing service. From PowerShell
-7.4 or later, at a clean commit that is on GitHub:
-
-```powershell
-.\dd.ps1 package --legacy-version 2026.12 --certificate <publisher-thumbprint> --yes
-.\dd.ps1 release --package out\release-<time>\3.0 --notes <changes.md> --yes
-.\dd.ps1 release --package out\release-<time>\legacy --yes
-```
-
-`package` runs `tools\package-release.ps1`, which builds and tests both
-architectures in separate shipping trees, using the published dependency pins,
-never a sibling checkout. It copies each product's release binaries, notices
-and Readme into its payload, with the dictionaries for the Legacy Collection
-and the tools configuration for 3.0, verifies each executable's version and
-architecture, and requires valid timestamped Authenticode signatures. Each
-product's folder holds its setup, its portable ZIP with `x86\` and `x64\`,
-`SHA256SUMS.txt`, and `imagewalker-release.json`, which records the commit and
-the dependency pins. `--unsigned true` packages any tree without signing, to
-test setup; `release` refuses such a package.
-
-`release` runs `tools\publish-release.ps1`. It tags the package's commit and
-publishes the GitHub release with those four files, under notes that start with
-the `--notes` file and name the source. ImageWalker 3.0 becomes the latest
-release; the Legacy Collection never does. The tag includes these build
-instructions and the dependency pins needed to obtain the corresponding source
-and relink (see the [licence requirements](../README.md#licence)), and 3.0's
-`Licenses\FFmpeg.txt` names FFmpeg's revision, source and configuration. To
-relink with a modified library, select its checkout with
-`FETCHCONTENT_SOURCE_DIR_LIBFILES` or `FETCHCONTENT_SOURCE_DIR_LIBDESKTOP`.
-
-Each setup installs the native set into the current user's writable folder:
-3.0 with one Start shortcut, the Legacy Collection with four in a Start folder.
-Setup and its uninstaller are signed. Uninstall leaves user settings, tools
-configuration, logs and recovery data intact. Update and uninstall check
-managed files before changing anything and report the path of any locked or
-inaccessible file; close every edition before upgrading. The preflight does not
-provide rollback for a later I/O failure.
-
-The ImageWalker Collection, up to 3.0.0.7, installed all five editions in one
-folder. The Legacy Collection keeps its uninstall entry, so it updates such an
-install in place, keeping the settings of 1.0 to 2.3, and removes its 3.0. The
-3.0 setup moves 3.0's settings, tools configuration and undo history from that
-folder into its own. Either order leaves the same result.
-
-Before publishing, clean-install and update on Windows 10 and 11, including
-over a 3.0.0.7 Collection with the two setups run in each order. Launch every
-Start shortcut and verify its About version, F1 topics and settings
-persistence; uninstall and confirm the shortcuts disappear and settings remain.
-Extract each portable ZIP to a writable path with spaces and run from both
-directories on x64; use a native 32-bit Windows 10 machine or VM for the x86
-setup branch. Exercise browse, zoom and fullscreen in 1.0, descriptions and
-print preview in 2.x, tagging and metadata in 2.3, and video/audio, Edit/Convert
-and Rename/Undo on expendable copies in 3.0. Check Windows N separately if
-advertising its media support.
-
-### Older Windows
-
-Advertise both products for Windows 10 and 11 on x86/x64, as the OS's
-architecture supports. The 1.0 and 2.x targets use Windows 7-era SDK
-declarations and a 6.01 subsystem header, but that proves no OS compatibility:
-the [v145 toolset](https://learn.microsoft.com/en-us/cpp/overview/what-s-new-for-msvc?view=msvc-180)
-does not target Windows 7, 8 or 8.1, and its x86 legacy builds import
-`GetSystemTimePreciseAsFileTime`, which Windows 7 lacks. ImageWalker 3.0 is a
-modern Windows build. A Windows 7 edition would need a separate v143 toolchain
-investigation and tests on Windows 7 SP1 (both architectures, including signed
-setup, browsing and Help); do not infer support from the manifest or linker
-switches.
+[deployment.md](deployment.md) describes packaging, signing and publishing
+ImageWalker 3.0 and the Legacy Collection, updating imagewalker.com, how installs
+update, and the Windows versions to advertise.
 
 ## Compilation
 
@@ -293,7 +209,10 @@ The three 2.x WTL applications compile as C++20 with `/permissive`, `/W4` and
 module scanning: they use headers, and MSVC's standard-library modules do not
 compile with `/permissive`. ImageWalker 1.0 uses `/permissive-`, `/W4` and
 `/EHsc` on its own. ImageWalker 3.0 sets the same options, and `/guard:cf`
-outside Debug. Every target, dependencies included, links the static CRT.
+outside Debug. Every target, dependencies included, uses the static CRT.
+FFmpeg's configure and build use `/MTd` in Debug and `/MT` otherwise, matching
+libfiles' zlib-ng. Multi-configuration builds keep FFmpeg and its staged zlib
+separate for each configuration.
 Release is `RelWithDebInfo` and keeps PDB files for crash reports. See
 [warnings.md](warnings.md) and [porting.md](porting.md).
 
@@ -309,17 +228,13 @@ destructor unwinding that worker and file-operation recovery depend on.
 
 ## Tests
 
-[CI](../.github/workflows/ci.yml) runs `doctor`, `dd.ps1 test` and
-`check-help --yes` on every push and pull request, on GitHub's Windows Server
-2025 image with Visual Studio 2026, and keeps the logs and JUnit reports. dd
-stops a build after ten minutes, which building all five releases from nothing
-exceeds on that runner, so CI first builds both trees with dd's presets and
-compiler environment, and `test` finds them current.
+[CI](../.github/workflows/ci.yml) runs Release x64, Debug x64, Release x86 and
+`.\dd.ps1 check-help` in parallel on every push and pull request on GitHub's
+Windows Server 2025 image with Visual Studio 2026, and keeps the logs.
 
-Each executable accepts `/test` - ImageWalker 3.0 on Linux `--test` - and
-returns its failure count. `dd.ps1 test` builds Debug and Release, runs CTest in
-both, then starts each GUI target in each configuration and checks that it
-closes cleanly without a crash report. CTest entries have explicit deadlines of
+Each executable accepts `/test` - ImageWalker 3.0 on Linux/macOS `--test` - and
+returns its failure count. `.\dd.ps1 test` builds Debug and Release and runs
+CTest in both. CTest entries have explicit deadlines of
 30, 120 or 300 seconds, and each has the `headless` label as well as those
 below:
 
@@ -333,22 +248,16 @@ below:
 | `imagewalker30-icon` | `iw`, `iw30` | Pinwheel overlap, transparent padding and unchanged historical icons |
 | `imagewalker30-mcp`, `imagewalker30-agent` | `iw`, `iw30` | The agent session: [end to end](#imagewalker-30-agent-sessions), and libdesktop's check of it |
 | `imagewalker-test-windows` | `iw10`, `iw20`, `iw22`, `iw23` | Real popup/modal offscreen policy and hidden fullscreen geometry |
-| `dd-contract` | none | The dd manifest and project-command contract |
 | `help-compiler` | none | The help compiler's regression tests |
 
-`.\dd.ps1 test --label headless` builds both configurations and runs every CTest
-entry - all five applications, shared imaging, native-window, help and driver
-checks - without the visible application smoke launches, which only the
-unfiltered gate adds. `test --app ID` builds both configurations, runs that
-application's CTest label and starts only that application. `--label` and
-`--name` select by CTest label and test-name regular expression and start no
-GUI; an empty selection fails. `dd-contract` and `help-compiler` have only the
-`headless` label, so select that label or their names to include them. Test
+`.\dd.ps1 test -L headless` builds both configurations and runs every CTest
+entry - all five applications, shared imaging, native-window and help checks.
+`.\dd.ps1 test-app <id>` builds both configurations and runs that application's
+CTest label (`iw10`..`iw30`). Extra arguments (such as `-L` or `-R`) pass
+directly to CTest, and `noTestsAction: error` fails an empty selection. Test
 presets print passing output too: the suites' own case/check totals, not just
 CTest's executable count. After building, rerun without rebuilding with
-`ctest --preset x64-debug -L headless -V --no-tests=error`, or `x64-release`;
-`ctest --test-dir build\x64-debug -R dd-contract` runs one entry in an existing
-build tree.
+`ctest --preset x64-debug -L headless -V --no-tests=error`, or `x64-release`.
 
 The preserved releases' `/test` harness installs a policy on its own test thread
 only: real native dialogs, navigation popups and nested modal loops stay off the
@@ -408,7 +317,7 @@ writes them to the user's temporary folder as `ImageWalker-help-<content hash>`,
 keeping an identical copy, and opens `iw30.html`.
 
 ```powershell
-.\dd.ps1 check-help --yes
+.\dd.ps1 check-help
 python tools\chmdump.py exe\ImageWalker.chm full
 ```
 
@@ -421,23 +330,27 @@ leaves an existing CHM untouched when it does. For an interactive F1 check,
 application owns, fails with a nonzero exit code, and closes only the
 application it started.
 
-## ImageWalker 3.0 icon
+## Application icon
 
-`python tools\generate_icon.py` regenerates `src30\Res\ImageWalker.ico`: four
-overlapping squares with cyclic pinwheel occlusion, in nine desktop sizes.
-`--check` verifies its bytes without writing; `--output tmp\icon-128.png --size 128`
+`python tools\generate_icon.py` regenerates the retro 16-color icon for
+ImageWalker 2.0, 2.2, 2.3 and 3.0 (`src20\res\imagewalker.ico`,
+`src22\Res\ImageWalker.ico`, `src23\Res\ImageWalker.ico`,
+`src30\Res\ImageWalker.ico`, `src30\Res\app-icon.bmp` and
+`src30\Res\app-icon.icns`): four black-outlined VGA-dithered squares with cyclic
+pinwheel occlusion and a hollow centre, in nine desktop sizes. `--check`
+verifies their bytes without writing; `--output tmp\icon-128.png --size 128`
 exports another size. Python 3.9+'s standard library and the vendored
 `tools\iconlib.py` are enough; no sibling checkout or graphics package is
-needed. `python tools\test_icon.py` checks the overlap at small and large sizes
-and the hashes of all fifteen historical ICOs. No ArtMate/1.0, 2.0, 2.2 or 2.3
-artwork is regenerated or replaced.
+needed. `python tools\test_icon.py` checks the cyclic overlap, strict 16-color
+palette, generated resource freshness and the hashes of ImageWalker 1.0's and
+the other frozen historical ICOs.
 
 ## Dependencies
 
 Dependencies are ImageWalker's own CMake recipes, with no Git submodules.
-libdesktop's, libfiles' and lib64's pins and libopenmpt's release archive are
-recorded in `cmake/dd-dependencies.json`, where `dd dep list` reports them and
-`dd dep update NAME --ref REF` moves one; the recipes that build them stay
+libdesktop's, libfiles' and lib64's pins and FFmpeg's and libopenmpt's archives
+are recorded in `cmake/dd-dependencies.json` and read by
+`cmake/dependencies.cmake`; the recipes that build them stay
 ImageWalker's (`"method": "application"`).
 
 | Dependency | Pinned in | Used by |
@@ -447,16 +360,19 @@ ImageWalker's (`"method": "application"`).
 | [lib64](https://github.com/ZacWalk/lib64) | `cmake/dd-dependencies.json` | 3.0's Commodore 64 and SID previews, through its host library, which Diffractor shares |
 | [libopenmpt](https://lib.openmpt.org/) | Release archive and SHA-256 in `cmake/dd-dependencies.json`, built by `third-party/openmpt.cmake` | 3.0's tracker modules |
 | Hunspell | `IW_HUNSPELL_VERSION` and its SHA-256 in `third-party/CMakeLists.txt` | 2.0, 2.2 and 2.3 |
-| [FFmpeg](https://ffmpeg.org/) | Commit archive and SHA-256 in `third-party/FFmpeg.cmake` | 3.0 playback and Media Edit |
+| [FFmpeg](https://ffmpeg.org/) | Commit archive and SHA-256 in `cmake/dd-dependencies.json`, built by `third-party/FFmpeg.cmake` | 3.0 playback and Media Edit |
 | WTL 10.01 | Vendored in `include/wtl` | 2.0, 2.2 and 2.3 |
 
 A sibling `..\libfiles`, `..\libdesktop` or `..\lib64` checkout is built instead
 of the pin, and configuring says so, unless `-DDD_SIBLINGS=OFF`; CI and the
-shipping build use the pins. `third-party/CMakeLists.txt` owns every recipe,
-version, patch, archive hash, option and linking adapter except the codecs',
-which libfiles builds by its own recipes: libjpeg-turbo, libpng over zlib-ng,
-libwebp, giflib and libtiff, with NASM when none is on the path. libfiles pins
-their versions and SHA-256 hashes in its
+shipping build use the pins. To build or relink with a modified library, select
+its source with `FETCHCONTENT_SOURCE_DIR_LIBFILES`,
+`FETCHCONTENT_SOURCE_DIR_LIBDESKTOP` or, for FFmpeg,
+`FETCHCONTENT_SOURCE_DIR_IW_FFMPEG_SOURCE`. `third-party/CMakeLists.txt` owns
+every recipe, version, patch, archive hash, option and linking adapter except
+the codecs', which libfiles builds by its own recipes: libjpeg-turbo, libpng
+over zlib-ng, libwebp, giflib and libtiff, with NASM when none is on the path.
+libfiles pins their versions and SHA-256 hashes in its
 [cmake/dd-dependencies.json](https://github.com/ZacWalk/libfiles/blob/main/cmake/dd-dependencies.json);
 ImageWalker builds them as of its pinned commit. `iw::jpeg`, `iw::png`,
 `iw::zlib`, `iw::webp`, `iw::gif` and `iw::tiff` name its codec targets. Its
@@ -474,11 +390,9 @@ position-independent code. FFmpeg has no network or file protocols enabled; the
 application supplies local input and staged output. The other editions do not
 link FFmpeg.
 
-FFmpeg is statically linked under LGPL 2.1 or later. Before distributing a 3.0
-binary, include FFmpeg's attribution, its licence, the corresponding source,
-and the materials and instructions to relink the exact ImageWalker build with a
-modified library. Keep the FFmpeg revision and configuration with the release
-materials; see [FFmpeg's legal guidance](https://ffmpeg.org/legal.html).
+FFmpeg is statically linked under LGPL 2.1 or later;
+[deployment.md](deployment.md#licences-and-source) says what a distributed 3.0
+binary carries.
 
 libopenmpt is built from its release's sources, as Diffractor builds it, with
 none of its tools, tests or optional codecs, and is statically linked under its
@@ -488,21 +402,9 @@ README says.
 
 ## The dd driver
 
-`dd.ps1` and `.dd/` are vendored unmodified from
-[ZacWalk/dd](https://github.com/ZacWalk/dd) 0.3.0, commit
-`7c7bdda19a6288de52840d56a7bc396418012a25`. Replace the whole runtime through a
-reviewed change, checked against that commit and the per-file hashes in
-[dd-upstream.json](dd-upstream.json); never fork it for application behaviour.
-`dd self-update` refuses a project-pinned driver, and nothing needs installing
-globally or adding to a profile.
-
-`dd.psd1` declares the five targets and the project commands `check-help` and
-`test-app`, implemented in `tools/dd-project.ps1`. Everything else comes from
-dd, whose [commands](https://github.com/ZacWalk/dd/blob/main/docs/cli.md#commands)
-and [MCP server](https://github.com/ZacWalk/dd/blob/main/docs/mcp.md) are
-documented in its own repository.
-
-`clean` deletes only the preset build trees it can verify, which it records in
-the ignored `.dd/state/`, and refuses foreign caches, tracked files and linked
-paths. Run `clean --dry-run` first. Never delete all of `build/`, which can hold
-trees dd did not create.
+`dd.ps1` (Windows PowerShell 5.1 and 7+) and `./dd` (Linux/macOS POSIX `sh`)
+are thin local wrappers over `CMakePresets.json`. `dd.ps1` locates Visual Studio
+with ATL, runs CMake/CTest presets, and exposes `run`, `test-app`, `check-help`,
+`package`, `publish` and `ide`. `clean` removes only the preset build
+directories for the current OS (`build\x64-debug` and `build\x64-release` on
+Windows). Never delete all of `build/`, which can hold trees like `build\vs`.

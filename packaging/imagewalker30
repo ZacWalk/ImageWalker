@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+profile="${XDG_CONFIG_HOME:-$HOME/.config}/imagewalker"
+exec "$(dirname "$0")/../lib/imagewalker/imagewalker30" "-profile:$profile" "$@"

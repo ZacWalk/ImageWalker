@@ -394,10 +394,11 @@ namespace IW
 				return bActive ? 0 : 1;
 			}
 
-			LRESULT OnSetText(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM lParam, BOOL& bHandled)
+			LRESULT OnSetText(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& /*bHandled*/)
 			{
+				const LRESULT lRes = static_cast<T*>(this)->DefWindowProc(uMsg, wParam, lParam);
 				Paint(true);
-				return 0;
+				return lRes;
 			}
 
 

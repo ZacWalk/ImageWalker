@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 # Windows, from Git for Windows' Bash with MSVC:
-#   configure-ffmpeg.sh configure <compiler folder> <source> <arch>
+#   configure-ffmpeg.sh configure <compiler folder> <source> <arch> <zlib folder> <MT|MTd>
 #   configure-ffmpeg.sh make <compiler folder> <make>
 # Linux, with the C compiler CMake uses:
 #   configure-ffmpeg.sh linux <source> <compiler>
@@ -18,14 +18,31 @@ else
         exit
     fi
     source_dir=$(cygpath -u "$3")
-    set -- --toolchain=msvc --arch="$4" --extra-cflags='-MT -Zl' --extra-ldflags='libcmt.lib'
+    case "$6" in
+        MT) crt=libcmt.lib ;;
+        MTd) crt=libcmtd.lib ;;
+        *) printf 'Unsupported MSVC runtime: %s\n' "$6" >&2; exit 2 ;;
+    esac
+    zlib_cflags=""
+    zlib_ldflags=""
+    if [ "${5:-}" != "" ]; then
+        zlib_dir=$(cygpath -u "$5")
+        if [ -f "$zlib_dir/zlib_includes.txt" ]; then
+            while IFS= read -r inc; do
+                inc=$(printf '%s' "$inc" | tr -d '\r')
+                [ -n "$inc" ] && zlib_cflags="$zlib_cflags -I$(cygpath -u "$inc")"
+            done < "$zlib_dir/zlib_includes.txt"
+        fi
+        zlib_ldflags="-LIBPATH:$(cygpath -w "$5")"
+    fi
+    set -- --toolchain=msvc --arch="$4" --extra-cflags="-$6 -Zl $zlib_cflags" --extra-ldflags="$crt $zlib_ldflags"
 fi
 
 # Local playback and packet-copy editing. ImageWalker owns all input and
 # output; do not enable network or file protocols, encoders, or programs.
 exec "$source_dir/configure" "$@" \
     --disable-x86asm --disable-asm \
-    --disable-all --disable-autodetect --disable-network --enable-avformat --enable-avcodec --enable-avutil \
+    --disable-all --disable-autodetect --disable-network --enable-zlib --enable-avformat --enable-avcodec --enable-avutil \
     --enable-swscale --enable-swresample \
     --enable-static --disable-shared --disable-doc --disable-programs --disable-debug \
     --enable-demuxer=aac,aiff,asf,avi,flac,flv,matroska,mov,mp3,mpegps,mpegts,ogg,wav \

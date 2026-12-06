@@ -21,8 +21,12 @@ set(IW30_SOURCES
     Help.cpp
     Icons.cpp
     ImageCanvas.cpp
+    ImageCanvasInput.cpp
+    ImageCanvasLayout.cpp
     ImageCanvasMedia.cpp
+    ImageCanvasProperties.cpp
     ImageCanvasRetro.cpp
+    ImageCanvasThumbs.cpp
     ImageEditor.cpp
     ImageResampler.cpp
     Main.cpp
@@ -40,6 +44,7 @@ set(IW30_SOURCES
     Retro.cpp
     RetroView.cpp
     Screenshot.cpp
+    SelectionStack.cpp
     Settings.cpp
     Subtitles.cpp
     TaskConvert.cpp
@@ -53,6 +58,8 @@ set(IW30_SOURCES
     Tools.cpp
     Tracker.cpp
     Undo.cpp
+    Updates.cpp
+    VerboseMetadata.cpp
     Work.cpp
 )
 # The system's media decoders are files of their own: Media Foundation on Windows, and on Linux, which has no system
@@ -90,15 +97,20 @@ file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/imagewalker30-help.txt" CONTE
 list(TRANSFORM IW30_HELP_PAGES PREPEND "${IW30_HELP_DIR}/")
 list(APPEND IW30_EMBED "${CMAKE_CURRENT_BINARY_DIR}/imagewalker30-help.txt" ${IW30_HELP_PAGES})
 
-if(NOT WIN32)
+if(APPLE)
+    # The tools file sits beside the executable, as exe/imagewalker30-tools.json does on Windows.
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/Res/imagewalker30-tools-macos.json"
+        "${IW_OUTPUT_DIR}/imagewalker30-tools.json" COPYONLY)
+elseif(NOT WIN32)
     # The tools file sits beside the executable, as exe/imagewalker30-tools.json does on Windows.
     configure_file("${CMAKE_CURRENT_SOURCE_DIR}/Res/imagewalker30-tools-linux.json"
         "${IW_OUTPUT_DIR}/imagewalker30-tools.json" COPYONLY)
 endif()
 
 # The release version: the version resource and About box, and the version its setup, ZIP and GitHub release carry
-# (docs/build.md#releases).
-set(IW30_VERSION 3.0.0.8)
+# (docs/deployment.md).
+set(IW30_VERSION 3.0.0.9)
+set(IW30_VERSION "${IW30_VERSION}" PARENT_SCOPE)
 
 libdesktop_add_app(imagewalker30
     SOURCES ${IW30_SOURCES}
@@ -114,7 +126,7 @@ target_include_directories(imagewalker30 PRIVATE
     "${CMAKE_SOURCE_DIR}/include")
 target_compile_definitions(imagewalker30 PRIVATE IW30_VERSION="${IW30_VERSION}")
 
-target_compile_features(imagewalker30 PRIVATE cxx_std_20)
+target_compile_features(imagewalker30 PRIVATE cxx_std_23)
 target_link_libraries(imagewalker30 PRIVATE libdesktop::ui
     iw_imaging
     iw::jpeg iw::png iw::tiff iw::gif iw::zlib
@@ -143,7 +155,9 @@ if(MSVC)
         $<$<NOT:$<CONFIG:Debug>>:/DEBUG /OPT:REF /OPT:ICF /INCREMENTAL:NO>)
 else()
     target_compile_options(imagewalker30 PRIVATE -Wall -Wextra)
-    # The executable links libpng and zlib statically, and libraries the desktop loads into the process
-    # name the same functions: keep its static libraries' symbols out of its dynamic symbol table.
-    target_link_options(imagewalker30 PRIVATE LINKER:--exclude-libs,ALL)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # The executable links libpng and zlib statically, and libraries the desktop loads into the process
+        # name the same functions: keep its static libraries' symbols out of its dynamic symbol table.
+        target_link_options(imagewalker30 PRIVATE LINKER:--exclude-libs,ALL)
+    endif()
 endif()

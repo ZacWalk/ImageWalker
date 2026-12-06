@@ -152,12 +152,6 @@ public:
 		if (hWndFocus != m_hWnd && !IsChild(hWndFocus))
 			return false;
 
-		if (pMsg->message == WM_KEYDOWN && pMsg->wParam == VK_RETURN)
-		{
-			Search(Search::Current);
-			return true;
-		}
-
 		return IsDialogMessage(pMsg) != FALSE;
 	}
 

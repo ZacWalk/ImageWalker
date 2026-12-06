@@ -153,7 +153,7 @@ public:
 
 		// View
 		case ID_VIEW_REFRESHX: _state.Folder.RefreshFolder(); return true;
-		case ID_SEARCH_STOP: _state.Folder.RefreshFolder(); return true;
+		case ID_SEARCH_STOP: _state.Folder.StopLoading(); return true;
 
 		case ID_VIEW_FILMSTRIP:
 			SetSinglePaneMode(GetSinglePaneMode() == SPLIT_PANE_NONE ? SPLIT_PANE_TOP : SPLIT_PANE_NONE);
@@ -347,7 +347,7 @@ public:
 				IW::FolderItemPtr pItem = pFolder->GetItem(nFocusItem);
 				if (!pItem) return;
 
-				if (pItem->SetItemName(dlg.GetFileName()))
+				if (pItem->SetFileName(dlg.GetFileName()))
 					pFolder->UpdateSelectedItems();
 				else
 				{
@@ -652,7 +652,7 @@ public:
 
 	void SaveDefaultSettings()
 	{
-		App.Settings.NormalSplitterPos = GetProportionalPos();
+		App.Settings.NormalSplitterPos = _folder.IsFilmStrip() ? _nWindowedSplitterPos : GetProportionalPos();
 		App.Settings.NormalScale = _image.GetScaleText();
 		App.Settings.NormalFolderView = static_cast<int>(_folder._displayMode);
 	}
@@ -777,6 +777,7 @@ public:
 		{
 			SetAspectAspect(true);
 			_folder.SetFilmStrip(false);
+			SetSinglePaneMode(SPLIT_PANE_NONE);
 			SetProportionalPos(_nWindowedSplitterPos);
 			_folder.SetFocus();
 		}

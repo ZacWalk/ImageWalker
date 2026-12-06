@@ -28,6 +28,7 @@ public:
 
 		CSize sizeAll = nav.m_parent.GetCanvasSize();
 		CRect rectImage = nav.m_parent.GetDrawnImageRect();
+		rectImage.OffsetRect(nav.m_parent.GetScrollOffset());
 		CRect rectClient(nav.m_parent.GetScrollOffset(), nav.m_parent.GetClientSize());
 		nav._image = parent._state.Image.GetThumbnailImage();
 

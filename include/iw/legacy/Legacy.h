@@ -634,27 +634,42 @@ inline bool CLoadGif::Write(const CString&, IW::IStreamOut* output, const IW::Im
                      const IW::CodecSettings& settings, IW::IStatus* status)
 {
 	if (!output || !status || image.IsEmpty() || status->QueryCancel()) return false;
-	IW::Image indexed = image;
-	if (!indexed.GetFirstPage().GetPixelFormat().HasPalette())
+	bool allPaletted = true;
+	for (const auto& page : image.Pages)
 	{
-		IW::Image quantized;
-		if (!IW::Quantize(indexed, quantized, status)) return false;
-		indexed = quantized;
+		if (!page.GetPixelFormat().HasPalette())
+		{
+			allPaletted = false;
+			break;
+		}
+	}
+	IW::Image indexed;
+	if (!allPaletted)
+	{
+		if (!IW::Quantize(image, indexed, status)) return false;
+	}
+	else
+	{
+		indexed = image.Clone();
 	}
 
 	for (auto& page : indexed.Pages)
 	{
 		auto* palette = page.GetPalette();
+		const int entries = page.GetPixelFormat().NumberOfPaletteEntries();
 		int transparent = (page.GetFlags() & IW::PageFlags::HasTransparent)
 			? static_cast<int>(page.GetTransparent()) : -1;
-		for (int i = 0; i < page.GetPixelFormat().NumberOfPaletteEntries(); ++i)
+		if (transparent < 0 || transparent >= entries)
+			transparent = -1;
+		const bool hasAlphaPalette = page.GetPixelFormat().HasAlpha();
+		for (int i = 0; i < entries; ++i)
 		{
-			if (i == transparent || (IW::GetA(palette[i]) == 0 && transparent < 0))
+			if (i == transparent || (hasAlphaPalette && IW::GetA(palette[i]) == 0 && transparent < 0))
 				transparent = i;
 			else
 				palette[i] = (palette[i] & 0x00ffffffu) | 0xff000000u;
 		}
-		if (transparent >= 0)
+		if (transparent >= 0 && transparent < entries)
 		{
 			palette[transparent] &= 0x00ffffffu;
 			page.SetTransparent(static_cast<DWORD>(transparent));
@@ -924,15 +939,14 @@ inline bool CLoadMetaFile::Read(LPCBYTE pByte, DWORD nSize, IW::IImageStream* pI
 inline int CLoadMetaFile::ReadMetaFile(IW::IImageStream* pImageOut, LPCBYTE pByte, DWORD nSize)
 {
 	CRect r(0, 0, 640, 480);
-	//HMETAFILE hemf = SetWinMetaFileBits(nSize,
-	//	(LPBYTE)pByte, adc, NULL);
 
-	HMETAFILE hmf = SetMetaFileBitsEx(nSize, pByte);
+	struct ScopedMetaFile
+	{
+		HMETAFILE h = nullptr;
+		~ScopedMetaFile() { if (h) DeleteMetaFile(h); }
+	} mf{SetMetaFileBitsEx(nSize, pByte)};
 
-	// We dont know the extent of this meta file?
-	//dt._imageInformation = _T("Standard Windows Metafile");
-
-	if (hmf)
+	if (mf.h)
 	{
 		constexpr int cx = 640;
 		constexpr int cy = 480;
@@ -940,13 +954,10 @@ inline int CLoadMetaFile::ReadMetaFile(IW::IImageStream* pImageOut, LPCBYTE pByt
 		IW::DibSurface render;
 		IW::ScreenDC dc;
 
-		if (render.Create(nullptr, r))
-		{
-			render.Play(hmf, cx, cy);
-			render.RenderToSurface(pImageOut);
-		}
-
-		DeleteMetaFile(hmf);
+		if (!render.Create(nullptr, r))
+			return FALSE;
+		render.Play(mf.h, cx, cy);
+		render.RenderToSurface(pImageOut);
 
 		// Information
 		pImageOut->SetStatistics(GetTitle());
@@ -960,22 +971,19 @@ inline int CLoadMetaFile::ReadMetaFile(IW::IImageStream* pImageOut, LPCBYTE pByt
 
 inline int CLoadMetaFile::ReadMetaFilePict(IW::IImageStream* pImageOut, LPCBYTE pByte, DWORD nSize)
 {
+	if (nSize <= sizeof(APMFILEHEADER))
+		return FALSE;
+
 	CRect r(0, 0, 640, 480);
 	IW::ScreenDC dc;
 	if (!dc) return FALSE;
+	const int horzSize = dc.GetDeviceCaps(HORZSIZE);
+	const int vertSize = dc.GetDeviceCaps(VERTSIZE);
+	if (horzSize <= 0 || vertSize <= 0)
+		return FALSE;
 
 	auto papm = (PAPMFILEHEADER)pByte;
 	auto pmf = (PMETAHEADER)(pByte + sizeof(APMFILEHEADER)); // Windows MetaFile
-
-
-	//
-	// Set up a METAFILEPICT with MM_ANISOTROPIC (requires xExt and
-	// yExt to be in MM_HIMETRIC units).
-	//
-	// Note: papm->bbox   = bounding rect in metafile units
-	//       papm->inch   = # of metafile units per inch
-	//       HIMETRICINCH = # of hi-metric units (.01mm) per inch
-	//
 
 	// papm->inch is a WORD from the file; zero makes MulDiv answer -1, and an
 	// inverted bounding box gives a negative extent directly.
@@ -990,29 +998,29 @@ inline int CLoadMetaFile::ReadMetaFilePict(IW::IImageStream* pImageOut, LPCBYTE 
 
 	r.top = 0;
 	r.left = 0;
-	int cx = r.right = MulDiv(xExt, dc.GetDeviceCaps(HORZRES), dc.GetDeviceCaps(HORZSIZE) * 100);
-	int cy = r.bottom = MulDiv(yExt, dc.GetDeviceCaps(VERTRES), dc.GetDeviceCaps(VERTSIZE) * 100);
+	int cx = r.right = MulDiv(xExt, dc.GetDeviceCaps(HORZRES), horzSize * 100);
+	int cy = r.bottom = MulDiv(yExt, dc.GetDeviceCaps(VERTRES), vertSize * 100);
 
-	HMETAFILE hmf = SetMetaFileBitsEx(nSize - sizeof(APMFILEHEADER), (PBYTE)pmf);
+	struct ScopedMetaFile
+	{
+		HMETAFILE h = nullptr;
+		~ScopedMetaFile() { if (h) DeleteMetaFile(h); }
+	} mf{SetMetaFileBitsEx(nSize - sizeof(APMFILEHEADER), (PBYTE)pmf)};
 
 	if (r.right < 1) r.right = 1;
 	if (r.bottom < 1) r.bottom = 1;
 	if (r.right > 2000) r.right = 2000;
 	if (r.bottom > 2000) r.bottom = 2000;
 
-	if (hmf)
+	if (mf.h)
 	{
 		IW::DibSurface render;
 		IW::ScreenDC renderDC;
 
-		if (render.Create(renderDC, r))
-		{
-			render.Play(hmf, xExt, yExt);
-			render.RenderToSurface(pImageOut);
-		}
-
-		DeleteMetaFile(hmf);
-
+		if (!render.Create(renderDC, r))
+			return FALSE;
+		render.Play(mf.h, xExt, yExt);
+		render.RenderToSurface(pImageOut);
 
 		// Information
 		CString str;
@@ -1038,11 +1046,16 @@ inline int CLoadMetaFile::ReadEnhancedMetaFile(IW::IImageStream* pImageOut, LPCB
 	CRect r(0, 0, 640, 480);
 
 	ENHMETAHEADER emh;
-	HENHMETAFILE hemf = nullptr;
+	struct ScopedEnhMetaFile
+	{
+		HENHMETAFILE h = nullptr;
+		~ScopedEnhMetaFile() { if (h) DeleteEnhMetaFile(h); }
+	} emf{SetEnhMetaFileBits(nSize, pByte)};
 
-	hemf = SetEnhMetaFileBits(nSize, pByte);
+	if (!emf.h)
+		return FALSE;
 
-	if ((hemf) && GetEnhMetaFileHeader(hemf, sizeof(emh), &emh))
+	if (GetEnhMetaFileHeader(emf.h, sizeof(emh), &emh))
 	{
 		// szlMillimeters comes from the file and divides.
 		if (emh.szlMillimeters.cx > 0 && emh.szlMillimeters.cy > 0)
@@ -1061,6 +1074,12 @@ inline int CLoadMetaFile::ReadEnhancedMetaFile(IW::IImageStream* pImageOut, LPCB
 
 	CSize size(r.Size());
 
+	IW::DibSurface render;
+	IW::ScreenDC dc;
+
+	if (!render.Create(dc, r))
+		return FALSE;
+
 	// Information
 	CString str;
 	str.Format(IW::Text::EMF_FMT, size.cx, size.cy);
@@ -1073,23 +1092,10 @@ inline int CLoadMetaFile::ReadEnhancedMetaFile(IW::IImageStream* pImageOut, LPCB
 	settings.OriginalImageSize.cy = size.cy;
 	pImageOut->SetCameraSettings(settings);
 
-	if (hemf)
-	{
-		IW::DibSurface render;
-		IW::ScreenDC dc;
+	render.Play(emf.h);
+	render.RenderToSurface(pImageOut);
 
-		if (render.Create(dc, r))
-		{
-			render.Play(hemf);
-			render.RenderToSurface(pImageOut);
-		}
-
-		DeleteEnhMetaFile(hemf);
-
-		return TRUE;
-	}
-
-	return FALSE;
+	return TRUE;
 }
 
 inline bool CLoadMetaFile::Write(
@@ -1116,8 +1122,8 @@ namespace iw::legacy_detail::source_filemodern
 	inline bool read_modern(const iw::imaging::PixelDecoder decoder, IW::IStreamIn* input, IW::IImageStream* output,
 	                 IW::IStatus* status, const CString& key, const CString& title)
 	{
-		const int size = input->GetFileSize();
-		if (size <= 0 || size > 512 * 1024 * 1024)
+		const auto size = input->GetFileSize().GetByteCount();
+		if (size == 0 || size > 512ULL * 1024 * 1024)
 		{
 			status->SetError(L"The encoded image is empty or exceeds the input limit.");
 			return false;
@@ -1447,22 +1453,26 @@ inline bool CLoadWpg::Write(const CString&, IW::IStreamOut*, const IW::Image&, c
 
 inline IW::Image IW::CreatePreview(const IW::Image& imageIn, CSize sizeIn, bool bHighQuality)
 {
+	IW::Image imageOut;
+	if (imageIn.IsEmpty() || sizeIn.cx <= 0 || sizeIn.cy <= 0)
+		return imageOut;
+
 	constexpr int nDiv = 0x8000;
 	CSize sizeAll = imageIn.GetBoundingRect().Size();
+	if (sizeAll.cx <= 0 || sizeAll.cy <= 0)
+		return imageOut;
 
 	int sx = MulDiv(sizeIn.cx, nDiv, sizeAll.cx);
 	int sy = MulDiv(sizeIn.cy, nDiv, sizeAll.cy);
 
 	if (sy < sx)
 	{
-		sizeIn.cx = MulDiv(sizeIn.cy, sizeAll.cx, sizeAll.cy);
+		sizeIn.cx = (std::max)(1L, static_cast<LONG>(MulDiv(sizeIn.cy, sizeAll.cx, sizeAll.cy)));
 	}
 	else
 	{
-		sizeIn.cy = MulDiv(sizeIn.cx, sizeAll.cy, sizeAll.cx);
+		sizeIn.cy = (std::max)(1L, static_cast<LONG>(MulDiv(sizeIn.cx, sizeAll.cy, sizeAll.cx)));
 	}
-
-	IW::Image imageOut;
 
 	// The stream writes its last band from its destructor, so it has to be gone
 	// before the image is returned.
@@ -1625,20 +1635,27 @@ inline bool IW::Image::Copy(const BITMAPINFO* pInfo, LPCBYTE pBytes, int nBytesM
 {
 	bool bSuccess = false;
 
-
 	// Check that we got a real Windows image
-	if (pInfo->bmiHeader.biSize != sizeof(BITMAPINFOHEADER))
+	if (!pInfo || !pBytes || pInfo->bmiHeader.biSize != sizeof(BITMAPINFOHEADER))
+		return false;
+	if (pInfo->bmiHeader.biHeight == INT_MIN)
 		return false;
 
 	const int nWidth = pInfo->bmiHeader.biWidth;
 	const int nHeight = abs(pInfo->bmiHeader.biHeight);
-
+	if (nWidth <= 0 || nHeight <= 0 ||
+		nWidth > IW::kMaxImageDimension || nHeight > IW::kMaxImageDimension)
+		return false;
 
 	// If its a complicated image use
 	// SetDIBits
 	if (pInfo->bmiHeader.biPlanes != 1 ||
 		pInfo->bmiHeader.biCompression != BI_RGB)
 	{
+		if (nBytesMax >= 0 && pInfo->bmiHeader.biSizeImage > 0 &&
+			static_cast<DWORD>(nBytesMax) < pInfo->bmiHeader.biSizeImage)
+			return false;
+
 		const CRect rcCreate(0, 0, nWidth, nHeight);
 
 		DibSurface render;
@@ -1647,27 +1664,32 @@ inline bool IW::Image::Copy(const BITMAPINFO* pInfo, LPCBYTE pBytes, int nBytesM
 		{
 			HDC dc = render.dc();
 
-			StretchDIBits(dc,
-			              0, 0,
-			              nWidth, nHeight,
-			              0, 0,
-			              nWidth, nHeight,
-			              pBytes,
-			              pInfo, // BITMAPINFO
-			              DIB_RGB_COLORS, // Options
-			              SRCCOPY); // Raster operation code (ROP)
+			const int copied = StretchDIBits(dc,
+			                                 0, 0,
+			                                 nWidth, nHeight,
+			                                 0, 0,
+			                                 nWidth, nHeight,
+			                                 pBytes,
+			                                 pInfo, // BITMAPINFO
+			                                 DIB_RGB_COLORS, // Options
+			                                 SRCCOPY); // Raster operation code (ROP)
 
-
-			render.RenderToSurface(*this);
-			bSuccess = true;
+			if (copied > 0 && copied != GDI_ERROR)
+			{
+				render.RenderToSurface(*this);
+				bSuccess = true;
+			}
 		}
 	}
 	else
 	{
 		const IW::PixelFormat pf = IW::PixelFormat::FromBpp(pInfo->bmiHeader.biBitCount);
+		const int nStorageWidth = CalcStorageWidth(nWidth, pf);
+		if (nStorageWidth <= 0 ||
+			static_cast<std::uint64_t>(nStorageWidth) * static_cast<std::uint64_t>(nHeight) > IW::kMaxPageBytes)
+			return false;
 
 		IW::Page page = CreatePage(nWidth, nHeight, pf);
-		const int nStorageWidth = CalcStorageWidth(nWidth, pf);
 		int nColors = pInfo->bmiHeader.biClrUsed;
 		const int nMaxColors = pf.NumberOfPaletteEntries();
 
@@ -1683,7 +1705,7 @@ inline bool IW::Image::Copy(const BITMAPINFO* pInfo, LPCBYTE pBytes, int nBytesM
 
 		const int nTotalBytes = nStorageWidth * nHeight;
 
-		if (nBytesMax == -1)
+		if (nBytesMax < 0)
 		{
 			nBytesMax = nTotalBytes;
 		}
@@ -1704,7 +1726,7 @@ inline bool IW::Image::Copy(const BITMAPINFO* pInfo, LPCBYTE pBytes, int nBytesM
 				const int nRows = Min(nHeight, nBytesMax / nStorageWidth);
 
 				for (int y = 0; y < nRows; ++y)
-					IW::MemCopy(page.GetBitmapLine(y), pBytes + (nStorageWidth * y), nStorageWidth);
+					IW::MemCopy(page.GetBitmapLine(y), pBytes + (static_cast<size_t>(nStorageWidth) * y), nStorageWidth);
 			}
 			else
 			{
@@ -1715,10 +1737,11 @@ inline bool IW::Image::Copy(const BITMAPINFO* pInfo, LPCBYTE pBytes, int nBytesM
 		bSuccess = true;
 	}
 
-
-	SetXPelsPerMeter(pInfo->bmiHeader.biXPelsPerMeter);
-	SetYPelsPerMeter(pInfo->bmiHeader.biYPelsPerMeter);
-
+	if (bSuccess)
+	{
+		SetXPelsPerMeter(pInfo->bmiHeader.biXPelsPerMeter);
+		SetYPelsPerMeter(pInfo->bmiHeader.biYPelsPerMeter);
+	}
 
 	return bSuccess;
 }
@@ -1838,24 +1861,31 @@ inline void IW::Image::AddImageData(IW::IStreamIn* pStreamIn, DWORD dwType)
 
 inline bool IW::Image::Render(IW::Image& imageOut) const
 {
+	if (IsEmpty())
+		return false;
+
 	const CRect rc = GetBoundingRect();
+	if (rc.IsRectEmpty())
+		return false;
 
 	DibSurface render;
-	render.Create(nullptr, rc);
+	if (!render.Create(nullptr, rc))
+		return false;
 	render.Fill(RGB(0, 0, 0));
 
 	for (auto pageIn = Pages.begin(); pageIn != Pages.end(); ++pageIn)
 	{
 		IW::Page pageOut = imageOut.CreatePage(rc, IW::PixelFormat::PF32);
 
+		// Render to surface then copy to destination
+		render.DrawImage(*pageIn, 0, 0);
+		render.RenderToSurface(pageOut, 0, 0);
+
+		// GIF disposal method 2 ("restore to background") takes effect after the frame is shown.
 		if (pageIn->GetDisposalMethod() == 2)
 		{
 			render.Fill(RGB(0, 0, 0));
 		}
-
-		// Render to surface then copy to destination
-		render.DrawImage(*pageIn, 0, 0);
-		render.RenderToSurface(pageOut, 0, 0);
 
 		if (pageIn->GetFlags() & IW::PageFlags::HasTimeDelay)
 		{
@@ -1909,6 +1939,7 @@ inline bool IW::Crop(const IW::Image& imageIn, IW::Image& imageOut, const CRect&
 	}
 
 	imageOut.Normalize();
+	IterateImageMetaData(imageIn, imageOut, pStatus);
 
 	return true;
 }
@@ -2432,14 +2463,17 @@ inline void IW::Image::ConvertTo(IW::PixelFormat pf)
 
 		for (int y = 0; y < cy; y++)
 		{
-			pLockIn->RenderLine(pLine, y, 0, cx);
+			if (pf.HasAlpha())
+				pLockIn->GetLine(pLine, y, 0, cx);
+			else
+				pLockIn->RenderLine(pLine, y, 0, cx);
 			pLockOut->SetLine(pLine, y, 0, cx);
 		}
 
 		pageOut.CopyExtraInfo(*pageIn);
 	}
 
-	Copy(image);
+	Pages = std::move(image.Pages);
 }
 
 inline void IW::Image::Normalize()
@@ -2745,7 +2779,10 @@ inline CString IW::CameraSettings::FormatExposureTime() const
 	{
 		float t = ExposureTime.ToFloat();
 
-		if (t < 1.0)
+		if (t <= 0.0f)
+			return str;
+
+		if (t < 1.0f)
 		{
 			str.Format(_T("1/%d s"), static_cast<int>(ceil(1.0f / t)));
 		}
@@ -4336,9 +4373,9 @@ using Box = struct
 class CQuantizer
 {
 protected:
-	double* m_pGM2;
-	IW::Int64 *m_pnWT, *m_pnMR, *m_pnMG, *m_pnMB;
-	IW::UInt16* m_pnQadd;
+	std::vector<double> m_pGM2;
+	std::vector<IW::Int64> m_pnWT, m_pnMR, m_pnMG, m_pnMB;
+	std::vector<IW::UInt16> m_pnQadd;
 
 	// DIB data
 	int m_nWidth, m_nHeight;
@@ -4359,7 +4396,7 @@ public:
 	// Constructor - Input parameter: DIB 24-bit to be quantized
 	CQuantizer(const IW::Page& page);
 	// Destructor
-	~CQuantizer();
+	~CQuantizer() = default;
 	// Quantizer - Return value: quantized 8-bit (color palette) DIB
 	bool Quantize(IW::Image& imageOut);
 };
@@ -4378,42 +4415,17 @@ public:
 
 // Constructor / Destructor
 inline CQuantizer::CQuantizer(const IW::Page& page)
+	: m_pGM2(33 * 33 * 33, 0.0),
+	  m_pnWT(33 * 33 * 33, 0),
+	  m_pnMR(33 * 33 * 33, 0),
+	  m_pnMG(33 * 33 * 33, 0),
+	  m_pnMB(33 * 33 * 33, 0),
+	  m_nWidth(page.GetWidth()),
+	  m_nHeight(page.GetHeight()),
+	  m_page(page)
 {
-	m_page = page;
-	m_nWidth = page.GetWidth();
-	m_nHeight = page.GetHeight();
-
-
-	m_pGM2 = nullptr;
-	m_pnWT = m_pnMR = m_pnMG = m_pnMB = nullptr;
-	m_pnQadd = nullptr;
-
-	// Allocate 3D arrays
-	m_pGM2 = static_cast<double*>(IW::Alloc(33 * 33 * 33 * sizeof(double)));
-	m_pnWT = static_cast<IW::Int64*>(IW::Alloc(33 * 33 * 33 * sizeof(IW::Int64)));
-	m_pnMR = static_cast<IW::Int64*>(IW::Alloc(33 * 33 * 33 * sizeof(IW::Int64)));
-	m_pnMG = static_cast<IW::Int64*>(IW::Alloc(33 * 33 * 33 * sizeof(IW::Int64)));
-	m_pnMB = static_cast<IW::Int64*>(IW::Alloc(33 * 33 * 33 * sizeof(IW::Int64)));
-
-	// Allocate m_pnQadd
-	m_pnQadd = static_cast<IW::UInt16*>(IW::Alloc(sizeof(IW::UInt16) * m_nWidth * m_nHeight));
-
-	IW::MemZero(m_pGM2, 35937 * sizeof(double));
-	IW::MemZero(m_pnWT, 35937 * sizeof(IW::Int64));
-	IW::MemZero(m_pnMR, 35937 * sizeof(IW::Int64));
-	IW::MemZero(m_pnMG, 35937 * sizeof(IW::Int64));
-	IW::MemZero(m_pnMB, 35937 * sizeof(IW::Int64));
-	IW::MemZero(m_pnQadd, sizeof(IW::UInt16) * m_nWidth * m_nHeight);
-}
-
-inline CQuantizer::~CQuantizer()
-{
-	if (m_pGM2) IW::Free(m_pGM2);
-	if (m_pnWT) IW::Free(m_pnWT);
-	if (m_pnMR) IW::Free(m_pnMR);
-	if (m_pnMG) IW::Free(m_pnMG);
-	if (m_pnMB) IW::Free(m_pnMB);
-	if (m_pnQadd) IW::Free(m_pnQadd);
+	if (m_nWidth > 0 && m_nHeight > 0)
+		m_pnQadd.assign(static_cast<size_t>(m_nWidth) * static_cast<size_t>(m_nHeight), 0);
 }
 
 
@@ -4610,9 +4622,9 @@ inline IW::Int64 CQuantizer::Top(Box* cube, IW::UInt8 dir, int pos, IW::Int64* m
 // NB: as with the raw statistics, this is really the variance * ImageSize
 inline double CQuantizer::Var(Box* cube)
 {
-	double dr = static_cast<double>(Vol(cube, m_pnMR));
-	double dg = static_cast<double>(Vol(cube, m_pnMG));
-	double db = static_cast<double>(Vol(cube, m_pnMB));
+	double dr = static_cast<double>(Vol(cube, m_pnMR.data()));
+	double dg = static_cast<double>(Vol(cube, m_pnMG.data()));
+	double db = static_cast<double>(Vol(cube, m_pnMB.data()));
 	double xx = m_pGM2[INDEX(cube->r1, cube->g1, cube->b1)]
 		- m_pGM2[INDEX(cube->r1, cube->g1, cube->b0)]
 		- m_pGM2[INDEX(cube->r1, cube->g0, cube->b1)]
@@ -4622,7 +4634,7 @@ inline double CQuantizer::Var(Box* cube)
 		+ m_pGM2[INDEX(cube->r0, cube->g0, cube->b1)]
 		- m_pGM2[INDEX(cube->r0, cube->g0, cube->b0)];
 
-	return (xx - (dr * dr + dg * dg + db * db) / static_cast<double>(Vol(cube, m_pnWT)));
+	return (xx - (dr * dr + dg * dg + db * db) / static_cast<double>(Vol(cube, m_pnWT.data())));
 }
 
 // We want to minimize the sum of the variances of two subboxes.
@@ -4637,10 +4649,10 @@ inline double CQuantizer::Maximize(Box* cube, IW::UInt8 dir, int first, int last
 	int i;
 	double temp;
 
-	IW::Int64 base_r = Bottom(cube, dir, m_pnMR);
-	IW::Int64 base_g = Bottom(cube, dir, m_pnMG);
-	IW::Int64 base_b = Bottom(cube, dir, m_pnMB);
-	IW::Int64 base_w = Bottom(cube, dir, m_pnWT);
+	IW::Int64 base_r = Bottom(cube, dir, m_pnMR.data());
+	IW::Int64 base_g = Bottom(cube, dir, m_pnMG.data());
+	IW::Int64 base_b = Bottom(cube, dir, m_pnMB.data());
+	IW::Int64 base_w = Bottom(cube, dir, m_pnWT.data());
 
 	double max = 0.0;
 
@@ -4648,10 +4660,10 @@ inline double CQuantizer::Maximize(Box* cube, IW::UInt8 dir, int first, int last
 
 	for (i = first; i < last; i++)
 	{
-		half_r = base_r + Top(cube, dir, i, m_pnMR);
-		half_g = base_g + Top(cube, dir, i, m_pnMG);
-		half_b = base_b + Top(cube, dir, i, m_pnMB);
-		half_w = base_w + Top(cube, dir, i, m_pnWT);
+		half_r = base_r + Top(cube, dir, i, m_pnMR.data());
+		half_g = base_g + Top(cube, dir, i, m_pnMG.data());
+		half_b = base_b + Top(cube, dir, i, m_pnMB.data());
+		half_w = base_w + Top(cube, dir, i, m_pnWT.data());
 
 		// now half_x is sum over lower half of box, if split at i
 
@@ -4693,10 +4705,10 @@ inline bool CQuantizer::Cut(Box* set1, Box* set2)
 	IW::UInt8 dir;
 	int cutr, cutg, cutb;
 
-	IW::Int64 whole_r = Vol(set1, m_pnMR);
-	IW::Int64 whole_g = Vol(set1, m_pnMG);
-	IW::Int64 whole_b = Vol(set1, m_pnMB);
-	IW::Int64 whole_w = Vol(set1, m_pnWT);
+	IW::Int64 whole_r = Vol(set1, m_pnMR.data());
+	IW::Int64 whole_g = Vol(set1, m_pnMG.data());
+	IW::Int64 whole_b = Vol(set1, m_pnMB.data());
+	IW::Int64 whole_w = Vol(set1, m_pnWT.data());
 
 	double maxr = Maximize(set1, RED, set1->r0 + 1, set1->r1, &cutr, whole_r, whole_g, whole_b, whole_w);
 	double maxg = Maximize(set1, GREEN, set1->g0 + 1, set1->g1, &cutg, whole_r, whole_g, whole_b, whole_w);
@@ -4784,6 +4796,7 @@ inline bool IW::Quantize(const IW::Image& imageIn, IW::Image& imageOut, IW::ISta
 	}
 
 	imageOut.Normalize();
+	IterateImageMetaData(imageIn, imageOut, pStatus);
 
 	return true;
 }
@@ -4791,20 +4804,23 @@ inline bool IW::Quantize(const IW::Image& imageIn, IW::Image& imageOut, IW::ISta
 
 inline bool CQuantizer::Quantize(IW::Image& imageOut)
 {
+	if (m_nWidth <= 0 || m_nHeight <= 0 || m_pnQadd.empty())
+		return false;
+
 	int PalSize = 254; // Color look-up table size
 	Box cube[MAXCOLOR];
 	int next;
 	int i;
 	IW::Int64 weight;
 	int k;
-	double vv[MAXCOLOR], temp;
+	double vv[MAXCOLOR] = {}, temp;
 
 	// Compute 3D histogram
-	Hist3D(m_pnWT, m_pnMR, m_pnMG, m_pnMB, m_pGM2);
+	Hist3D(m_pnWT.data(), m_pnMR.data(), m_pnMG.data(), m_pnMB.data(), m_pGM2.data());
 
 	// Compute moments
 
-	M3D(m_pnWT, m_pnMR, m_pnMG, m_pnMB, m_pGM2);
+	M3D(m_pnWT.data(), m_pnMR.data(), m_pnMG.data(), m_pnMB.data(), m_pGM2.data());
 
 	cube[0].r0 = cube[0].g0 = cube[0].b0 = 0;
 	cube[0].r1 = cube[0].g1 = cube[0].b1 = 32;
@@ -4848,11 +4864,9 @@ inline bool CQuantizer::Quantize(IW::Image& imageOut)
 
 	// Partition done
 
-	// the space for array m_pGM2 can be IW::Freed now
-
-	IW::Free(m_pGM2);
-
-	m_pGM2 = nullptr;
+	// the space for array m_pGM2 can be freed now
+	m_pGM2.clear();
+	m_pGM2.shrink_to_fit();
 
 	// Allocate a new pImage
 	IW::Page pageOut = imageOut.CreatePage(m_page.GetPageRect(), IW::PixelFormat::PF8);
@@ -4865,13 +4879,13 @@ inline bool CQuantizer::Quantize(IW::Image& imageOut)
 	for (k = 0; k < PalSize; k++)
 	{
 		Mark(&cube[k], k, tag);
-		weight = Vol(&cube[k], m_pnWT);
+		weight = Vol(&cube[k], m_pnWT.data());
 
 		if (weight)
 		{
-			new_pal[k].rgbRed = static_cast<IW::UInt8>(Vol(&cube[k], m_pnMR) / weight);
-			new_pal[k].rgbGreen = static_cast<IW::UInt8>(Vol(&cube[k], m_pnMG) / weight);
-			new_pal[k].rgbBlue = static_cast<IW::UInt8>(Vol(&cube[k], m_pnMB) / weight);
+			new_pal[k].rgbRed = static_cast<IW::UInt8>(Vol(&cube[k], m_pnMR.data()) / weight);
+			new_pal[k].rgbGreen = static_cast<IW::UInt8>(Vol(&cube[k], m_pnMG.data()) / weight);
+			new_pal[k].rgbBlue = static_cast<IW::UInt8>(Vol(&cube[k], m_pnMB.data()) / weight);
 		}
 		else
 		{
@@ -4881,9 +4895,8 @@ inline bool CQuantizer::Quantize(IW::Image& imageOut)
 		}
 
 		// The fourth byte of a palette entry is read as alpha downstream.
-			new_pal[k].rgbReserved = 0xFF;
+		new_pal[k].rgbReserved = 0xFF;
 	}
-
 
 	for (int y = 0; y < m_nHeight; y++)
 	{
@@ -4895,6 +4908,8 @@ inline bool CQuantizer::Quantize(IW::Image& imageOut)
 			new_bits[x] = tag[n];
 		}
 	}
+
+	pageOut.CopyExtraInfo(m_page);
 
 	// output 'new_pal' as color look-up table contents,
 	// 'new_bits' as the quantized image (array of table addresses).
@@ -5900,14 +5915,14 @@ inline bool IW::Scale(const CSize& sizeIn, int nFilterType, const IW::Image& ima
 		const double dFilterSupport = filters[nFilterType].support < 0.5 ? 0.5 : filters[nFilterType].support;
 
 		const double contributionWidth = (std::max)(
-			(dScaleX < 1.0 ? dFilterSupport / dScaleX : dFilterSupport) * 2 + 1,
-			(dScaleY < 1.0 ? dFilterSupport / dScaleY : dFilterSupport) * 2 + 1);
+			(dScaleX < 1.0 ? dFilterSupport / dScaleX : dFilterSupport) * 2.0 + 3.0,
+			(dScaleY < 1.0 ? dFilterSupport / dScaleY : dFilterSupport) * 2.0 + 3.0);
 		if (!std::isfinite(contributionWidth) || contributionWidth >= INT_MAX)
 		{
 			pStatus->SetError(L"The image scaling filter exceeds the memory limit.");
 			return false;
 		}
-		const int nContribListWidth = static_cast<int>(contributionWidth);
+		const int nContribListWidth = static_cast<int>(std::ceil(contributionWidth));
 		size_t temporaryCount{}, contributionCountX{}, contributionCountY{};
 		if (!ScaleBufferCount(cxOut, cyOut, sizeof(COLORREF), outputCount) ||
 			!ScaleBufferCount(cxOut, cyIn, sizeof(DWORD), temporaryCount) ||
@@ -6410,7 +6425,7 @@ namespace iw::legacy_detail::source_libfilesdocument
 		{
 		public:
 			inline explicit Input(IW::IStreamIn& input) : input_(input) {}
-			inline std::uint64_t size() override { return input_.GetFileSize(); }
+			inline std::uint64_t size() override { return input_.GetFileSize().GetByteCount(); }
 			inline std::size_t read(std::uint64_t offset, void* data, std::size_t size) override
 			{
 				if (offset > LONG_MAX || input_.Seek(IW::IStreamCommon::eBegin,
@@ -7042,7 +7057,7 @@ inline void MetadataExif::Load(IW::MetadataProperties& propertiesOut) const
 			propertiesOut.Add(iw::legacy_detail::metadata_view::Text(e.name),
 			                  iw::legacy_detail::metadata_view::Text(e.title),
 			                  iw::legacy_detail::metadata_view::Text(e.description),
-			                  e.bytes.empty() ? CString() : CString(e.value.c_str()));
+			                  e.bytes.empty() ? CString() : CString(CA2W(e.value.c_str(), CP_UTF8)));
 		}
 	}
 
@@ -7059,7 +7074,7 @@ inline void MetadataExif::Load(IW::MetadataProperties& propertiesOut) const
 		propertiesOut.Add(iw::legacy_detail::metadata_view::Text(v.name),
 		                  iw::legacy_detail::metadata_view::Text(v.title),
 		                  iw::legacy_detail::metadata_view::Text(v.description),
-		                  CString(v.value.c_str()));
+		                  CString(CA2W(v.value.c_str(), CP_UTF8)));
 	}
 }
 
@@ -7155,7 +7170,7 @@ inline MetadataIPTC::MetadataIPTC(const IW::MetaData& data)
 
 inline std::vector<BYTE> MetadataIPTC::GetIim(const IW::MetaData& data)
 {
-	if (data.IsEmpty())
+	if (data.IsEmpty() || data.GetDataSize() == 0)
 		return {};
 
 	const std::span<const std::uint8_t> blob(data.GetData(), data.GetDataSize());
@@ -7717,11 +7732,13 @@ inline CString IW::TextToHtmlFriendly(const CString& strIn, int nLength)
 
 inline CString IW::HtmlFriendlyToText(const CString& strIn, int nLength)
 {
-	if (nLength == 0)
-		return g_szEmptyString;
-
 	if (nLength == -1)
 		nLength = strIn.GetLength();
+	else if (nLength > strIn.GetLength())
+		nLength = strIn.GetLength();
+
+	if (nLength <= 0)
+		return g_szEmptyString;
 
 	CString str;
 	LPTSTR szOutFinal = str.GetBuffer(nLength + 10);
@@ -7729,26 +7746,25 @@ inline CString IW::HtmlFriendlyToText(const CString& strIn, int nLength)
 	*szOut = 0;
 	LPCTSTR szIn = strIn;
 
-
-	int nLast = IW::LowerLimit<0>(nLength - 2);
 	int i = 0;
 
-	for (; i < nLast; i++)
+	for (; i < nLength; i++)
 	{
+		const int rem = nLength - i;
 		if (szIn[i] == '<')
 		{
-			if (_tcsnicmp(_T("<BR/>"), szIn + i, 5) == 0)
+			if (rem >= 5 && _tcsnicmp(_T("<BR/>"), szIn + i, 5) == 0)
 			{
 				*szOut++ = '\r';
 				*szOut++ = '\n';
 				i += 4;
 			}
-			else if (_tcsnicmp(_T("<SQ/>"), szIn + i, 5) == 0)
+			else if (rem >= 5 && _tcsnicmp(_T("<SQ/>"), szIn + i, 5) == 0)
 			{
 				*szOut++ = '\'';
 				i += 4;
 			}
-			else if (_tcsnicmp(_T("<DQ/>"), szIn + i, 5) == 0)
+			else if (rem >= 5 && _tcsnicmp(_T("<DQ/>"), szIn + i, 5) == 0)
 			{
 				*szOut++ = '\"';
 				i += 4;
@@ -7760,57 +7776,58 @@ inline CString IW::HtmlFriendlyToText(const CString& strIn, int nLength)
 		}
 		else if (szIn[i] == '&')
 		{
-			if (szIn[i + 1] == '#')
+			if (rem >= 3 && szIn[i + 1] == '#')
 			{
 				// Wide, not char: &#8217; (a curly apostrophe) is common in
 				// descriptions and truncated to 0x11 in a signed char.
 				unsigned int ch = 0;
 
-				if (szIn[i + 2] == 'x')
+				if (szIn[i + 2] == 'x' || szIn[i + 2] == 'X')
 				{
-					for (i = i + 3; szIn[i] && szIn[i] != ';'; i++)
+					for (i = i + 3; i < nLength && szIn[i] && szIn[i] != ';'; i++)
 					{
-						if (szIn[i] >= 'a')
+						if (szIn[i] >= 'a' && szIn[i] <= 'f')
 						{
 							ch = (ch * 16) + (10 + szIn[i] - 'a');
 						}
-						else if (szIn[i] >= 'A')
+						else if (szIn[i] >= 'A' && szIn[i] <= 'F')
 						{
 							ch = (ch * 16) + (10 + szIn[i] - 'A');
 						}
-						else
+						else if (szIn[i] >= '0' && szIn[i] <= '9')
 						{
-							ch = (ch * 16) + szIn[i] - '0';
+							ch = (ch * 16) + (szIn[i] - '0');
 						}
 					}
 				}
 				else
 				{
-					for (i = i + 2; szIn[i] && szIn[i] != ';'; i++)
+					for (i = i + 2; i < nLength && szIn[i] && szIn[i] != ';'; i++)
 					{
-						ch = (ch * 10) + szIn[i] - '0';
+						if (szIn[i] >= '0' && szIn[i] <= '9')
+							ch = (ch * 10) + (szIn[i] - '0');
 					}
 				}
 
 				if (ch != 0 && ch <= 0xffff)
 					*szOut++ = static_cast<TCHAR>(ch);
 			}
-			else if (_tcsnicmp(_T("&amp;"), szIn + i, 5) == 0)
+			else if (rem >= 5 && _tcsnicmp(_T("&amp;"), szIn + i, 5) == 0)
 			{
 				*szOut++ = '&';
 				i += 4;
 			}
-			else if (_tcsnicmp(_T("&lt;"), szIn + i, 4) == 0)
+			else if (rem >= 4 && _tcsnicmp(_T("&lt;"), szIn + i, 4) == 0)
 			{
 				*szOut++ = '<';
 				i += 3;
 			}
-			else if (_tcsnicmp(_T("&gt;"), szIn + i, 4) == 0)
+			else if (rem >= 4 && _tcsnicmp(_T("&gt;"), szIn + i, 4) == 0)
 			{
 				*szOut++ = '>';
 				i += 3;
 			}
-			else if (_tcsnicmp(_T("&quot;"), szIn + i, 6) == 0)
+			else if (rem >= 6 && _tcsnicmp(_T("&quot;"), szIn + i, 6) == 0)
 			{
 				*szOut++ = '\"';
 				i += 5;
@@ -7826,9 +7843,7 @@ inline CString IW::HtmlFriendlyToText(const CString& strIn, int nLength)
 		}
 	}
 
-	// Complete the last chars
-	CopyInc(szOut, szIn + i, nLength - nLast);
-	*szOut++ = 0;
+	*szOut = 0;
 
 	str.ReleaseBuffer();
 	return str;

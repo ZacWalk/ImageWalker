@@ -128,7 +128,7 @@ namespace iw::media
 			const auto title = tag(stream, "title");
 			auto language = language_name(tag(stream, "language"));
 			// A title that names the language already says it once: "English", not "English (English)".
-			const auto says_language = !language.empty() && title.find(language) != std::wstring::npos;
+			const auto says_language = !language.empty() && title.contains(language);
 			const auto titled = language.empty() || says_language ? title : title + L" (" + language + L")";
 			std::wstring name = !title.empty()      ? titled
 			                    : !language.empty() ? language
@@ -371,8 +371,8 @@ namespace iw::media
 			default: break;
 			}
 			const auto trc = frame.color_trc;
-			if (frame.color_primaries == AVCOL_PRI_BT2020 || trc == AVCOL_TRC_SMPTE2084 || trc == AVCOL_TRC_ARIB_STD_B67 ||
-			    trc == AVCOL_TRC_BT2020_10 || trc == AVCOL_TRC_BT2020_12)
+			if (frame.color_primaries == AVCOL_PRI_BT2020 || trc == AVCOL_TRC_SMPTE2084 ||
+			    trc == AVCOL_TRC_ARIB_STD_B67 || trc == AVCOL_TRC_BT2020_10 || trc == AVCOL_TRC_BT2020_12)
 				return SWS_CS_BT2020;
 			return frame.width >= 1280 || frame.height > 576 ? SWS_CS_ITU709 : SWS_CS_ITU601;
 		}

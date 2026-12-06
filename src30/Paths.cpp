@@ -194,7 +194,10 @@ namespace iw::paths
 	std::filesystem::path module_folder()
 	{
 		const auto path = ::platform::running_app_path().folder();
-		return path.is_empty() ? std::filesystem::current_path() : ::platform::to_stream_path(path);
+		if (!path.is_empty()) return ::platform::to_stream_path(path);
+		std::error_code error;
+		const auto current = std::filesystem::current_path(error);
+		return error ? std::filesystem::path{} : current;
 	}
 
 	std::filesystem::path known_folder(const ::platform::known_folder folder)

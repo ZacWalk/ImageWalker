@@ -719,10 +719,6 @@ namespace IW
 			(GetA(c1) + GetA(c2)) / 2);
 	}
 
-	// Ceiling on a single decoded page, so a corrupt header cannot ask for
-	// an allocation that overflows the size arithmetic.
-	const __int64 kMaxPageBytes = 1i64 << 30;
-
 	inline int CalcStorageWidth(int nWidth, const PixelFormat &pf)
 	{
 		const auto bits = static_cast<std::int64_t>(nWidth) * pf.ToStorageBpp();
@@ -842,6 +838,8 @@ namespace IW
 		void Serialize(TArchive &archive)
 		{
 			archive.Blob(IW::Serialize::NamedType::ImageData, *this);
+			if (_pBlob == nullptr)
+				throw IW::invalid_file();
 
 			archive(IW::Serialize::NamedType::Flags, _pBlob->dwFlags);
 			archive(IW::Serialize::NamedType::TimeDelay, _pBlob->dwTimeDelay);
@@ -852,6 +850,22 @@ namespace IW
 			archive(IW::Serialize::NamedType::PageRight, _pBlob->rectPage.right);
 			archive(IW::Serialize::NamedType::PageBottom, _pBlob->rectPage.bottom);
 			archive(IW::Serialize::NamedType::Format, (int&)_pBlob->pf._pf);
+
+			const int cx = _pBlob->rectPage.Width();
+			const int cy = _pBlob->rectPage.Height();
+			const bool validPf = _pBlob->pf._pf >= IW::PixelFormat::PF1 && _pBlob->pf._pf <= IW::PixelFormat::PF32Alpha;
+			if (!validPf || cx < 0 || cy < 0 || cx > IW::kMaxImageDimension || cy > IW::kMaxImageDimension)
+			{
+				Free();
+				throw IW::invalid_file();
+			}
+			const std::uint64_t required = static_cast<std::uint64_t>(_pBlob->pf.NumberOfPaletteEntries()) * sizeof(COLORREF) +
+				static_cast<std::uint64_t>(IW::CalcStorageWidth(cx, _pBlob->pf)) * static_cast<std::uint64_t>(cy);
+			if (required > GetDataSize())
+			{
+				Free();
+				throw IW::invalid_file();
+			}
 		}
 
 

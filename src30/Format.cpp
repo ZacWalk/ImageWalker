@@ -54,19 +54,28 @@ namespace iw::format
 		return width > 0 && height > 0 ? std::format(L"{} x {}", width, height) : std::wstring{};
 	}
 
-	std::wstring item_count(const size_t images, const size_t folders, const size_t otherFiles)
+	std::wstring item_count(const size_t images, const size_t folders, const size_t otherFiles, const size_t videos,
+	                        const size_t audio)
 	{
-		std::wstring result = std::format(L"{} {}", images, images == 1 ? L"image" : L"images");
-		if (otherFiles) result += std::format(L", {} other {}", otherFiles, otherFiles == 1 ? L"file" : L"files");
-		if (folders) result += std::format(L", {} {}", folders, folders == 1 ? L"folder" : L"folders");
+		std::wstring result;
+		const auto append = [&result](const std::wstring_view part)
+		{
+			if (!result.empty()) result += L", ";
+			result += part;
+		};
+		if (images || (!videos && !audio)) append(std::format(L"{} {}", images, images == 1 ? L"image" : L"images"));
+		if (videos) append(std::format(L"{} {}", videos, videos == 1 ? L"video" : L"videos"));
+		if (audio) append(std::format(L"{} audio", audio));
+		if (otherFiles) append(std::format(L"{} other {}", otherFiles, otherFiles == 1 ? L"file" : L"files"));
+		if (folders) append(std::format(L"{} {}", folders, folders == 1 ? L"folder" : L"folders"));
 		return result;
 	}
 
 	std::wstring selection_count(const size_t selected, const size_t images, const size_t folders,
-	                             const size_t otherFiles)
+	                             const size_t otherFiles, const size_t videos, const size_t audio)
 	{
-		const size_t items = images + folders + otherFiles;
+		const size_t items = images + videos + audio + folders + otherFiles;
 		return std::format(L"{} of {} {} selected ({})", selected, items, items == 1 ? L"item" : L"items",
-		                   item_count(images, folders, otherFiles));
+		                   item_count(images, folders, otherFiles, videos, audio));
 	}
 }

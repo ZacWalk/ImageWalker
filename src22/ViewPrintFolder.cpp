@@ -106,8 +106,9 @@ int CPrintFolder::GetPageCount()
 			}
 		}
 
-		int nImageRows = m_bPrintOnePerPage ? 1 : _sizeRowsColumns.cy;
-		int nImageColumns = m_bPrintOnePerPage ? 1 : _sizeRowsColumns.cx;
+		const CSize sizeGrid = GridSize();
+		int nImageRows = sizeGrid.cy;
+		int nImageColumns = sizeGrid.cx;
 
 		nCount = IW::iceil(nCount, nImageRows * nImageColumns);
 	}
@@ -244,6 +245,7 @@ bool CPrintFolder::CalcLayout(CDCHandle dcPrinter, const CRect& rcPage)
 	}
 
 	m_nMaxPage = GetPageCount();
+	m_nCurPage = IW::Clamp(m_nCurPage, m_nMinPage, m_nMaxPage);
 
 	return true;
 }
@@ -256,8 +258,9 @@ bool CPrintFolder::PrintPage(CDCHandle dc, UINT nPage)
 
 		int nBkMode = dc.SetBkMode(TRANSPARENT);
 		COLORREF clrTextColor = dc.SetTextColor(RGB(0, 0, 0));
-		int nImageRows = m_bPrintOnePerPage ? 1 : _sizeRowsColumns.cy;
-		int nImageColumns = m_bPrintOnePerPage ? 1 : _sizeRowsColumns.cx;
+		const CSize sizeGrid = GridSize();
+		int nImageRows = sizeGrid.cy;
+		int nImageColumns = sizeGrid.cx;
 		int nImagePerPage = nImageColumns * nImageRows;
 		int nMin = nImagePerPage * nPage;
 		int nMax = nMin + nImagePerPage;
@@ -432,14 +435,14 @@ bool CPrintFolder::DrawImage(CDCHandle dc, CPoint point, IW::Image& image, IW::F
 			if (bRotate)
 			{
 				IW::Image imageRotate;
+				const bool bRotated = (m_nPrintRotateBest == 1)
+					? IW::Rotate270(image, imageRotate, _pStatus)
+					: IW::Rotate90(image, imageRotate, _pStatus);
 
-				if (m_nPrintRotateBest == 1)
+				if (!bRotated || imageRotate.IsEmpty())
 				{
-					IW::Rotate270(image, imageRotate, _pStatus);
-				}
-				else
-				{
-					IW::Rotate90(image, imageRotate, _pStatus);
+					dc.SelectFont(hOldFont);
+					return false;
 				}
 
 				image = imageRotate;
@@ -469,7 +472,11 @@ bool CPrintFolder::DrawImage(CDCHandle dc, CPoint point, IW::Image& image, IW::F
 		if ((rectPrint.Width() < page.GetWidth()) && (rectPrint.Height() < page.GetHeight()))
 		{
 			IW::Image imageScaled;
-			IW::Scale(image, imageScaled, rectPrint.Size(), _pStatus);
+			if (!IW::Scale(image, imageScaled, rectPrint.Size(), _pStatus) || imageScaled.IsEmpty())
+			{
+				dc.SelectFont(hOldFont);
+				return false;
+			}
 			image = imageScaled;
 			page = image.GetFirstPage();
 		}

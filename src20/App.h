@@ -114,13 +114,16 @@ public:
 		CString strType = IW::Path::FindExtension(strFileName);
 		strType.MakeUpper();
 
-		if (!strType.IsEmpty())
-		{	
-			for(int i = 1; (i < 3) && strType[i]; i++)
+		if (strType.GetLength() > 1)
+		{
+			// FNV-1a 32-bit over the full extension so extensions sharing their first two letters never collide.
+			uExtension = 2166136261u;
+			for (int i = 1; i < strType.GetLength(); i++)
 			{
-				TCHAR c = strType[i];
-				uExtension = (uExtension << 8) + c;
+				uExtension ^= static_cast<UINT>(static_cast<unsigned short>(strType[i]));
+				uExtension *= 16777619u;
 			}
+			if (uExtension == 0) uExtension = 1;
 		}
 
 		return uExtension;

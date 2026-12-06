@@ -655,11 +655,11 @@ namespace iw::ui
 		auto* control = find(focusedId_);
 		if (!control || !focusable(*control)) return false;
 		if (control->kind == ControlKind::radio &&
-		    (input.key == ::platform::keys::LEFT || input.key == ::platform::keys::RIGHT ||
-		     input.key == ::platform::keys::UP || input.key == ::platform::keys::DOWN))
+		    (input.key == ::platform::key::left || input.key == ::platform::key::right ||
+		     input.key == ::platform::key::up || input.key == ::platform::key::down))
 		{
 			if (!control->group) return true;
-			const bool reverse = input.key == ::platform::keys::LEFT || input.key == ::platform::keys::UP;
+			const bool reverse = input.key == ::platform::key::left || input.key == ::platform::key::up;
 			const auto origin = static_cast<size_t>(control - controls_.data());
 			for (size_t step = 1; step < controls_.size(); ++step)
 			{
@@ -683,16 +683,16 @@ namespace iw::ui
 			                        : (std::max)(minimum, control->maximum);
 			const auto step = (std::max)(1LL, (static_cast<long long>(maximum) - minimum) / 10);
 			long long value = control->value;
-			namespace keys = ::platform::keys;
+			using key = ::platform::key;
 			const auto choice = control->kind == ControlKind::choice;
-			if (input.key == keys::LEFT) --value;
-			else if (input.key == keys::RIGHT) ++value;
-			else if (input.key == keys::DOWN) value += choice ? 1 : -1;
-			else if (input.key == keys::UP) value += choice ? -1 : 1;
-			else if (input.key == keys::HOME) value = minimum;
-			else if (input.key == keys::END) value = maximum;
-			else if (input.key == keys::NEXT) value += choice ? step : -step;
-			else if (input.key == keys::PRIOR) value += choice ? -step : step;
+			if (input.key == key::left) --value;
+			else if (input.key == key::right) ++value;
+			else if (input.key == key::down) value += choice ? 1 : -1;
+			else if (input.key == key::up) value += choice ? -1 : 1;
+			else if (input.key == key::home) value = minimum;
+			else if (input.key == key::end) value = maximum;
+			else if (input.key == key::page_down) value += choice ? step : -step;
+			else if (input.key == key::page_up) value += choice ? -step : step;
 			const int next = static_cast<int>(
 				std::clamp(value, static_cast<long long>(minimum), static_cast<long long>(maximum)));
 			if (next != control->value)
@@ -701,13 +701,13 @@ namespace iw::ui
 				notify_changed(*control);
 				return true;
 			}
-			if (input.key == ::platform::keys::LEFT || input.key == ::platform::keys::RIGHT ||
-			    input.key == ::platform::keys::UP || input.key == ::platform::keys::DOWN ||
-			    input.key == ::platform::keys::HOME || input.key == ::platform::keys::END ||
-			    input.key == ::platform::keys::PRIOR || input.key == ::platform::keys::NEXT)
+			if (input.key == ::platform::key::left || input.key == ::platform::key::right ||
+			    input.key == ::platform::key::up || input.key == ::platform::key::down ||
+			    input.key == ::platform::key::home || input.key == ::platform::key::end ||
+			    input.key == ::platform::key::page_up || input.key == ::platform::key::page_down)
 				return true;
 		}
-		if (input.key != ::platform::keys::SPACE && input.key != ::platform::keys::RETURN) return false;
+		if (input.key != ::platform::key::space && input.key != ::platform::key::enter) return false;
 		if (control->kind == ControlKind::checkBox)
 		{
 			control->checked = !control->checked;

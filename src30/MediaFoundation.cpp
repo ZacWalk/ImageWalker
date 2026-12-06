@@ -449,9 +449,8 @@ namespace iw::media
 				{
 					if (!d.audioStream) return d.fail(result);
 					diagnostics::write(std::format(L"The video in {} cannot be decoded (0x{:08X}); only its "
-					                                       L"sound plays.\n",
-					                                       path.filename().wstring(),
-					                                       static_cast<unsigned long>(result)));
+					                               L"sound plays.\n",
+					                               path.filename().wstring(), static_cast<unsigned long>(result)));
 					d.video = false;
 				}
 			}
@@ -504,9 +503,8 @@ namespace iw::media
 			d.audio = SUCCEEDED(result);
 			if (!d.audio)
 				diagnostics::write(std::format(L"Sound cannot be converted to the output's {} Hz, {} channels "
-				                                       L"(0x{:08X}).\n",
-				                                       format.sampleRate, format.channels,
-				                                       static_cast<unsigned long>(result)));
+				                               L"(0x{:08X}).\n",
+				                               format.sampleRate, format.channels, static_cast<unsigned long>(result)));
 			return d.audio;
 		}
 
@@ -575,27 +573,54 @@ namespace iw::media
 		}
 	}
 
-	namespace
-	{
-		class SystemDecoder final : public system::Decoder
-		{
-		public:
-			NativeDecoder native;
-
-			const std::wstring& error() const override { return native.error; }
-			bool has_video() const override { return native.video; }
-			bool has_audio() const override { return native.audioStream; }
-			bool can_seek() const override { return native.seekable; }
-			std::optional<std::int64_t> duration() const override { return native.duration; }
-			bool decode_audio(const AudioFormat& format) override { return native.decode_audio(format); }
-			ReadResult read_video(VideoFrame& frame) override { return native.read_video(frame); }
-			ReadResult read_audio(AudioBlock& block) override { return native.read_audio(block); }
-			bool seek(const std::int64_t time) override { return native.seek(time); }
-		};
-	}
-
 	namespace system
 	{
+		struct Decoder::Impl
+		{
+			NativeDecoder native;
+		};
+
+		Decoder::Decoder(std::unique_ptr<Impl> state) noexcept : impl_(std::move(state))
+		{
+		}
+		Decoder::~Decoder() = default;
+		const std::wstring& Decoder::error() const
+		{
+			return impl_->native.error;
+		}
+		bool Decoder::has_video() const
+		{
+			return impl_->native.video;
+		}
+		bool Decoder::has_audio() const
+		{
+			return impl_->native.audioStream;
+		}
+		bool Decoder::can_seek() const
+		{
+			return impl_->native.seekable;
+		}
+		std::optional<std::int64_t> Decoder::duration() const
+		{
+			return impl_->native.duration;
+		}
+		bool Decoder::decode_audio(const AudioFormat& format)
+		{
+			return impl_->native.decode_audio(format);
+		}
+		ReadResult Decoder::read_video(VideoFrame& frame)
+		{
+			return impl_->native.read_video(frame);
+		}
+		ReadResult Decoder::read_audio(AudioBlock& block)
+		{
+			return impl_->native.read_audio(block);
+		}
+		bool Decoder::seek(const std::int64_t time)
+		{
+			return impl_->native.seek(time);
+		}
+
 		Info probe(const std::filesystem::path& path, const std::stop_token& stop)
 		{
 			return probe_native(path, stop);
@@ -610,9 +635,9 @@ namespace iw::media
 		std::unique_ptr<Decoder> open(const std::filesystem::path& path, const bool video)
 		{
 			if (!native::acquire()) return {};
-			auto decoder = std::make_unique<SystemDecoder>();
-			if (!decoder->native.open(path, video)) return {};
-			return decoder;
+			auto state = std::make_unique<Decoder::Impl>();
+			if (!state->native.open(path, video)) return {};
+			return std::make_unique<Decoder>(std::move(state));
 		}
 	}
 }

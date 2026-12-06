@@ -39,6 +39,11 @@ namespace IW
 	typedef signed long	Int32;
 	typedef signed __int64 Int64;
 
+	// Ceiling on a single decoded page / serialized blob, so a corrupt header cannot
+	// ask for an allocation that overflows the size arithmetic.
+	inline constexpr __int64 kMaxPageBytes = 1i64 << 30;
+	inline constexpr int kMaxImageDimension = 65535;
+
 	template<typename T>
 	class TRational
 	{
@@ -261,14 +266,17 @@ namespace IW
 
 		template<class T1> ScopeObj(T1 &x1) :  T(x1)
 		{
+			AddRef();
 		};
 
 		template<class T1, class T2> ScopeObj(T1 &x1, T2 &x2) :  T(x1, x2)
 		{
+			AddRef();
 		};
 
 		template<class T1, class T2, class T3> ScopeObj(T1 &x1, T2 &x2, T3 &x3) :  T(x1, x2, x3)
 		{
+			AddRef();
 		};
 
 		virtual ~ScopeObj()
@@ -397,6 +405,11 @@ namespace IW
 			if (p) const_cast<T*>(p)->AddRef();
 		}
 
+		ConstRefPtr(const ConstRefPtr<T>& pIn) : p(pIn.p)
+		{
+			if (p) const_cast<T*>(p)->AddRef();
+		}
+
 		~ConstRefPtr()
 		{
 			if (p) const_cast<T*>(p)->Release();
@@ -469,7 +482,7 @@ namespace IW
 		}
 		const T* Detach()
 		{
-			T* pOut = p;
+			const T* pOut = p;
 			p = NULL;
 			return pOut;
 		}
@@ -582,7 +595,7 @@ namespace IW
 		inline LPCBYTE GetData() const { assert(_pBlob); return reinterpret_cast<LPCBYTE>(_pBlob) + sizeof(T); };
 		inline LPBYTE GetData() { assert(_pBlob); return reinterpret_cast<LPBYTE>(_pBlob) + sizeof(T); };
 
-		inline bool IsEmpty() const { assert(_pBlob != (T*)0xfeeefeee); return _pBlob == NULL; };
+		inline bool IsEmpty() const { assert(reinterpret_cast<uintptr_t>(_pBlob) != static_cast<uintptr_t>(0xfeeefeeefeeefeeeULL)); return _pBlob == NULL; };
 
 		inline DWORD GetSize() const { return IsEmpty() ? 0 : _pBlob->dwSize; };
 		inline DWORD GetDataSize() const { return IsEmpty() ? 0 : GetSize() - sizeof(T); };
@@ -595,8 +608,8 @@ namespace IW
 		// Persistence
 		inline HRESULT LoadFromStream(IW::IStreamIn *pStream)
 		{
-			const int size = pStream->GetFileSize();
-			if (size <= 0) return E_INVALIDARG;
+			const auto size = pStream->GetFileSize().GetByteCount();
+			if (size == 0 || size > static_cast<std::uint64_t>(IW::kMaxPageBytes)) return E_INVALIDARG;
 			ReAlloc(static_cast<DWORD>(size));
 			DWORD read = 0;
 			if (!pStream->Read(GetData(), static_cast<DWORD>(size), &read) || read != static_cast<DWORD>(size))
@@ -711,16 +724,17 @@ namespace IW
 
 		void Apply()
 		{
-			HDWP hdwp = BeginDeferWindowPos(_listPositions.size());
+			HDWP hdwp = BeginDeferWindowPos(static_cast<int>(_listPositions.size()));
 
 			if (hdwp)
 			{
-				for(POSLIST::iterator i = _listPositions.begin(); i != _listPositions.end(); i++)
+				for (POSLIST::iterator i = _listPositions.begin(); i != _listPositions.end() && hdwp; i++)
 				{
-					::DeferWindowPos(hdwp, i->hwnd, i->hwndInsertAfter, i->x, i->y, i->cx, i->cy, i->flags);
+					hdwp = ::DeferWindowPos(hdwp, i->hwnd, i->hwndInsertAfter, i->x, i->y, i->cx, i->cy, i->flags);
 				}
 
-				::EndDeferWindowPos(hdwp);
+				if (hdwp)
+					::EndDeferWindowPos(hdwp);
 			}
 			else
 			{

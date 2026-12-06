@@ -1061,22 +1061,20 @@ namespace iw::media
 			::platform::worker_thread_ptr audio_;
 		};
 
-		class ReaderPlayer final : public Player
+		class ReaderPlayer final
 		{
 		public:
-			ReaderPlayer(const ::ui::frame_ptr& frame, StatusHandler changed) :
-				changed_(std::move(changed)), frame_(frame)
+			ReaderPlayer(::ui::frame& frame, StatusHandler changed) : changed_(std::move(changed)), frame_(frame)
 			{
 				::ui::surface_element::style style;
 				style.sampler = render::texture_sampler::bilinear;
 				// Beside the picture its owner's ground shows: black full screen, the pane's in a window.
 				style.background = core::color(0.0f, 0.0f, 0.0f, 0.0f);
-				surface_ = std::make_shared<::ui::surface_element>(style);
+				surface_ = std::make_unique<::ui::surface_element>(style);
 				surface_->is_visible(false);
-				element_ = surface_;
 			}
 
-			~ReaderPlayer() override
+			~ReaderPlayer()
 			{
 				changed_ = {};
 				close();
@@ -1085,14 +1083,14 @@ namespace iw::media
 			ReaderPlayer(const ReaderPlayer&) = delete;
 			ReaderPlayer& operator=(const ReaderPlayer&) = delete;
 
-			void open(const std::filesystem::path& path, const bool autoplay = true) override
+			void open(const std::filesystem::path& path, const bool autoplay = true)
 			{
 				OpenOptions options;
 				options.autoplay = autoplay;
 				open(path, options);
 			}
 
-			void open(const std::filesystem::path& path, const OpenOptions& options) override
+			void open(const std::filesystem::path& path, const OpenOptions& options)
 			{
 				close();
 				path_ = path;
@@ -1112,7 +1110,7 @@ namespace iw::media
 				session_ = std::make_unique<Session>(path, link_, options, volume_, muted_, output_, scope_);
 			}
 
-			void play() override
+			void play()
 			{
 				if (status_.state == PlaybackState::stopped && !session_)
 				{
@@ -1123,13 +1121,13 @@ namespace iw::media
 				if (session_ && (can_play(status_.state) || status_.state == PlaybackState::opening)) session_->play();
 			}
 
-			void pause() override
+			void pause()
 			{
 				if (session_ && (status_.state == PlaybackState::playing || status_.state == PlaybackState::opening))
 					session_->pause();
 			}
 
-			void stop() override
+			void stop()
 			{
 				if (status_.state == PlaybackState::opening)
 				{
@@ -1141,7 +1139,7 @@ namespace iw::media
 				if (session_ && status_.state != PlaybackState::stopped) session_->stop();
 			}
 
-			void seek(const std::int64_t ticks, const bool scrubbing) override
+			void seek(const std::int64_t ticks, const bool scrubbing)
 			{
 				if (!session_ || !status_.canSeek || status_.state == PlaybackState::opening ||
 				    status_.state == PlaybackState::error)
@@ -1153,7 +1151,7 @@ namespace iw::media
 				session_->seek(target, scrubbing);
 			}
 
-			void volume(const float value) override
+			void volume(const float value)
 			{
 				if (!std::isfinite(value)) return;
 				volume_ = std::clamp(value, 0.0f, loudestVolume);
@@ -1162,7 +1160,7 @@ namespace iw::media
 				notify();
 			}
 
-			void mute(const bool muted) override
+			void mute(const bool muted)
 			{
 				muted_ = muted;
 				status_.muted = muted;
@@ -1170,7 +1168,7 @@ namespace iw::media
 				notify();
 			}
 
-			void audio_output(const std::string& id) override
+			void audio_output(const std::string& id)
 			{
 				if (id == output_) return;
 				output_ = id;
@@ -1180,7 +1178,7 @@ namespace iw::media
 				else if (status_.hasAudio) reopen(options_);
 			}
 
-			void select_stream(const StreamKind kind, const int index) override
+			void select_stream(const StreamKind kind, const int index)
 			{
 				if (!session_ || status_.state == PlaybackState::opening || status_.state == PlaybackState::error)
 					return;
@@ -1212,7 +1210,7 @@ namespace iw::media
 				reopen(std::move(options));
 			}
 
-			void close() override
+			void close()
 			{
 				remember();
 				shutdown();
@@ -1222,13 +1220,13 @@ namespace iw::media
 				status_.hasVideo = false;
 			}
 
-			void turn(const int clockwiseQuarterTurns) override
+			void turn(const int clockwiseQuarterTurns)
 			{
 				turn_ = clockwiseQuarterTurns;
 				present_picture();
 			}
 
-			void bounds(const app::recti bounds) override
+			void bounds(const app::recti bounds)
 			{
 				// Laid out again with every paint of its pane, it is drawn again only where it moved.
 				if (bounds.x == bounds_.x && bounds.y == bounds_.y && bounds.width == bounds_.width &&
@@ -1236,29 +1234,29 @@ namespace iw::media
 					return;
 				bounds_ = bounds;
 				surface_->bounds = static_cast<core::recti>(bounds);
-				if (const auto frame = frame_.lock(); frame && surface_->is_visible()) frame->invalidate();
+				if (surface_->is_visible()) frame_.invalidate();
 			}
 
-			app::recti bounds() const override { return bounds_; }
+			app::recti bounds() const { return bounds_; }
 
-			const ::ui::element_ptr& element() const override { return element_; }
+			::ui::element* element() const { return surface_.get(); }
 
-			const PlaybackStatus& status() const override { return status_; }
+			const PlaybackStatus& status() const { return status_; }
 
-			::core::const_surface_ptr picture() const override { return picture_; }
+			::core::const_surface_ptr picture() const { return picture_; }
 
-			void set_picture_handler(std::function<void(const ::core::const_surface_ptr&)> handler) override
+			void set_picture_handler(std::function<void(const ::core::const_surface_ptr&)> handler)
 			{
 				pictureHandler_ = std::move(handler);
 			}
 
-			std::wstring subtitle() const override { return session_ ? session_->subtitle() : std::wstring{}; }
+			std::wstring subtitle() const { return session_ ? session_->subtitle() : std::wstring{}; }
 
-			const std::filesystem::path& path() const override { return path_; }
+			const std::filesystem::path& path() const { return path_; }
 
-			std::int64_t now() const override { return session_ ? session_->position() : status_.position; }
+			std::int64_t now() const { return session_ ? session_->position() : status_.position; }
 
-			const std::shared_ptr<AudioScope>& scope() const override { return scope_; }
+			const std::shared_ptr<AudioScope>& scope() const { return scope_; }
 
 			void reported(const PlaybackStatus& status)
 			{
@@ -1313,13 +1311,11 @@ namespace iw::media
 				const auto shown = turn_ == 0 ? picture_ : picture_->transform(turns[std::clamp(turn_, 0, 3)]);
 				if (!shown) return;
 				if (pictureHandler_) pictureHandler_(shown);
-				const auto frame = frame_.lock();
 				const bool appearing = !surface_->is_visible();
 				surface_->is_visible(true);
-				if (!frame) return;
-				surface_->present(shown, frame);
+				surface_->present(shown, frame_);
 				// The picture is drawn with its pane's elements, which the pane draws again to show it the first time.
-				if (appearing) frame->invalidate();
+				if (appearing) frame_.invalidate();
 			}
 
 			void shutdown()
@@ -1330,7 +1326,7 @@ namespace iw::media
 				if (surface_->is_visible())
 				{
 					surface_->is_visible(false);
-					if (const auto frame = frame_.lock()) frame->invalidate();
+					frame_.invalidate();
 				}
 			}
 
@@ -1359,9 +1355,9 @@ namespace iw::media
 			// The audio output asked for, which each session plays through.
 			std::string output_;
 			int turn_{};
-			std::weak_ptr<::ui::frame> frame_;
-			std::shared_ptr<::ui::surface_element> surface_;
-			::ui::element_ptr element_;
+			// The frame the video is drawn in: its owner's, which outlives the player.
+			::ui::frame& frame_;
+			std::unique_ptr<::ui::surface_element> surface_;
 			app::recti bounds_;
 			std::shared_ptr<Link> link_;
 			std::unique_ptr<Session> session_;
@@ -1422,8 +1418,107 @@ namespace iw::media
 		return positions;
 	}
 
-	std::unique_ptr<Player> create_player(const ::ui::frame_ptr& frame, StatusHandler changed)
+	struct Player::Impl
 	{
-		return std::make_unique<ReaderPlayer>(frame, std::move(changed));
+		ReaderPlayer reader;
+		Impl(::ui::frame& frame, StatusHandler changed) : reader(frame, std::move(changed)) {}
+	};
+
+	Player::Player(std::unique_ptr<Impl> state) noexcept : impl_(std::move(state))
+	{
+	}
+	Player::~Player() = default;
+	void Player::open(const std::filesystem::path& path, const bool autoplay)
+	{
+		impl_->reader.open(path, autoplay);
+	}
+	void Player::open(const std::filesystem::path& path, const OpenOptions& options)
+	{
+		impl_->reader.open(path, options);
+	}
+	void Player::play()
+	{
+		impl_->reader.play();
+	}
+	void Player::pause()
+	{
+		impl_->reader.pause();
+	}
+	void Player::stop()
+	{
+		impl_->reader.stop();
+	}
+	void Player::seek(const std::int64_t ticks, const bool scrubbing)
+	{
+		impl_->reader.seek(ticks, scrubbing);
+	}
+	void Player::volume(const float value)
+	{
+		impl_->reader.volume(value);
+	}
+	void Player::mute(const bool muted)
+	{
+		impl_->reader.mute(muted);
+	}
+	void Player::audio_output(const std::string& id)
+	{
+		impl_->reader.audio_output(id);
+	}
+	void Player::turn(const int clockwiseQuarterTurns)
+	{
+		impl_->reader.turn(clockwiseQuarterTurns);
+	}
+	void Player::select_stream(const StreamKind kind, const int index)
+	{
+		impl_->reader.select_stream(kind, index);
+	}
+	void Player::close()
+	{
+		impl_->reader.close();
+	}
+	void Player::bounds(const app::recti bounds)
+	{
+		impl_->reader.bounds(bounds);
+	}
+	app::recti Player::bounds() const
+	{
+		return impl_->reader.bounds();
+	}
+	::ui::element* Player::element() const
+	{
+		return impl_->reader.element();
+	}
+	const PlaybackStatus& Player::status() const
+	{
+		return impl_->reader.status();
+	}
+	::core::const_surface_ptr Player::picture() const
+	{
+		return impl_->reader.picture();
+	}
+	void Player::set_picture_handler(std::function<void(const ::core::const_surface_ptr&)> handler)
+	{
+		impl_->reader.set_picture_handler(std::move(handler));
+	}
+	std::wstring Player::subtitle() const
+	{
+		return impl_->reader.subtitle();
+	}
+	const std::filesystem::path& Player::path() const
+	{
+		return impl_->reader.path();
+	}
+	std::int64_t Player::now() const
+	{
+		return impl_->reader.now();
+	}
+	const std::shared_ptr<AudioScope>& Player::scope() const
+	{
+		return impl_->reader.scope();
+	}
+
+	std::unique_ptr<Player> create_player(::ui::frame& frame, StatusHandler changed)
+	{
+		return std::make_unique<Player>(std::make_unique<Player::Impl>(frame, std::move(changed)));
 	}
 }

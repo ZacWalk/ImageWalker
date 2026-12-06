@@ -4,7 +4,6 @@ out/
 tmp/
 .vs/
 CMakeUserPresets.json
-/.dd/state/
 
 # Python tool caches
 __pycache__/

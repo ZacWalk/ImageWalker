@@ -16,20 +16,29 @@ namespace iw::media::system
 	files::DecodedImage poster(const std::filesystem::path& path, int maximumWidth, int maximumHeight,
 	                           const std::stop_token& stop);
 
-	class Decoder
+	class Decoder final
 	{
 	public:
-		virtual ~Decoder() = default;
-		virtual const std::wstring& error() const = 0;
-		virtual bool has_video() const = 0;
+		struct Impl;
+		explicit Decoder(std::unique_ptr<Impl> state) noexcept;
+		~Decoder();
+
+		Decoder(const Decoder&) = delete;
+		Decoder& operator=(const Decoder&) = delete;
+
+		const std::wstring& error() const;
+		bool has_video() const;
 		// The file has sound, decoded or not.
-		virtual bool has_audio() const = 0;
-		virtual bool can_seek() const = 0;
-		virtual std::optional<std::int64_t> duration() const = 0;
-		virtual bool decode_audio(const AudioFormat& format) = 0;
-		virtual ReadResult read_video(VideoFrame& frame) = 0;
-		virtual ReadResult read_audio(AudioBlock& block) = 0;
-		virtual bool seek(std::int64_t time) = 0;
+		bool has_audio() const;
+		bool can_seek() const;
+		std::optional<std::int64_t> duration() const;
+		bool decode_audio(const AudioFormat& format);
+		ReadResult read_video(VideoFrame& frame);
+		ReadResult read_audio(AudioBlock& block);
+		bool seek(std::int64_t time);
+
+	private:
+		std::unique_ptr<Impl> impl_;
 	};
 
 	// The file opened for playback; null where the system cannot open it or has no media API. Without video, a decoder

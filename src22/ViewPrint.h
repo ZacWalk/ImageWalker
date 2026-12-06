@@ -287,7 +287,7 @@ public:
 			return true;
 
 		case ID_PP_FORWARD:
-			if (_folder.m_nCurPage != _folder.m_nMaxPage)
+			if (_folder.m_nCurPage < _folder.m_nMaxPage)
 			{
 				_folder.m_nCurPage++;
 				UpdatePrintPreview();
@@ -387,7 +387,8 @@ public:
 
 		CPageSetupDialog dlg(PSD_INTHOUSANDTHSOFINCHES | PSD_MARGINS | PSD_INWININIINTLMEASURE);
 
-		_folder.m_devmode.m_pDevMode->dmOrientation = _folder.m_bPrintLandscape ? DMORIENT_LANDSCAPE : DMORIENT_PORTRAIT;
+		if (_folder.m_devmode.m_pDevMode != nullptr)
+			_folder.m_devmode.m_pDevMode->dmOrientation = _folder.m_bPrintLandscape ? DMORIENT_LANDSCAPE : DMORIENT_PORTRAIT;
 
 		dlg.m_psd.hDevMode = _folder.m_devmode.CopyToHDEVMODE();
 		dlg.m_psd.hDevNames = _folder.m_printer.CopyToHDEVNAMES();
@@ -400,7 +401,8 @@ public:
 			_folder.m_printer.OpenPrinter(dlg.m_psd.hDevNames, _folder.m_devmode.m_pDevMode);
 
 			_folder.m_rcMargin = dlg.m_psd.rtMargin;
-			_folder.m_bPrintLandscape = _folder.m_devmode.m_pDevMode->dmOrientation == DMORIENT_LANDSCAPE;
+			if (_folder.m_devmode.m_pDevMode != nullptr)
+				_folder.m_bPrintLandscape = _folder.m_devmode.m_pDevMode->dmOrientation == DMORIENT_LANDSCAPE;
 		}
 
 		GlobalFree(dlg.m_psd.hDevMode);

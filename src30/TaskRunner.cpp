@@ -3,6 +3,7 @@
 
 #include "TaskRunner.h"
 
+#include "DesktopServices.h"
 #include "Undo.h"
 #include "Work.h"
 
@@ -13,12 +14,9 @@ namespace iw::tasks
 {
 	namespace
 	{
-		// Exception text is diagnostic, so a byte-wise widening is enough and costs no dependency.
 		std::wstring widen(const char* text)
 		{
-			std::wstring result;
-			for (; text && *text; ++text) result.push_back(static_cast<wchar_t>(static_cast<unsigned char>(*text)));
-			return result;
+			return text ? desktop::wide(text) : std::wstring{};
 		}
 
 		template <typename Callback, typename... Args> void report_safely(const Callback& callback, Args&&... args)
@@ -171,15 +169,13 @@ namespace iw::tasks
 		}
 	}
 
-	TaskRunner::TaskRunner(::platform::executor executor) :
-		executor_(std::move(executor)), alive_(std::make_shared<TaskRunner*>(this))
+	TaskRunner::TaskRunner(::platform::executor executor) : executor_(std::move(executor))
 	{
 	}
 
 	TaskRunner::~TaskRunner()
 	{
 		if (job_) job_->stop.request_stop();
-		*alive_ = nullptr;
 	}
 
 	bool TaskRunner::post_background(std::function<void()> work) const
@@ -233,22 +229,33 @@ namespace iw::tasks
 		invalidate();
 
 		const auto job = begin(Phase::analyzing, generation_.load());
-		const std::weak_ptr guard = alive_;
 		const auto stop = job->stop.get_token();
-		const auto report = [guard, job](const size_t complete, const size_t total)
+		// Made here, on the UI thread, for the worker to post back there.
+		auto shown = scope_.guard([this, job](const size_t complete, const size_t total)
 		{
-			job->foreground([guard, job, complete, total]
-			{
-				const auto target = guard.lock();
-				if (!target || !*target) return;
-				TaskRunner& runner = **target;
-				if (!runner.accepts(job) || !runner.progress) return;
-				const auto callback = runner.progress;
-				report_safely(callback, job->phase, complete, total);
-			});
+			if (!accepts(job) || !progress) return;
+			const auto callback = progress;
+			report_safely(callback, job->phase, complete, total);
+		});
+		const auto report = [job, shown](const size_t complete, const size_t total)
+		{
+			job->foreground([shown, complete, total]() mutable { shown(complete, total); });
 		};
+		auto deliver = scope_.guard([this, job](TaskPlan plan)
+		{
+			if (!accepts(job)) return;
+			if (job->stop.stop_requested()) plan.blockReason = L"Analysis cancelled. Analyze again before running.";
+			else if (plan.blockReason.empty())
+			{
+				if (plan.count(RowState::blocked)) plan.blockReason = L"Resolve the blocked items before running.";
+				else if (!plan.count(RowState::ready)) plan.blockReason = L"Nothing to do.";
+			}
+			auto callback = analyzed;
+			complete(job);
+			if (callback) callback(std::move(plan));
+		});
 
-		const bool queued = post_background([job, stop, work = std::move(work), report, guard]
+		const bool queued = post_background([job, stop, work = std::move(work), report, deliver]
 		{
 			TaskPlan plan;
 			try
@@ -264,22 +271,7 @@ namespace iw::tasks
 				plan.blockReason = L"Analysis failed.";
 			}
 			plan.generation = job->generation;
-			job->foreground([guard, job, plan = std::move(plan)]() mutable
-			{
-				const auto target = guard.lock();
-				if (!target || !*target) return;
-				TaskRunner& runner = **target;
-				if (!runner.accepts(job)) return;
-				if (job->stop.stop_requested()) plan.blockReason = L"Analysis cancelled. Analyze again before running.";
-				else if (plan.blockReason.empty())
-				{
-					if (plan.count(RowState::blocked)) plan.blockReason = L"Resolve the blocked items before running.";
-					else if (!plan.count(RowState::ready)) plan.blockReason = L"Nothing to do.";
-				}
-				auto callback = runner.analyzed;
-				runner.complete(job);
-				if (callback) callback(std::move(plan));
-			});
+			job->foreground([deliver, plan = std::move(plan)]() mutable { deliver(std::move(plan)); });
 		});
 
 		if (!queued) complete(job);
@@ -294,51 +286,45 @@ namespace iw::tasks
 		if (job_) job_->stop.request_stop();
 
 		const auto job = begin(Phase::running, generation);
-		const std::weak_ptr guard = alive_;
 		const auto stop = job->stop.get_token();
+		// Made here, on the UI thread, for the worker to post back there.
+		auto shown = scope_.guard([this, job](const size_t complete, const size_t total)
+		{
+			if (!accepts(job) || !progress) return;
+			const auto callback = progress;
+			report_safely(callback, job->phase, complete, total);
+		});
+		auto shownRow = scope_.guard([this, job](const size_t index, const TaskRow& row)
+		{
+			if (!accepts(job)) return;
+			const auto callback = rowProgress;
+			report_safely(callback, index, row);
+		});
+		auto deliver = scope_.guard([this, job](TaskPlan result)
+		{
+			if (!accepts(job)) return;
+			auto callback = finished;
+			complete(job);
+			if (callback) callback(std::move(result));
+		});
 		options.progress =
-			[guard, job, observer = std::move(options.progress)](const size_t complete, const size_t total)
+			[job, shown, observer = std::move(options.progress)](const size_t complete, const size_t total)
 		{
 			report_safely(observer, complete, total);
-			job->foreground([guard, job, complete, total]
-			{
-				const auto target = guard.lock();
-				if (!target || !*target) return;
-				TaskRunner& runner = **target;
-				if (!runner.accepts(job) || !runner.progress) return;
-				const auto callback = runner.progress;
-				report_safely(callback, job->phase, complete, total);
-			});
+			job->foreground([shown, complete, total]() mutable { shown(complete, total); });
 		};
 		options.rowProgress =
-			[guard, job, observer = std::move(options.rowProgress)](const size_t index, const TaskRow& row)
+			[job, shownRow, observer = std::move(options.rowProgress)](const size_t index, const TaskRow& row)
 		{
 			report_safely(observer, index, row);
-			job->foreground([guard, job, index, row]
-			{
-				const auto target = guard.lock();
-				if (!target || !*target) return;
-				TaskRunner& runner = **target;
-				if (!runner.accepts(job)) return;
-				const auto callback = runner.rowProgress;
-				report_safely(callback, index, row);
-			});
+			job->foreground([shownRow, index, row]() mutable { shownRow(index, row); });
 		};
 
 		const bool queued = post_background(
-			[job, stop, guard, plan = std::move(plan), options = std::move(options)]() mutable
+			[job, stop, deliver, plan = std::move(plan), options = std::move(options)]() mutable
 		{
 			run_plan(plan, stop, options);
-			job->foreground([guard, job, plan = std::move(plan)]() mutable
-			{
-				const auto target = guard.lock();
-				if (!target || !*target) return;
-				TaskRunner& runner = **target;
-				if (!runner.accepts(job)) return;
-				auto callback = runner.finished;
-				runner.complete(job);
-				if (callback) callback(std::move(plan));
-			});
+			job->foreground([deliver, plan = std::move(plan)]() mutable { deliver(std::move(plan)); });
 		});
 
 		if (!queued) complete(job);

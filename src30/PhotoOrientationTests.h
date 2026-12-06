@@ -82,11 +82,11 @@ namespace iw::tests
 		if (!photo_writer_available())
 		{
 			diagnostics::write(L"[ SKIP ] Orientation of photos on disk: the fixture photos are written "
-			                           L"through Windows Imaging Component.\n");
+			                   L"through Windows Imaging Component.\n");
 			return;
 		}
 
-		const auto root = files::unique_destination(std::filesystem::current_path() / L"iw30-orientation-tests");
+		const auto root = system_fixtures::fixture_folder(L"iw30-orientation-tests");
 		std::error_code error;
 		if (root.empty() || !std::filesystem::create_directory(root, error))
 		{
@@ -166,7 +166,7 @@ namespace iw::tests
 	{
 		using namespace orientation_fixtures;
 		reporter.section(L"Saves carry metadata and reset the orientation");
-		const auto root = files::unique_destination(std::filesystem::current_path() / L"iw30-metadata-carry-tests");
+		const auto root = system_fixtures::fixture_folder(L"iw30-metadata-carry-tests");
 		std::error_code error;
 		if (root.empty() || !std::filesystem::create_directory(root, error))
 		{
@@ -233,7 +233,7 @@ namespace iw::tests
 		               L"the EXIF block is corrected in place, never re-serialised");
 		const std::string xmpText = xmp ? std::string(xmp->payload.begin(), xmp->payload.end()) : std::string();
 		reporter.check(xmpText.find(R"(tiff:Orientation="1")") != std::string::npos &&
-		                   xmpText.find("<tiff:Orientation>1<") != std::string::npos,
+		                   xmpText.contains("<tiff:Orientation>1<"),
 		               L"XMP orientation becomes 1 in both attribute and element form");
 		reporter.check(
 			find(0xE2, {"ICC_PROFILE\0", 12}) && !find(0xE2, {"MPF\0", 4}) && find(0xED, "Photoshop 3.0") &&
@@ -311,7 +311,7 @@ namespace iw::tests
 		if (!photo_writer_available())
 		{
 			diagnostics::write(L"[ SKIP ] Metadata carried from camera photos: the fixture photos are "
-			                           L"written through Windows Imaging Component.\n");
+			                   L"written through Windows Imaging Component.\n");
 			return;
 		}
 
@@ -418,7 +418,8 @@ namespace iw::tests
 
 		const auto edited = root / L"edited.jpg";
 		reporter.check(write_photo(edited, halves, cameraPhoto), L"the Photo Edit fixture can be written");
-		TaskEdit editor;
+		const auto editorPane = make_task<TaskEdit>();
+		auto& editor = editorPane->host();
 		EditorAccess::prepare(editor, edited, files::load_image_for_area(edited, 1024, 1024));
 		reporter.check(EditorAccess::write(editor, edited, true), L"an in-place Photo Edit save succeeds");
 		const auto backup = root / L"edited-original.jpg";

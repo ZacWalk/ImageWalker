@@ -21,6 +21,8 @@ namespace iw
 	class TaskEdit final : public TaskView
 	{
 	public:
+		using TaskView::TaskView;
+
 		std::wstring title() const override { return L"Edit"; }
 		icon_index icon() const override { return icon_index::edit; }
 		std::wstring heading() const override { return L"Edit"; }
@@ -54,7 +56,20 @@ namespace iw
 		bool content_key(const ui::KeyInput& input) override;
 		bool content_dragging() const override
 		{
-			return draggingCompare_ || cropDrag_ != edits::CropHandle::none || cornerDrag_ >= 0;
+			return draggingCompare_ || cropDrag_ != edits::CropHandle::none || cornerDrag_ >= 0 || toneHandle_ >= 0;
+		}
+		void cancel_content_drag() override
+		{
+			if (toneHandle_ >= 0)
+			{
+				edits_ = beforeTone_;
+				toneHandle_ = -1;
+				write_controls();
+				set_status_for_photo();
+				refresh_commands();
+				invalidate();
+			}
+			finish_drag(true);
 		}
 		void controls_changed() override;
 		void control_activated(ui::Control& control) override;
@@ -78,10 +93,11 @@ namespace iw
 		void persist_options();
 		bool save_to(const std::filesystem::path& destination, bool inPlace);
 		void report_save_error();
-		bool save_as_jpeg();
+		bool save_as_fallback();
 		void saved_as(const std::filesystem::path& destination);
 		bool save();
 		bool save_as();
+		void update_hdr_notice();
 		Leaving ask_about_draft();
 		bool step_photo(int direction, bool saveFirst);
 		void set_status_for_photo();
@@ -140,14 +156,21 @@ namespace iw
 		int jpegQuality_{90};
 		int webpQuality_{90};
 		bool webpLossless_{};
+		int jxlQuality_{90};
+		bool jxlLossless_{};
+		int avifQuality_{80};
+		bool avifLossless_{};
+		bool sourceHdr_{};
+		bool sourceGainMap_{};
+		int sourceBitDepth_{8};
 		edits::ImageEdits edits_;
 		edits::EditHistory history_;
 		int controlGroup_{};
+		// The panel control the numeric field over the panel edits, while one is open; 0 for none.
 		int adjustmentId_{};
 		int toneHandle_{-1};
 		edits::ImageEdits beforeTone_;
 		std::array<std::array<unsigned, 64>, 3> histogram_{};
-		ui::TextFieldPtr adjustmentInput_;
 		std::vector<CommandPtr> commands_;
 		bool perspectiveHandles_{};
 		edits::CropHandle cropDrag_{edits::CropHandle::none};

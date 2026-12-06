@@ -72,18 +72,14 @@ namespace iw
 		return {width_limit, mc.text_line_height(render::font_face::dialog) + mc.padding2 * 2};
 	}
 
-	void Breadcrumbs::on_placed(render::measure_context& mc)
-	{
-		arrange(mc);
-	}
-
 	void Breadcrumbs::arrange(render::measure_context& mc)
 	{
 		crumbs_.clear();
 		overflow_ = {};
 		hidden_ = 0;
 		const auto gap = mc.padding2;
-		icon_ = core::recti(bounds.left + gap / 2, bounds.top, bounds.left + gap / 2 + mc.icon_cxy + gap, bounds.bottom);
+		icon_ = core::recti(bounds.left + gap / 2, bounds.top, bounds.left + gap / 2 + mc.icon_cxy + gap,
+		                    bounds.bottom);
 		const auto all = parts();
 		if (all.empty() || bounds.is_empty()) return;
 
@@ -167,31 +163,33 @@ namespace iw
 		}
 	}
 
-	void Breadcrumbs::on_pointer_move(const ::platform::pointer_event& e)
+	bool Breadcrumbs::on_event(const ::ui::control_event& event)
 	{
-		auto hot = -1;
-		auto chevron = false;
-		if (overflow_.contains(e.loc)) hot = -2;
-		for (size_t index = 0; index < crumbs_.size() && hot == -1; ++index)
+		return ::ui::dispatch(event, [this](const ::ui::placed_event& e) { arrange(e.mc()); },
+		                      [this](const ::ui::pointer_move_event& e)
 		{
-			if (crumbs_[index].bounds.contains(e.loc)) hot = static_cast<int>(index);
-			else if (crumbs_[index].chevron.contains(e.loc))
+			auto hot = -1;
+			auto chevron = false;
+			if (overflow_.contains(e.loc)) hot = -2;
+			for (size_t index = 0; index < crumbs_.size() && hot == -1; ++index)
 			{
-				hot = static_cast<int>(index);
-				chevron = true;
+				if (crumbs_[index].bounds.contains(e.loc)) hot = static_cast<int>(index);
+				else if (crumbs_[index].chevron.contains(e.loc))
+				{
+					hot = static_cast<int>(index);
+					chevron = true;
+				}
 			}
-		}
-		if (hot == hot_ && chevron == hotChevron_) return;
-		hot_ = hot;
-		hotChevron_ = chevron;
-		invalidate();
-	}
-
-	void Breadcrumbs::on_pointer_leave(const ::platform::pointer_event& /*e*/)
-	{
-		if (hot_ == -1) return;
-		hot_ = -1;
-		invalidate();
+			if (hot == hot_ && chevron == hotChevron_) return;
+			hot_ = hot;
+			hotChevron_ = chevron;
+			invalidate();
+		}, [this](const ::ui::pointer_leave_event&)
+		{
+			if (hot_ == -1) return;
+			hot_ = -1;
+			invalidate();
+		}, [this](const ::ui::pointer_down_event& e) { press(e.loc); });
 	}
 
 	::platform::cursor Breadcrumbs::cursor_at(const core::pointi loc) const
@@ -199,11 +197,6 @@ namespace iw
 		const auto onPart = overflow_.contains(loc) || std::ranges::any_of(crumbs_, [&loc](const Crumb& crumb)
 		{ return crumb.bounds.contains(loc) || crumb.chevron.contains(loc); });
 		return onPart ? ::platform::cursor::normal : ::platform::cursor::text_select;
-	}
-
-	void Breadcrumbs::on_pointer_down(const ::platform::pointer_event& e)
-	{
-		press(e.loc);
 	}
 
 	void Breadcrumbs::press(const core::pointi loc)

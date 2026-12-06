@@ -1,29 +1,55 @@
 #include <iw/imaging/ImageEdits.h>
+#include <fstream>
 #include <iw/imaging/JpegTransform.h>
+#include <fstream>
 #include <iw/imaging/Document.h>
+#include <fstream>
 #include <iw/legacy/LegacyPch.h>
+#include <fstream>
 #include <iw/legacy/Legacy.h>
+#include <fstream>
 #include <iw/legacy/FileModern.h>
+#include <fstream>
 #include <iw/legacy/OperationStatus.h>
+#include <fstream>
 #include <iw/legacy/NativeCodec.h>
+#include <fstream>
 #include <iw/imaging/WebPCodec.h>
+#include <fstream>
 #include <cstdio>
+#include <fstream>
 #include <cstring>
+#include <fstream>
 #include <iw/legacy/ImagingStreams.h>
+#include <fstream>
 #include <iw/legacy/FilePng.h>
+#include <fstream>
 #include <iw/legacy/FileBmp.h>
+#include <fstream>
 #include <iw/legacy/FileGif.h>
+#include <fstream>
 #include <iw/legacy/FileJpeg.h>
+#include <fstream>
 #include <iw/legacy/FileTiff.h>
+#include <fstream>
 #include <iw/legacy/FilePcx.h>
+#include <fstream>
 #include <iw/legacy/FilePsd.h>
+#include <fstream>
 #include <iw/legacy/FileCompoundDoc.h>
+#include <fstream>
 #include <iw/legacy/FileWpg.h>
+#include <fstream>
 #include <iw/legacy/ImagingEdits.h>
+#include <fstream>
 #include <iw/legacy/MetadataExif.h>
+#include <fstream>
 #include <iw/legacy/ImagingBlitter.h>
+#include <fstream>
 #include <iw/legacy/RenderImage.h>
+#include <fstream>
 #include "iw/testrunner.h"
+#include <fstream>
 
 namespace IW
 {
@@ -33,6 +59,7 @@ namespace IW
 
 #define IW_LIBIW_TESTS
 #include "iw/imagingtests.h"
+#include <fstream>
 
 namespace
 {

@@ -162,6 +162,11 @@ namespace IW
 
 		bool Write(LPCVOID lpBuf, DWORD nCount, LPDWORD pdwWritten = 0)
 		{
+			if (nCount == 0)
+			{
+				if (pdwWritten) *pdwWritten = 0;
+				return true;
+			}
 			if (nCount > INT_MAX || _nPosition > static_cast<DWORD>(INT_MAX) - nCount)
 				throw std::length_error("Image stream exceeds the supported size.");
 			UINT nNewSize = IW::Max(_nPosition + nCount, GetFileSize());
@@ -381,9 +386,6 @@ namespace IW
 
 	public:
 
-		operator HFILE() const { return (HFILE)_hFile; };
-
-
 		CFile()
 		{
 			_hFile = INVALID_HANDLE_VALUE;
@@ -391,10 +393,10 @@ namespace IW
 		}
 
 
-		~CFile()
+		~CFile() noexcept
 		{
 			if (_hFile != INVALID_HANDLE_VALUE && m_bCloseOnDelete)
-				Close(0);
+				Abort();
 		}
 
 		bool OpenForWrite(const CString &strFileName)
@@ -420,6 +422,8 @@ namespace IW
 	protected:
 		bool Open(const CString &strFileName, DWORD dwAccess, DWORD dwShareMode, DWORD dwCreateFlag)
 		{
+			if (_hFile != INVALID_HANDLE_VALUE && m_bCloseOnDelete)
+				Abort();
 
 			m_bCloseOnDelete = FALSE;
 			_hFile = INVALID_HANDLE_VALUE;
@@ -456,9 +460,13 @@ namespace IW
 
 		bool ReadString(CStringA &str)
 		{
-			UINT nSize = str.GetLength();
+			UINT nSize = 0;
+			DWORD dwRead = 0;
 
-			if (!Read(&nSize, sizeof(nSize)))
+			if (!Read(&nSize, sizeof(nSize), &dwRead) || dwRead != sizeof(nSize))
+				return false;
+
+			if (nSize > IW::kMaxPageBytes)
 				return false;
 
 			if (nSize == 0)
@@ -467,14 +475,14 @@ namespace IW
 			}
 			else
 			{
-				LPSTR p = str.GetBufferSetLength(nSize + 1);
-
-				if (!Read(p, nSize))
+				LPSTR p = str.GetBuffer(static_cast<int>(nSize));
+				dwRead = 0;
+				if (!Read(p, nSize, &dwRead) || dwRead != nSize)
 				{
+					str.ReleaseBuffer(0);
 					return false;
 				}
-
-				p[nSize] = 0;
+				str.ReleaseBuffer(static_cast<int>(nSize));
 			}
 
 			return true;
@@ -485,7 +493,10 @@ namespace IW
 			assert(_hFile != INVALID_HANDLE_VALUE);
 
 			if (nCount == 0)
+			{
+				if (pdwRead) *pdwRead = 0;
 				return true;   // avoid Win32 "null-read"
+			}
 
 			assert(lpBuf != NULL);
 
@@ -500,7 +511,10 @@ namespace IW
 			assert(_hFile != INVALID_HANDLE_VALUE);
 
 			if (nCount == 0)
+			{
+				if (pdwWritten) *pdwWritten = 0;
 				return true;     // avoid Win32 "null-write" option
+			}
 
 			assert(lpBuf != NULL);
 

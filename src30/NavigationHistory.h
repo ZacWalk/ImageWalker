@@ -71,6 +71,8 @@ namespace iw
 			return entries_.empty() ? empty : entries_[index_];
 		}
 
+		const std::vector<std::filesystem::path>& entries() const { return entries_; }
+
 		size_t size() const { return entries_.size(); }
 
 	private:

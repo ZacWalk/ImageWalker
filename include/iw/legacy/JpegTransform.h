@@ -113,8 +113,14 @@ namespace IW
 		const bool advanced = request.trim || request.forceGrayscale ||
 			request.optimizeCoding || request.progressive;
 		if (request.transform == JXFORM_NONE && !advanced)
-			return legacy_detail::write_jpeg_stream(output, bytes)
-				? JpegTransformResult::Done : JpegTransformResult::Failed;
+		{
+			if (!legacy_detail::write_jpeg_stream(output, bytes))
+			{
+				status->SetError(L"Failed to write JPEG output data.");
+				return JpegTransformResult::Failed;
+			}
+			return JpegTransformResult::Done;
+		}
 		const auto mapped = legacy_detail::jpeg_transform_code(request.transform);
 		if (!mapped)
 		{
@@ -141,7 +147,7 @@ namespace IW
 			                 static_cast<int>((std::min)(total, static_cast<std::uint32_t>(INT_MAX))));
 		};
 		const auto result = transformer.transform(bytes, encoder, options);
-		if (result.data.empty() || !legacy_detail::write_jpeg_stream(output, result.data))
+		if (result.data.empty())
 		{
 			if (result.cancelled || status->QueryCancel())
 				status->SetError(L"JPEG transformation was cancelled.");
@@ -149,6 +155,11 @@ namespace IW
 				status->SetResourceError(L"The JPEG coefficient transform exceeds the memory limit.");
 			else
 				status->SetError(CString(CA2W(result.error.c_str(), CP_UTF8)));
+			return JpegTransformResult::Failed;
+		}
+		if (!legacy_detail::write_jpeg_stream(output, result.data))
+		{
+			status->SetError(L"Failed to write transformed JPEG data.");
 			return JpegTransformResult::Failed;
 		}
 		return JpegTransformResult::Done;

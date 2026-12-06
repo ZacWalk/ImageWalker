@@ -102,9 +102,10 @@ sidecar companion was taken.
 
 The Open menu lists Windows applications registered for the selected extension,
 then external tools discovered from `exe\imagewalker30-tools.json`, then a
-general **Open with** entry that opens a searchable chooser, also on
-`Ctrl+Enter`. The chooser lists internal commands as *(tool)* and registered
-programs as *(app)*, and weights frequently used entries.
+general **Open with** entry that opens a Diffractor-style searchable chooser,
+also on `Ctrl+Enter`. Type at the top to filter results across the dialog body;
+registered programs carry an **App** badge and configured or internal commands
+carry a **Tool** badge, with frequently used entries ranked first.
 
 A registered application receives every selected file when the selection is all
 files of one extension; registered Windows applications are offered only for a
@@ -156,14 +157,19 @@ application then does is outside ImageWalker's control and its results.
 ## 3. Copy to and Move to folder
 
 Copy and Move are not task views. `Ctrl+Shift+C` and `Ctrl+Shift+X` open a
-dialog that shows the selection and its total size. Type a full path to get
-subfolder suggestions, or use Browse. Sidecar companions — `.xmp`, `.thm`,
-`.aae` — travel with their file and are surveyed for collisions together with
-it, so a decision is never made for half a set.
+Diffractor-style search-and-results dialog with selection thumbnails, count and
+total size, a search box at the top, an inline folder-browse button, and
+predicted destinations filling the body — recent transfers, favourite folders,
+nearby subfolders and siblings, visited folders, places and drives. Type a
+folder name or path to filter results, press `Tab` to step into a folder's
+subfolders, or type a new full path to create it. Sidecar companions — `.xmp`,
+`.thm`, `.aae` — travel with their file and are surveyed for collisions together
+with it, so a decision is never made for half a set.
 
-Where a collision is found, choose Auto-rename or Cancel. Auto-rename keeps
-existing items and chooses unused names for incoming files. The destination
-folder is created only after this decision.
+Where a collision is found, choose Auto-rename (default), Replace (when all
+colliding targets are regular files, recoverable with Session Undo) or Cancel.
+Auto-rename keeps existing items and chooses unused names for incoming files.
+The destination folder is created only after this decision.
 
 The run itself is not cancellable: a status window pumps messages so the
 application stays responsive, but there is no Cancel. Per-item results are kept
@@ -174,20 +180,21 @@ Move keeps no copy of a source once that row has succeeded.
 
 ## 4. Convert or Resize
 
-Output is JPEG, PNG, TIFF or bundled static WebP, each a radio button under the
-destination folder. WebP needs no installed WIC encoder; it supports lossy
-quality or lossless output with alpha. Quality applies where the format supports
-it, and the panel ends with the chosen format's own options alone. A maximum
-dimension scales down only; it never enlarges.
+Output is JPEG, PNG, WebP, JPEG XL or AVIF, each a radio button under the
+destination folder, matching Diffractor. WebP, JPEG XL and AVIF support lossy
+quality or lossless output with alpha. Quality and lossless controls apply where
+the format supports them, and the panel ends with the chosen format's own
+options and HDR/gain-map note alone. A maximum dimension scales down only; it
+never enlarges. Press `Ctrl+C` in the review list to copy the table as
+tab-separated text.
 
 Originals are kept, and a source file is never used as its own output. Outputs
 are encoded to a temporary sibling and published only after the encode
 completes, so a failed or refused write leaves existing bytes untouched.
 
 Outputs are upright and carry the source's colour profile where the format can
-hold one, so they look like their source; WebP output carries none. Camera
-fields, dates and GPS positions are deliberately not copied, so converted copies
-can be shared without them.
+hold one, so they look like their source. Camera fields, dates and GPS positions
+are deliberately not copied, so converted copies can be shared without them.
 
 ## 5. Batch Rename
 
@@ -246,16 +253,20 @@ camera, date and GPS fields among them - and an RGB colour profile wherever the
 destination format can hold them. A BMP holds none, and a WebP save writes none;
 see [known-issues.md](known-issues.md).
 
-An in-place Save always keeps the original at an unused `-original` name. A
-format that cannot hold the result asks for an explicit save as JPEG rather than
-silently changing the extension. In-place Save refuses multi-page TIFFs,
-animations, HDR and higher bit depth images, and files whose content does not
-match their extension. Save as writes the edited visible frame to a separate
-file, proposing `-edit`, then `-edit 2`, and never an existing name. Leaving or
-changing photo with a changed draft offers Save, Don't Save or Cancel - Save and
-open previous and next save it without asking - and the target changes only
-after a successful write. A failed save keeps the draft. Saved pixels are
-refreshed in the item and image caches on return to Items.
+An in-place Save always keeps the original at an unused `-original` name. Save
+options cover JPEG, WebP, JPEG XL and AVIF quality and lossless settings, and
+surface an HDR/gain-map notice when the source photo carries HDR, a gain map, or
+more than 8 bits per channel. A format that cannot hold the result asks for an
+explicit save as JPEG (or AVIF for HDR/wide-depth sources) rather than silently
+changing the extension. In-place Save refuses multi-page TIFFs, animations, HDR
+and higher bit depth images, and files whose content does not match their
+extension. Save as writes the edited visible frame to a separate file (`.jpg`,
+`.png`, `.webp`, `.jxl` or `.avif`), proposing `-edit`, then `-edit 2`, and
+never an existing name. Leaving or changing photo with a changed draft offers
+Save, Don't Save or Cancel - Save and open previous and next save it without
+asking - and the target changes only after a successful write. A failed save
+keeps the draft. Saved pixels are refreshed in the item and image caches on
+return to Items.
 
 Horizontal and Vertical correct perspective with sliders. Corners places four
 normalized points on the original photo and rectifies their quadrilateral before
@@ -280,8 +291,10 @@ card, then Trim, Rotate and Save options, as Diffractor's. Drag the trim handles
 under the preview, or press `I` and `O` or Start here and End here to mark the
 playhead; Space plays or pauses. Keep all restores the whole recording. Remove
 the sound omits audio tracks from a video; Rotate left and Rotate right set a
-quarter turn on supported MP4 and QuickTime outputs. **Write MP4 and QuickTime
-files with their index at the front** enables progressive playback.
+quarter turn on supported MP4 and QuickTime outputs. **Write MP4s with their
+index at the front** enables progressive playback, and **Attempt to fix damaged
+files (don't fail on file errors)** skips corrupt packets during copy and
+reports any dropped parts or truncation afterwards.
 
 FFmpeg copies compressed packets rather than re-encoding: the export can start
 at an earlier keyframe, and the end uses packet boundaries. Edit saves in the

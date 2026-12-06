@@ -1777,9 +1777,14 @@ inline void EditView::CancelEdits()
 
 inline bool EditView::CanSaveOriginal() const
 {
-	return _sourceStamp && _state.Image.IsImageReady() &&
-		_strSourcePath.CompareNoCase(_state.Image.GetImageFileName()) == 0 &&
-		_sourceStamp == _state.Image.GetLoadedStamp();
+	if (!_sourceStamp || _strSourcePath.IsEmpty())
+		return false;
+
+	if (_state.Image.IsImageReady())
+		return _strSourcePath.CompareNoCase(_state.Image.GetImageFileName()) == 0 &&
+			_sourceStamp == _state.Image.GetLoadedStamp();
+
+	return true;
 }
 
 inline bool EditView::Save(bool bSaveAs)
@@ -1825,17 +1830,7 @@ inline bool EditView::Save(bool bSaveAs)
 
 	{
 		IW::ScopeLockedBool lockSaving(_bSaving);
-
-		_state.Image.StopLoading();
-		_state.Image.SetImageWithHistory(result, _T("Edit"));
-		bSaved = bSaveAs ? _state.Image.SaveAs() : _state.Image.Save();
-
-		// A save the user cancelled, or one the loader refused, would otherwise
-		// leave the edited picture in the image state marked unsaved -- and the
-		// question this mode asks on the way out would be asked again at the
-		// next image, long after the mode was left.
-		if (!bSaved)
-			_state.Image.UndoWithoutPrompt();
+		bSaved = _state.Image.SaveEditedImage(result, _strSourcePath, _sourceStamp, bSaveAs);
 	}
 
 	if (bSaved)

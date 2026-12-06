@@ -590,7 +590,7 @@ public:
 		static int tips[] = {IDS_TIP1, IDS_TIP2, IDS_TIP3, IDS_TIP4, IDS_TIP5, IDS_TIP6 };
 
 		srand(GetTickCount());
-		int tip = (rand() * countof(tips)) / RAND_MAX;
+		int tip = rand() % countof(tips);
 
 		AddFrame(new FrameText(parent, App.LoadString(tips[tip])));		
 	}

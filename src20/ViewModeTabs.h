@@ -22,6 +22,7 @@ public:
 		MESSAGE_HANDLER(WM_MOUSEMOVE, OnMouseMove)
 		MESSAGE_HANDLER(WM_LBUTTONDOWN, OnLButtonDown)
 		MESSAGE_HANDLER(WM_LBUTTONUP, OnLButtonUp)
+		MESSAGE_HANDLER(WM_CAPTURECHANGED, OnCaptureChanged)
 	END_MSG_MAP()
 
 	void SetMode(int idActive)
@@ -219,6 +220,17 @@ private:
 		else if (GetCapture() == m_hWnd)
 			ReleaseCapture();
 
+		return 0;
+	}
+
+	LRESULT OnCaptureChanged(UINT, WPARAM, LPARAM, BOOL &)
+	{
+		if (_nHover != -1 || _nPressed != -1)
+		{
+			_nHover = -1;
+			_nPressed = -1;
+			Invalidate();
+		}
 		return 0;
 	}
 

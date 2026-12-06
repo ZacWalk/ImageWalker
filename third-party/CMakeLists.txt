@@ -8,9 +8,9 @@ set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
 
 # Every dependency is fetched and built from source, static, no tools/tests/docs. libfiles is
-# pinned by commit and libopenmpt's release tarball by SHA-256 in cmake/dd-dependencies.json; each of
-# the others is the archive of its release tag - the tag's tree - or the release tarball, pinned by
-# SHA-256 here.
+# pinned by commit and FFmpeg's and libopenmpt's archives by SHA-256 in cmake/dd-dependencies.json;
+# each of the others is the archive of its release tag - the tag's tree - or the release tarball,
+# pinned by SHA-256 here.
 set(BUILD_SHARED_LIBS OFF)
 set(BUILD_TESTING OFF)
 
@@ -19,13 +19,18 @@ set(IW_HUNSPELL_VERSION 1.7.6)
 # ------------------------------------------------------------------ libfiles
 # libfiles, the file library ImageWalker shares with Diffractor, builds the codecs both use, each
 # pinned by SHA-256 in its own manifest: libjpeg-turbo, with its SIMD and the libjpeg 8 API, libpng
-# over zlib-ng built zlib-compatible, and libwebp. ImageWalker decodes HEIF, JPEG XL and camera raw
-# through the Windows codecs installed, so libfiles' own are not built. A sibling checkout at
-# ../libfiles is built instead of the pin when one exists, whatever its HEAD; CI and a fresh clone
-# build the pin.
-set(LIBFILES_HEIF OFF)
-set(LIBFILES_JXL OFF)
-set(LIBFILES_RAW OFF)
+# over zlib-ng built zlib-compatible, libwebp, and - for ImageWalker 3.0 - HEIF/AVIF, JPEG XL and
+# camera raw, matching Diffractor's format parity. A sibling checkout at ../libfiles is built instead
+# of the pin when one exists, whatever its HEAD; CI and a fresh clone build the pin.
+if(IW_BUILD_10_ONLY)
+    set(LIBFILES_HEIF OFF)
+    set(LIBFILES_JXL OFF)
+    set(LIBFILES_RAW OFF)
+else()
+    set(LIBFILES_HEIF ON)
+    set(LIBFILES_JXL ON)
+    set(LIBFILES_RAW ON)
+endif()
 set(LIBFILES_GIF ON)
 set(LIBFILES_TIFF ON)
 dd_dependency_arguments("${IW_DEPENDENCIES}" libfiles IW_LIBFILES_ACQUISITION)

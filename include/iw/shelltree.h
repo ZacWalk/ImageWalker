@@ -625,11 +625,20 @@ namespace IW
 			HRESULT hr = DROPEFFECT_NONE;
 
 			if (_pDropTarget != NULL)
+			{
 				hr = _pDropTarget->Drop(pDataObj, grfKeyState, pt, pdwEffect);
+				_pDropTarget.Release();
+			}
 			else
 				*pdwEffect = DROPEFFECT_NONE;
 
-			DragLeave();
+			_pDataObject.Release();
+			if (_hDragOverItem != NULL)
+			{
+				_hDragOverItem = NULL;
+				if (_tree.IsWindow())
+					_tree.SelectDropTarget(NULL);
+			}
 
 			return hr;
 		}

@@ -52,11 +52,7 @@ namespace iw
 		std::wstring run_block_reason() const override;
 		void control_activated(ui::Control& control) override;
 		void layout_hosted_controls() override;
-		void release_hosted_controls() override
-		{
-			if (limitInput_) limitInput_->show(false);
-			limitInput_.reset();
-		}
+		void release_hosted_controls() override;
 		void work_state_changed(bool busy) override;
 
 	private:
@@ -67,6 +63,5 @@ namespace iw
 
 		std::filesystem::path destination_;
 		std::vector<files::ImageSaveFormat> formats_;
-		ui::TextFieldPtr limitInput_;
 	};
 }

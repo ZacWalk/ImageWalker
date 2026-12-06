@@ -1,7 +1,7 @@
 #requires -Version 7.4
 # Builds, tests, signs and packages ImageWalker's two products from this checkout: ImageWalker 3.0, and the Legacy
 # Collection of 1.0, 2.0, 2.2 and 2.3. Each gets a setup, a portable ZIP, SHA256SUMS.txt and imagewalker-release.json
-# in a folder of its own, which tools\publish-release.ps1 publishes (docs/build.md#releases).
+# in a folder of its own, which tools\publish-release.ps1 publishes (docs/deployment.md).
 [CmdletBinding()]
 param(
     [ValidatePattern('^[0-9A-Fa-f]{40}$')]
@@ -174,8 +174,10 @@ try {
     }
 
     $pins = (Get-Content -LiteralPath 'cmake\dd-dependencies.json' -Raw | ConvertFrom-Json).dependencies
-    $ffmpegRevision = Get-Pattern 'third-party\FFmpeg.cmake' 'set\(IW_FFMPEG_REVISION ([0-9a-f]{40})\)'
-    $ffmpegSource = "https://github.com/FFmpeg/FFmpeg/archive/$ffmpegRevision.tar.gz"
+    $ffmpegSource = $pins.ffmpeg.url
+    $ffmpegRevisionMatch = [regex]::Match($ffmpegSource, '/([0-9a-f]{40})\.tar\.gz$')
+    if (-not $ffmpegRevisionMatch.Success) { throw "Cannot extract FFmpeg revision from $ffmpegSource." }
+    $ffmpegRevision = $ffmpegRevisionMatch.Groups[1].Value
     $ffmpegOptions = Get-Content -LiteralPath 'third-party\configure-ffmpeg.sh' | Where-Object { $_ -match '^\s*--' } |
         ForEach-Object { '  ' + $_.Trim().TrimEnd('\').TrimEnd() }
     $dependencies = @{

@@ -28,15 +28,16 @@ namespace iw
 		OtherScreen(const OtherScreen&) = delete;
 		OtherScreen& operator=(const OtherScreen&) = delete;
 
-		// Shown over the whole of monitor, a screen's bounds, owned by owner's window; moved there when it shows.
-		bool show(const ::ui::frame_ptr& owner, core::recti monitor);
+		// Shown over the whole of monitor, a screen's bounds, owned by owner's window; moved there when it shows. Its
+		// window is a presentation frame owner makes, which this keeps, and which draws this.
+		bool show(::ui::frame& owner, core::recti monitor);
 		void hide();
 		bool shown() const { return frame_ != nullptr; }
 		core::recti monitor() const { return monitor_; }
-		// The picture it shows - a photo, a video's frame - or none: black. A still - a photo - zooms here, apart
+		// The picture it shows - a photo, a video's frame - or none: the application's icon on black. A still zooms apart
 		// from the window, as the window's does: the wheel steps it about the pointer, a press held on it fitted
 		// looks at it at 100% until let go, a drag moves it magnified and a double-click goes between Fit and 100%.
-		void present(::core::const_surface_ptr picture, bool still = false);
+		void present(const ::core::const_surface_ptr& picture, bool still = false);
 		const ::core::const_surface_ptr& picture() const { return surface_->picture(); }
 		// The subtitle on show over the video it shows, each line on show where more than one is, or nothing.
 		void subtitle(std::wstring_view text);
@@ -60,15 +61,16 @@ namespace iw
 		// frame_host
 		void on_window_layout(render::measure_context& mc, core::sizei extent, bool is_minimized) override;
 		void on_window_paint(render::draw_context& dc) override;
-		void on_window_destroy() override;
-		void on_pointer_move(const ::platform::pointer_event& e) override;
-		void on_pointer_down(const ::platform::pointer_event& e) override;
-		void on_pointer_up(const ::platform::pointer_event& e) override;
-		void on_double_click(const ::platform::pointer_event& e) override;
-		void on_pointer_leave(const ::platform::pointer_event& e) override;
-		bool on_wheel(const ::platform::wheel_event& e) override;
-		void tick() override;
-		void visit_elements(const std::function<void(const ::ui::element_ptr&, core::pointi)>& visit) override;
+		bool on_event(const ::ui::frame_event& e) override;
+		void on_window_destroy();
+		void on_pointer_move(const ::platform::pointer_event& e);
+		void on_pointer_down(const ::platform::pointer_event& e);
+		void on_pointer_up(const ::platform::pointer_event& e);
+		void on_double_click(const ::platform::pointer_event& e);
+		void on_pointer_leave(const ::platform::pointer_event& e);
+		bool on_wheel(const ::platform::wheel_event& e);
+		void tick();
+		void visit_elements(core::function_ref<void(::ui::element&, core::pointi)> visit) override;
 
 	private:
 		enum class Drag
@@ -89,10 +91,10 @@ namespace iw
 		void show_close(bool show);
 		void update_cursor(core::pointi loc);
 
+		// The presentation window, made in show and destroyed in hide: it draws this, which outlives it.
 		::ui::frame_ptr frame_;
-		// It is its frame's host, which the frame holds weakly: it does not own the screen, which ends first.
-		std::shared_ptr<::ui::frame_host> binding_;
-		std::shared_ptr<::ui::surface_element> surface_;
+		std::unique_ptr<::ui::surface_element> surface_;
+		::ui::surface_element emptyIcon_;
 		core::recti monitor_;
 		std::string subtitle_;
 		// The subtitle as last drawn, and what it was drawn for.

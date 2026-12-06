@@ -28,15 +28,17 @@ namespace iw
 	class Agent final : public ::ui::agent_app
 	{
 	public:
+		// The application's window, which the application keeps, declared before the agent so it outlives it: null
+		// until init makes it, and again once it has gone.
+		explicit Agent(const std::unique_ptr<MainWindow>& window) : window_(window) {}
+
 		// The settings folder the session keeps to itself, which status names; the user's own where empty.
 		void profile(std::filesystem::path folder) { profile_ = std::move(folder); }
-		// The window the session drives, once init has made it.
-		void attach(const std::shared_ptr<MainWindow>& window) { window_ = window; }
 		// ImageWalker's own tools, beside the host's.
 		void add_tools(::ui::agent_host& host);
 
 		::core::mcp::server_info agent_info() override;
-		::ui::window_frame_ptr agent_window() override;
+		::ui::window_frame& agent_window() override;
 		::ui::frame_host* agent_window_host() override;
 		std::vector<std::pair<std::string, std::string>> agent_help() override;
 		std::vector<::ui::agent_command> agent_commands() override;
@@ -51,9 +53,10 @@ namespace iw
 		// The view's name, as ui_state gives it: details, thumbnails or matrix.
 		static std::string_view view_name(const MainWindow& window);
 		// The task open, as task_state reads it; an error where there is none.
-		::core::mcp::tool_result task_state() const;
+		::core::mcp::tool_result task_state(size_t offset = 0, size_t limit = 100) const;
 
 		std::filesystem::path profile_;
-		std::weak_ptr<MainWindow> window_;
+		// The window the session drives, reached through its owner's member as each call needs it.
+		const std::unique_ptr<MainWindow>& window_;
 	};
 }

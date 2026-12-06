@@ -12,9 +12,12 @@
 #include "LoadingModel.h"
 #include "Media.h"
 #include "SelectionModel.h"
+#include "SelectionStack.h"
+#include "VerboseMetadata.h"
 #include "ZoomModel.h"
 #include <libdesktop/ui/elements.h>
 #include <libdesktop/ui/media_controls.h>
+#include <libdesktop/ui/pane.h>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -41,7 +44,9 @@ namespace iw
 		class ImageCanvasAccess;
 	}
 
-	class ImageCanvas final : public ::ui::frame_host
+	// The window's body while it browses: the items in their groups beside what the selection shows, or it alone full
+	// screen. It draws in a pane of the window's tree (ImageCanvasPane), which owns it.
+	class ImageCanvas final : public ::ui::element_host
 	{
 		friend class tests::ImageCanvasAccess;
 	public:
@@ -68,13 +73,17 @@ namespace iw
 			app::recti bounds;
 		};
 
-		ImageCanvas();
+		explicit ImageCanvas(::ui::pane& pane);
 		~ImageCanvas() override;
 		ImageCanvas(const ImageCanvas&) = delete;
 		ImageCanvas& operator=(const ImageCanvas&) = delete;
 
-		// Makes the canvas's pane in parent.
-		bool create(const ::ui::frame_ptr& parent);
+		// The frame its pane is made with.
+		static ::ui::frame_style pane_style();
+
+		// Readies the canvas once its window is there: its type icons, the player's controls and the view of what is
+		// neither a photo nor a video.
+		void create();
 		bool load(const std::filesystem::path& path);
 		// What the selection shows as, as Diffractor decides it - full screen's one item, or two compared - and the
 		// kinds of what is selected, in the order they are listed.
@@ -103,7 +112,7 @@ namespace iw
 		bool stop_media();
 		// A key for a Commodore 64 running in the canvas, ahead of the window's own, while the canvas has the keyboard;
 		// and whether one runs, which holds the screen saver off.
-		bool machine_key(char32_t key, ::platform::key_state keys);
+		bool machine_key(::platform::key key, ::platform::key_state keys);
 		bool machine_running() const;
 		// Photos one after another for a few seconds each, and videos and sounds played through, from the one shown
 		// to the last; anything the user does stops it.
@@ -133,6 +142,21 @@ namespace iw
 		void set_fullscreen(bool fullscreen);
 		void set_file_properties_visible(bool visible);
 		bool file_properties_visible() const { return propertiesExpanded_; }
+		void set_verbose_metadata(bool visible);
+		bool verbose_metadata() const { return verboseMetadata_; }
+		void set_verbose_metadata_handler(std::function<void(bool)> handler)
+		{
+			verboseMetadataHandler_ = std::move(handler);
+		}
+		void toggle_pin(const std::filesystem::path& path);
+		void clear_pin();
+		const std::filesystem::path& pinned_path() const { return pinnedPath_; }
+		bool is_pinned(const std::filesystem::path& path) const;
+		std::optional<files::DecodedImage> cached_thumbnail(const std::filesystem::path& path) const;
+		void set_split_compare(bool on);
+		void toggle_split_compare();
+		bool split_compare() const { return splitCompare_; }
+		void set_stack_actions(selection_stack::Actions actions);
 		void set_thumbnail_selector_visible(bool visible);
 		bool thumbnail_selector_visible() const { return thumbnailsExpanded_; }
 		void set_sort(files::SortField field, bool ascending);
@@ -243,34 +267,41 @@ namespace iw
 		bool back_out();
 		void select_index(int index, bool extend, bool toggle);
 		void step_focus(int direction);
-		const ::ui::frame_ptr& frame() const { return frame_; }
 		// The menu a right-click at point, in the canvas's client pixels, opens.
 		void context_menu(app::pointi screenPoint);
 
-		// frame_host
+		// frame_host / element_host
 		void on_window_layout(render::measure_context& mc, core::sizei extent, bool is_minimized) override;
 		void on_window_paint(render::draw_context& dc) override;
-		void on_window_destroy() override;
-		void on_pointer_move(const ::platform::pointer_event& e) override;
-		void on_pointer_down(const ::platform::pointer_event& e) override;
-		void on_pointer_up(const ::platform::pointer_event& e) override;
-		void on_double_click(const ::platform::pointer_event& e) override;
-		void on_pointer_leave(const ::platform::pointer_event& e) override;
-		bool on_wheel(const ::platform::wheel_event& e) override;
-		bool on_pinch(core::pointi loc, int delta, bool begins) override;
-		void pan_start(core::pointi start) override;
-		void pan(core::pointi start, core::pointi current) override;
-		void pan_end(core::pointi start, core::pointi final) override;
-		bool key_down(char32_t key, ::platform::key_state keys) override;
+		bool on_event(const ::ui::frame_event& e) override;
+		void track_menu(core::recti bounds, const std::vector<::ui::command_ptr>& commands) override;
+		void controller_changed() override;
+		::ui::frame& frame() const override;
+		::ui::frame& owner() override;
+		::ui::controller_ptr controller_from_location(core::pointi loc, ::ui::hit_test_context& ctx) override;
+		void invalidate_element(const ::ui::element& e) override;
+		void invalidate(::ui::host_invalid what) override;
+		void on_window_destroy();
+		void on_pointer_move(const ::platform::pointer_event& e);
+		void on_pointer_down(const ::platform::pointer_event& e);
+		void on_pointer_up(const ::platform::pointer_event& e);
+		void on_double_click(const ::platform::pointer_event& e);
+		void on_pointer_leave(const ::platform::pointer_event& e);
+		bool on_wheel(const ::platform::wheel_event& e);
+		bool on_pinch(core::pointi loc, int delta, bool begins);
+		void pan_start(core::pointi start);
+		void pan(core::pointi start, core::pointi current);
+		void pan_end(core::pointi start, core::pointi final);
+		bool key_down(::platform::key key, ::platform::key_state keys);
 		// A key the canvas uses for what it is doing before the window's shortcuts: Space ends a held zoom.
-		bool claims_key(char32_t key, ::platform::key_state keys) const;
-		void tick() override;
-		void command_hover(const ::ui::command_ptr& command, core::recti bounds) override;
+		bool claims_key(::platform::key key, ::platform::key_state keys) const;
+		void tick();
+		void command_hover(const ::ui::command_ptr& command, core::recti bounds);
 		::platform::drop_effect drag_over(const ::platform::clipboard_data& data, ::platform::key_state keys,
 		                                  core::pointi loc) override;
 		::platform::drop_effect drag_drop(::platform::clipboard_data& data, ::platform::key_state keys,
 		                                  core::pointi loc) override;
-		void visit_elements(const std::function<void(const ::ui::element_ptr&, core::pointi)>& visit) override;
+		void visit_elements(core::function_ref<void(::ui::element&, core::pointi)> visit) override;
 		void restore_surface();
 		const std::filesystem::path& path() const { return path_; }
 		int splitter_position() const { return splitterPosition_; }
@@ -366,8 +397,6 @@ namespace iw
 		enum class ScrollDrag
 		{
 			none,
-			image,
-			items,
 			thumbnails
 		};
 
@@ -409,7 +438,17 @@ namespace iw
 		};
 
 		bool handle_input(InputEvent event, const ui::MouseInput& mouse = {}, const ui::KeyInput& key = {});
+		bool handle_left_button_down(const ui::MouseInput& mouse);
+		bool handle_mouse_move(const ui::MouseInput& mouse);
+		bool handle_left_button_up(const ui::MouseInput& mouse);
+		bool handle_mouse_wheel(const ui::MouseInput& mouse);
+		bool handle_key_down(const ui::KeyInput& key);
 		bool pointer(InputEvent event, core::pointi loc, ::platform::key_state keys, int wheel = 0);
+		void handle_pointer_move(const ::platform::pointer_event& e);
+		void handle_pointer_down(const ::platform::pointer_event& e);
+		void handle_pointer_up(const ::platform::pointer_event& e);
+		void handle_double_click(const ::platform::pointer_event& e);
+		void handle_pointer_leave(const ::platform::pointer_event& e);
 		void gesture_zoom(app::pointi point, std::uint64_t distance, bool begin);
 		void gesture_pan(app::pointi point, bool begin);
 		void paint_canvas(const ui::CanvasRenderer& renderer);
@@ -430,10 +469,7 @@ namespace iw
 		void queue_collage();
 		void apply_collage(std::uint64_t generation, size_t cell, files::DecodedImage image);
 		void rebuild_layout();
-		void invalidate() const
-		{
-			if (frame_) frame_->invalidate();
-		}
+		void invalidate() const { pane_.frame().invalidate(); }
 		void mark_layout_dirty() { layoutDirty_ = true; }
 		void ensure_layout()
 		{
@@ -459,6 +495,16 @@ namespace iw
 		void rebuild_properties();
 		// The rows the panel shows, from what is known of the items now; rebuild_properties also asks for the rest.
 		void compose_properties();
+		void rebuild_selection_stack();
+		void queue_verbose_metadata(const std::filesystem::path& path);
+		const verbose::Info* cached_verbose(const std::filesystem::path& path) const;
+		void queue_compare_equality();
+		void update_compare_pixel_equality();
+		void request_compare_video_frames(double position);
+		bool comparing_videos() const;
+		void paint_compare_chrome(const ui::CanvasRenderer& renderer) const;
+		void paint_zoom_overlay(const ui::CanvasRenderer& renderer) const;
+		app::recti split_compare_area() const;
 		std::vector<int> selected_indices() const;
 		void measure_properties();
 		void measure_property_panels();
@@ -475,6 +521,10 @@ namespace iw
 		void invalidate_item(int index) const;
 		void invalidate_image_pane() const;
 		int splitter_x() const;
+		void apply_splitter_x(int x, bool tracking);
+		bool canvas_dragging() const;
+		int media_scroll_offset() const { return mediaScroller_.scroll_offset().y; }
+		app::recti media_viewport() const;
 		void ensure_visible(int index);
 		int spatial_neighbor(int index, int horizontal, int vertical) const;
 		void notify_selection();
@@ -573,9 +623,8 @@ namespace iw
 		ImageView& view(const bool comparison) { return comparison ? comparisonView_ : primaryView_; }
 		const ImageView& view(const bool comparison) const { return comparison ? comparisonView_ : primaryView_; }
 
-		::ui::frame_ptr frame_;
-		// The canvas as its pane's host, which the pane holds weakly: it does not own the canvas, which ends first.
-		std::shared_ptr<::ui::frame_host> binding_;
+		// The pane the canvas draws in, which owns it.
+		::ui::pane& pane_;
 		bool leftButton_{};
 		double pinchDistance_{};
 		std::filesystem::path path_;
@@ -591,6 +640,7 @@ namespace iw
 		bool mediaHasPoster_{};
 		// Where a sound's bars were last drawn, a frame is asked for to step them, and when they were stepped last.
 		mutable app::recti visualizerBand_;
+		mutable render::vertices_ptr visualizerVerts_;
 		bool visualizerFrame_{};
 		std::chrono::steady_clock::time_point visualizerStepped_{};
 		media::PlaybackOptions playback_;
@@ -652,9 +702,11 @@ namespace iw
 		app::recti stripHeaderBounds_;
 		app::recti stripSizeBounds_;
 		app::recti stripToggleBounds_;
+		app::recti mediaColumnBounds_;
 		app::recti splitterBounds_;
 		app::recti itemsViewport_;
-		ui::VerticalScroll imageScroll_;
+		::ui::scroller mediaScroller_;
+		int splitterActive_{};
 		// The items' scroll bar is libdesktop's, as Diffractor's is: its bands are the groups, a blue line marks each
 		// item selected, and it is a minimap of the items at one scale, each a grey block where it lies.
 		::ui::scroller itemsScroller_;
@@ -662,7 +714,6 @@ namespace iw
 		// The list is laid out beside the picture, so the scroll bar is there to draw and to press: not in full
 		// screen, nor while a zoom fills the canvas.
 		bool itemsListed_{};
-		bool scrollHover_{};
 		// Where the items lie in the list, as a number that changes when any of them moves, and the map last painted
 		// from it and the track.
 		std::uint64_t itemsLayoutKey_{};
@@ -695,6 +746,32 @@ namespace iw
 		display::Comparison comparison_;
 		std::map<std::filesystem::path, files::Metadata> metadataCache_;
 		std::deque<std::filesystem::path> metadataOrder_;
+		std::map<std::filesystem::path, verbose::Info> verboseCache_;
+		std::deque<std::filesystem::path> verboseOrder_;
+		std::uint64_t verboseGeneration_{};
+		bool verboseMetadata_{};
+		std::function<void(bool)> verboseMetadataHandler_;
+		::ui::elements_ptr selectionStack_;
+		::ui::property_tree_state_ptr treeState_;
+		selection_stack::Actions stackActions_;
+		int selectionStackWidth_{};
+		int selectionStackHeight_{};
+		app::recti selectionStackBounds_;
+		std::filesystem::path pinnedPath_;
+		bool splitCompare_{};
+		double splitComparePos_{0.5};
+		bool draggingSplitCompare_{};
+		std::array<app::recti, 2> paneMarkerBounds_{};
+		int paneMarkerHeight_{};
+		app::recti compareScrubberBounds_;
+		double compareVideoPos_{};
+		bool draggingCompareScrubber_{};
+		std::uint64_t compareVideoGen_{};
+		selection_stack::CompareEquality compareEquality_{selection_stack::CompareEquality::unknown};
+		std::uint64_t compareEqualityGen_{};
+		std::array<app::recti, 4> zoomBarButtons_{}; // Fit, Out, 100%, In
+		app::recti zoomNavBounds_;
+		bool draggingZoomNav_{};
 		ImageView primaryView_;
 		ImageView comparisonView_;
 		ui::LoadingModel primaryLoading_;
@@ -719,8 +796,6 @@ namespace iw
 		ScrollDrag scrollDrag_{ScrollDrag::none};
 		bool layoutDirty_{true};
 		bool hasFocus_{};
-		bool draggingSplitter_{};
-		bool hoveringSplitter_{};
 		bool draggingStripSize_{};
 		bool draggingMarquee_{};
 		bool deferSingleSelection_{};
@@ -779,8 +854,12 @@ namespace iw
 		std::function<void(size_t, size_t)> informationProgressHandler_;
 		std::function<void(std::vector<std::filesystem::path>)> fileDragHandler_;
 
-		// Expires with the canvas, so a completion its workers queued can tell that it has gone: a
-		// headless pump may run one after the canvas that asked for it.
-		std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+		// What its workers' results, its player's reports and its controls' callbacks come back through: nothing once
+		// the canvas has gone - a headless pump may run a completion after the canvas that asked for it. Declared last,
+		// so it goes first.
+		::platform::ui_scope scope_;
 	};
+
+	// The canvas in the pane it draws in, which owns it: what the window holds.
+	using ImageCanvasPane = ::ui::pane_of<ImageCanvas>;
 }

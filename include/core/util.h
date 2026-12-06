@@ -237,40 +237,19 @@ namespace iw
 	inline int32_t round(const double d)
 	{
 		if (!std::isnormal(d)) return 0;
-
-		const auto f = std::floor(d);
-
-		if (d - f >= 0.5)
-		{
-			return static_cast<int32_t>(d >= 0.0 ? std::ceil(d) : f);
-		}
-		return static_cast<int32_t>(d < 0.0 ? std::ceil(d) : f);
+		return static_cast<int32_t>(std::llround(d));
 	}
 
 	inline int64_t round64(const double d)
 	{
 		if (!std::isnormal(d)) return 0;
-
-		const auto f = std::floor(d);
-
-		if (d - f >= 0.5)
-		{
-			return static_cast<int64_t>(d >= 0.0 ? std::ceil(d) : f);
-		}
-		return static_cast<int64_t>(d < 0.0 ? std::ceil(d) : f);
+		return static_cast<int64_t>(std::llround(d));
 	}
 
 	inline int round(const float d)
 	{
 		if (!std::isnormal(d)) return 0;
-
-		const auto f = std::floor(d);
-
-		if (d - f >= 0.5f)
-		{
-			return static_cast<int>(d >= 0.0f ? std::ceil(d) : f);
-		}
-		return static_cast<int>(d < 0.0f ? std::ceil(d) : f);
+		return static_cast<int>(std::lround(d));
 	}
 
 	constexpr int round(const int i, const int d)

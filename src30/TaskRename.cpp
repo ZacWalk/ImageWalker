@@ -41,12 +41,10 @@ namespace iw
 	}
 }
 
-namespace iw::rename
+namespace iw::tasks
 {
-	namespace
+	struct RenameReviewed
 	{
-		using PathSet = tasks::detail::PathSet;
-
 		struct Snapshot
 		{
 			bool valid{};
@@ -87,16 +85,23 @@ namespace iw::rename
 			bool writable_item() const { return valid && exists && !readOnly && !reparse; }
 		};
 
-		struct Reviewed
-		{
-			std::vector<std::filesystem::path> sources;
-			std::vector<std::filesystem::path> destinations;
-			std::vector<Snapshot> sourceState;
-			std::vector<Snapshot> destinationState;
-			std::filesystem::path parent;
-			std::optional<files::FileSnapshot> parentState;
-			bool direct{};
-		};
+		std::vector<std::filesystem::path> sources;
+		std::vector<std::filesystem::path> destinations;
+		std::vector<Snapshot> sourceState;
+		std::vector<Snapshot> destinationState;
+		std::filesystem::path parent;
+		std::optional<files::FileSnapshot> parentState;
+		bool direct{};
+	};
+}
+
+namespace iw::rename
+{
+	namespace
+	{
+		using PathSet = tasks::detail::PathSet;
+		using Reviewed = tasks::RenameReviewed;
+		using Snapshot = tasks::RenameReviewed::Snapshot;
 
 		std::filesystem::path canonical_parent(const std::filesystem::path& path)
 		{
@@ -299,7 +304,7 @@ namespace iw::rename
 		auto sources = std::vector<std::filesystem::path>{row.source};
 		sources.insert(sources.end(), row.sidecars.begin(), row.sidecars.end());
 		const auto destinations = bundle(row, row.destination);
-		const auto reviewed = std::static_pointer_cast<const Reviewed>(row.context);
+		const auto reviewed = tasks::row_context<Reviewed>(row.context);
 		std::vector<std::pair<std::filesystem::path, std::filesystem::path>> moved;
 		moved.reserve(sources.size());
 		try
@@ -528,7 +533,7 @@ namespace iw::rename
 
 		for (auto& row : plan.rows)
 		{
-			auto review = std::make_shared<Reviewed>(*std::static_pointer_cast<const Reviewed>(row.context));
+			auto review = std::make_shared<Reviewed>(*tasks::row_context<Reviewed>(row.context));
 			if (!row.destination.empty())
 			{
 				review->destinations = bundle(row, row.destination);
@@ -571,7 +576,7 @@ namespace iw::rename
 			return plan;
 		}
 		row.destination = row.source.parent_path() / filename;
-		auto review = std::make_shared<Reviewed>(*std::static_pointer_cast<const Reviewed>(row.context));
+		auto review = std::make_shared<Reviewed>(*tasks::row_context<Reviewed>(row.context));
 		review->destinations = bundle(row, row.destination);
 		review->destinationState.clear();
 		plan.blockReason.clear();
@@ -596,8 +601,7 @@ namespace iw::rename
 
 	tasks::RunOptions run_options(const tasks::TaskPlan& plan)
 	{
-		auto direct = plan.rows.size() == 1 ? std::static_pointer_cast<const Reviewed>(plan.rows.front().context)
-		                                    : nullptr;
+		auto direct = plan.rows.size() == 1 ? tasks::row_context<Reviewed>(plan.rows.front().context) : nullptr;
 		if (!direct || !direct->direct)
 		{
 			const auto copied = std::make_shared<std::vector<std::filesystem::path>>();
@@ -621,7 +625,7 @@ namespace iw::rename
 			};
 			options.revalidate = [sameParent](tasks::TaskRow& row)
 			{
-				const auto review = std::static_pointer_cast<const Reviewed>(row.context);
+				const auto review = tasks::row_context<Reviewed>(row.context);
 				if (review && !review->direct && !row.replace && !review->sources.empty() &&
 				    row.source == review->sources.front() && bundle(row, row.source) == review->sources &&
 				    bundle(row, row.destination) == review->destinations && sameParent(*review) &&
@@ -648,7 +652,7 @@ namespace iw::rename
 					row.state = tasks::RowState::failed;
 					return;
 				}
-				const auto review = std::static_pointer_cast<const Reviewed>(row.context);
+				const auto review = tasks::row_context<Reviewed>(row.context);
 				for (size_t index = 0; index < review->destinations.size(); ++index)
 				{
 					const auto target = Snapshot::read(review->destinations[index]);
@@ -695,7 +699,7 @@ namespace iw::rename
 		state->aborted = !plan.can_run();
 		for (const auto& row : plan.rows)
 		{
-			if (const auto review = std::static_pointer_cast<const Reviewed>(row.context))
+			if (const auto review = tasks::row_context<Reviewed>(row.context))
 				for (size_t index = 0; index < review->sources.size(); ++index)
 					state->originalState.emplace(review->sources[index].native(), review->sourceState[index]);
 			if (row.state != tasks::RowState::ready) continue;
@@ -724,7 +728,7 @@ namespace iw::rename
 				state->checked = true;
 				for (const auto& item : state->rows)
 				{
-					const auto reviewed = std::static_pointer_cast<const Reviewed>(item.context);
+					const auto reviewed = tasks::row_context<Reviewed>(item.context);
 					if (!reviewed || !paths::equal(reviewed->parent, canonical_parent(item.source)))
 					{
 						state->aborted = true;
@@ -748,7 +752,7 @@ namespace iw::rename
 				row.detail = L"Files or companions changed after Review. Analyze again.";
 				return false;
 			}
-			const auto reviewed = std::static_pointer_cast<const Reviewed>(row.context);
+			const auto reviewed = tasks::row_context<Reviewed>(row.context);
 			bool valid = reviewed && reviewed->direct && !row.replace && !reviewed->sources.empty() &&
 			             row.source == reviewed->sources.front() && bundle(row, row.source) == reviewed->sources &&
 			             bundle(row, row.destination) == reviewed->destinations &&
@@ -821,7 +825,7 @@ namespace iw::rename
 				if (owner == result.rows.end())
 					owner = std::ranges::find_if(result.rows, [&](const tasks::TaskRow& row)
 					{
-						const auto reviewed = std::static_pointer_cast<const Reviewed>(row.context);
+						const auto reviewed = tasks::row_context<Reviewed>(row.context);
 						return reviewed && std::ranges::any_of(reviewed->destinations, [&](const auto& path)
 						{ return paths::equal(path, recovery.original); });
 					});
@@ -842,7 +846,7 @@ namespace iw
 {
 	std::wstring TaskRename::template_text() const
 	{
-		if (templateInput_) return templateInput_->text();
+		if (const auto* const input = text_field(idTemplate)) return input->text();
 		const auto* control = panel_.find(idTemplate);
 		return control ? control->text : std::wstring{};
 	}
@@ -850,7 +854,7 @@ namespace iw
 	void TaskRename::set_template(const std::wstring& text)
 	{
 		if (auto* control = panel_.find(idTemplate)) control->text = text;
-		if (templateInput_) templateInput_->set_text(text);
+		if (auto* const input = text_field(idTemplate)) input->set_text(text);
 		controls_changed();
 	}
 
@@ -932,7 +936,7 @@ namespace iw
 		help.label = L"More about name templates";
 		panel_.add(std::move(help));
 
-		if (!startInput_ && frame_)
+		if (!text_field(idStart))
 		{
 			ui::TextField::Options options;
 			options.text = L"1";
@@ -942,9 +946,9 @@ namespace iw
 				if (auto* control = panel_.find(idStart)) control->text = value;
 				controls_changed();
 			};
-			startInput_ = add_text_field(idStart, std::move(options));
+			add_text_field(idStart, std::move(options));
 		}
-		if (!templateInput_ && frame_)
+		if (!text_field(idTemplate))
 		{
 			ui::TextField::Options options;
 			options.text = L"file-###";
@@ -954,30 +958,25 @@ namespace iw
 				if (auto* control = panel_.find(idTemplate)) control->text = value;
 				controls_changed();
 			};
-			templateInput_ = add_text_field(idTemplate, std::move(options));
-			if (templateInput_) templateInput_->show(true);
+			add_text_field(idTemplate, std::move(options)).show(true);
 		}
 	}
 
 	void TaskRename::show_templates()
 	{
 		const auto* control = panel_.find(idTemplate);
-		if (!control || !frame_ || !control->enabled || !panel_.interactive()) return;
-		const auto weak = weak_from_this();
+		if (!control || !control->enabled || !panel_.interactive()) return;
 		std::vector<::ui::command_ptr> rows;
 		for (const auto* suggestion : suggestions)
 		{
 			auto row = std::make_shared<::ui::command>();
 			row->text = desktop::utf8(suggestion);
-			row->invoke = [weak, value = std::wstring(suggestion)]
-			{
-				if (const auto self = std::static_pointer_cast<TaskRename>(weak.lock())) self->set_template(value);
-			};
+			row->invoke = scope().guard([this, value = std::wstring(suggestion)] { set_template(value); });
 			rows.push_back(std::move(row));
 		}
 		const auto button = control->valueHit;
-		const auto origin = frame_->client_to_screen({button.x, button.y});
-		frame_->track_menu({origin.x, origin.y, origin.x + button.width, origin.y + button.height}, rows);
+		const auto origin = pane_.frame().client_to_screen({button.x, button.y});
+		pane_.frame().track_menu({origin.x, origin.y, origin.x + button.width, origin.y + button.height}, rows);
 	}
 
 	void TaskRename::control_activated(ui::Control& control)
@@ -985,19 +984,19 @@ namespace iw
 		switch (control.id)
 		{
 			// clang-format off
-		case idTemplate: if (templateInput_) templateInput_->set_focus(); return;
-		case idStart: if (startInput_) startInput_->set_focus(); return;
+		case idTemplate: if (auto* const input = text_field(idTemplate)) input->set_focus(); return;
+		case idStart: if (auto* const input = text_field(idStart)) input->set_focus(); return;
 		// clang-format on
 		case idHelp:
 		{
 			ask(L"Build a name from text, numbers, and metadata",
-				L"Use # for a sequence number; ### pads it to at least three digits.\n\n"
-				L"{name} keeps the old name without its file extension. File extensions are kept automatically; "
-				L"a folder's dots remain part of its name.\n\n"
-				L"Date tokens: {created}, {year}, {month}, {day}, {time}.\n"
-				L"Other tokens: {folder}, {camera}, {iso}, {aperture}, {exposure}, {focal-length}.\n\n"
-				L"Missing metadata and unknown tokens expand to empty text. Always review the exact names before "
-				L"Create copies.",
+			    L"Use # for a sequence number; ### pads it to at least three digits.\n\n"
+			    L"{name} keeps the old name without its file extension. File extensions are kept automatically; "
+			    L"a folder's dots remain part of its name.\n\n"
+			    L"Date tokens: {created}, {year}, {month}, {day}, {time}.\n"
+			    L"Other tokens: {folder}, {camera}, {iso}, {aperture}, {exposure}, {focal-length}.\n\n"
+			    L"Missing metadata and unknown tokens expand to empty text. Always review the exact names before "
+			    L"Create copies.",
 			    {{1, L"OK"}}, 1, false);
 			return;
 		}
@@ -1008,15 +1007,16 @@ namespace iw
 
 	void TaskRename::layout_hosted_controls()
 	{
-		const auto layout = [this](const ui::TextFieldPtr& input, const int id)
+		const auto place = [this](const int id)
 		{
+			auto* const input = text_field(id);
 			if (!input) return;
-			const auto bounds = panel_.text_bounds(id);
-			const bool visible = bounds.width > 0 && bounds.height > 0 && panel_.interactive();
+			const auto area = panel_.text_bounds(id);
+			const bool visible = area.width > 0 && area.height > 0 && panel_.interactive();
 			input->show(visible);
 			if (visible)
 			{
-				input->set_bounds(bounds);
+				input->set_bounds(area);
 				if (id == idTemplate && templateNeedsFocus_)
 				{
 					input->set_focus();
@@ -1024,23 +1024,20 @@ namespace iw
 				}
 			}
 		};
-		layout(templateInput_, idTemplate);
-		layout(startInput_, idStart);
+		place(idTemplate);
+		place(idStart);
 	}
 
 	void TaskRename::release_hosted_controls()
 	{
-		for (auto* input : {&templateInput_, &startInput_})
-		{
-			remove_text_field(*input);
-			input->reset();
-		}
+		remove_text_field(idTemplate);
+		remove_text_field(idStart);
 	}
 
 	void TaskRename::work_state_changed(const bool busy)
 	{
-		if (templateInput_) templateInput_->show(!busy);
-		if (startInput_) startInput_->show(!busy);
+		for (const int id : {idTemplate, idStart})
+			if (auto* const input = text_field(id)) input->show(!busy);
 		if (!busy) layout_hosted_controls();
 	}
 
@@ -1085,7 +1082,8 @@ namespace iw
 		int start = 1;
 		if (const auto* control = panel_.find(idStart))
 		{
-			const auto text = startInput_ ? startInput_->text() : control->text;
+			const auto* const input = text_field(idStart);
+			const auto text = input ? input->text() : control->text;
 			start = text.empty() ? -1 : 0;
 			for (const auto digit : text)
 			{

@@ -304,7 +304,7 @@ namespace IW::legacy_detail
 		DWORD written{};
 		if (!destination->output->Write(destination->buffer, sizeof(destination->buffer), &written) ||
 			written != sizeof(destination->buffer))
-			return FALSE;
+			ERREXIT(info, JERR_FILE_WRITE);
 		init_destination(info);
 		return TRUE;
 	}
@@ -315,7 +315,9 @@ namespace IW::legacy_detail
 		const auto used = sizeof(destination->buffer) - destination->manager.free_in_buffer;
 		if (!used) return;
 		DWORD written{};
-		destination->output->Write(destination->buffer, static_cast<DWORD>(used), &written);
+		if (!destination->output->Write(destination->buffer, static_cast<DWORD>(used), &written) ||
+			written != static_cast<DWORD>(used))
+			ERREXIT(info, JERR_FILE_WRITE);
 	}
 }
 

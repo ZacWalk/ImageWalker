@@ -84,8 +84,12 @@ STDMETHODIMP CImageDataObject::GetData(FORMATETC* pformatetcIn, STGMEDIUM* pmedi
 				if ((pformatetcIn->tymed & TYMED_HGLOBAL) == 0)
 					return DV_E_TYMED;
 
+				HGLOBAL hDib = _image.CopyToHandle();
+				if (hDib == nullptr)
+					return E_OUTOFMEMORY;
+
 				pmedium->tymed = TYMED_HGLOBAL;
-				pmedium->hGlobal = _image.CopyToHandle();
+				pmedium->hGlobal = hDib;
 				pmedium->pUnkForRelease = nullptr;
 			}
 			else
@@ -94,6 +98,8 @@ STDMETHODIMP CImageDataObject::GetData(FORMATETC* pformatetcIn, STGMEDIUM* pmedi
 					return DV_E_TYMED;
 
 				CDCHandle mfdc = CreateMetaFile(nullptr);
+				if (mfdc.IsNull())
+					return E_OUTOFMEMORY;
 				const CRect rect = _image.GetBoundingRect();
 
 				//mfdc.SetMapMode(MM_ANISOTROPIC);
@@ -104,13 +110,17 @@ STDMETHODIMP CImageDataObject::GetData(FORMATETC* pformatetcIn, STGMEDIUM* pmedi
 				HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE | GMEM_SHARE, sizeof(METAFILEPICT));
 
 				if (hMem == nullptr)
+				{
+					DeleteMetaFile(CloseMetaFile(mfdc));
 					return E_OUTOFMEMORY;
+				}
 
 				auto lpMFP = static_cast<LPMETAFILEPICT>(GlobalLock(hMem));
 
 				if (lpMFP == nullptr)
 				{
 					GlobalFree(hMem);
+					DeleteMetaFile(CloseMetaFile(mfdc));
 					return E_OUTOFMEMORY;
 				}
 
@@ -178,7 +188,18 @@ STDMETHODIMP CImageDataObject::GetDataHere(FORMATETC* pformatetc, STGMEDIUM* pme
 
 STDMETHODIMP CImageDataObject::QueryGetData(FORMATETC* pformatetc)
 {
-	if (pformatetc->cfFormat == CF_DIB && m_bCachedItemImage)
+	if (pformatetc == nullptr)
+		return E_INVALIDARG;
+
+	if (m_bCachedItemImage || m_bHasImage)
+	{
+		if (pformatetc->cfFormat == CF_DIB && (pformatetc->tymed & TYMED_HGLOBAL))
+			return S_OK;
+		if (pformatetc->cfFormat == CF_METAFILEPICT && (pformatetc->tymed & TYMED_MFPICT))
+			return S_OK;
+	}
+
+	if (m_bSetForMove && pformatetc->cfFormat == cfPDE && (pformatetc->tymed & TYMED_HGLOBAL))
 	{
 		return S_OK;
 	}

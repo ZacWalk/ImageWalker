@@ -176,12 +176,20 @@ bool CToolJpeg::StartItem(IW::FolderItem* pItem, IStatus* pStatus)
 			return result != JpegTransformResult::Failed;
 		}
 
-		return streamIn.Close(pStatus) && streamOut.Close(pStatus);
+		const bool bClosedIn = streamIn.Close(pStatus);
+		const bool bClosedOut = streamOut.Close(pStatus);
+		if (!bClosedIn || !bClosedOut)
+		{
+			CString str;
+			str.Format(IDS_FAILEDTO_CREATE_FILE, static_cast<LPCTSTR>(path));
+			pStatus->SetError(str);
+		}
+		return true;
 	}
 	catch (const std::exception& error)
 	{
 		pStatus->SetError(CString(error.what()));
-		return false;
+		return true;
 	}
 }
 

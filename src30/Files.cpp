@@ -9,9 +9,15 @@
 #include "Paths.h"
 #include "Retro.h"
 #include "DiagnosticLog.h"
+#include "VerboseMetadata.h"
 #include "Work.h"
 #include <iw/imaging/Codec.h>
 #include <iw/imaging/detail/FileStream.h>
+#include <libfiles/decode.h>
+#include <libfiles/encode.h>
+#include <libfiles/icc.h>
+#include <libfiles/media.h>
+#include <libfiles/raw.h>
 #include <libfiles/reader.h>
 #include <libfiles/scan.h>
 
@@ -31,9 +37,17 @@ namespace iw::files
 {
 	namespace
 	{
+		bool is_modern_libfiles_image_extension(const std::wstring_view extension)
+		{
+			constexpr std::array modern{L".jxl", L".avif", L".heic", L".heif", L".hif"};
+			return std::ranges::any_of(modern, [extension](const wchar_t* e) { return paths::iequals(extension, e); });
+		}
+
 		ItemKind classify_extension(const std::wstring& extension)
 		{
-			if (imaging::supports_extension(extension) && !imaging::is_preview_only(extension)) return ItemKind::image;
+			if ((imaging::supports_extension(extension) && !imaging::is_preview_only(extension)) ||
+			    is_modern_libfiles_image_extension(extension) || is_raw_extension(extension))
+				return ItemKind::image;
 			constexpr std::array documents{L".doc", L".docx", L".pdf", L".ppt",  L".pptx",
 			                               L".rtf", L".txt",  L".xls", L".xlsx", L".csv"};
 			constexpr std::array videos{L".avi",  L".m4v", L".mkv",  L".mov", L".mp4", L".mpeg", L".mpg", L".wmv",
@@ -70,10 +84,56 @@ namespace iw::files
 		return showHidden.load(std::memory_order_relaxed);
 	}
 
+	bool is_raw_extension(const std::wstring_view extension)
+	{
+		constexpr std::array rawExtensions{L".dng", L".cr2", L".cr3", L".crw", L".nef", L".nrw", L".arw", L".sr2",
+		                                   L".srf", L".orf", L".ori", L".rw2", L".raf", L".pef", L".srw", L".3fr",
+		                                   L".fff", L".iiq", L".mrw", L".dcr", L".erf", L".mos", L".mdc"};
+		return std::ranges::any_of(rawExtensions,
+		                           [extension](const wchar_t* e) { return paths::iequals(extension, e); });
+	}
+
 	bool is_supported_image(const std::filesystem::path& path)
 	{
 		const auto extension = paths::lowercase_extension(path);
-		return imaging::supports_extension(extension) && !imaging::is_preview_only(extension);
+		return (imaging::supports_extension(extension) && !imaging::is_preview_only(extension)) ||
+		       is_modern_libfiles_image_extension(extension) || is_raw_extension(extension);
+	}
+
+	std::vector<ImageSaveFormat> writable_image_formats()
+	{
+		return {ImageSaveFormat::jpeg, ImageSaveFormat::png, ImageSaveFormat::webp, ImageSaveFormat::jxl,
+		        ImageSaveFormat::avif};
+	}
+
+	const wchar_t* image_save_format_name(const ImageSaveFormat format)
+	{
+		switch (format)
+		{
+		case ImageSaveFormat::png: return L"PNG";
+		case ImageSaveFormat::jpeg: return L"JPEG";
+		case ImageSaveFormat::bmp: return L"BMP";
+		case ImageSaveFormat::tiff: return L"TIFF";
+		case ImageSaveFormat::webp: return L"WebP";
+		case ImageSaveFormat::jxl: return L"JPEG XL";
+		case ImageSaveFormat::avif: return L"AVIF";
+		}
+		return L"PNG";
+	}
+
+	const wchar_t* image_save_extension(const ImageSaveFormat format)
+	{
+		switch (format)
+		{
+		case ImageSaveFormat::png: return L".png";
+		case ImageSaveFormat::jpeg: return L".jpg";
+		case ImageSaveFormat::bmp: return L".bmp";
+		case ImageSaveFormat::tiff: return L".tif";
+		case ImageSaveFormat::webp: return L".webp";
+		case ImageSaveFormat::jxl: return L".jxl";
+		case ImageSaveFormat::avif: return L".avif";
+		}
+		return L".png";
 	}
 
 	bool is_editable_image(const std::filesystem::path& path)
@@ -691,6 +751,8 @@ namespace iw::files
 		{
 			const auto make = wide(properties.camera_make);
 			const auto model = wide(properties.camera_model);
+			result.cameraMake = make;
+			result.cameraModel = model;
 			result.camera = make.empty() ? model : model.empty() ? make : make + L" " + model;
 			result.dateTaken = exif_text(properties.created);
 			result.taken = taken_seconds(properties.created);
@@ -703,22 +765,63 @@ namespace iw::files
 			if (properties.f_number > 0.0) result.aperture = std::format(L"f/{:.1f}", properties.f_number);
 			if (properties.iso_speed > 0) result.iso = std::format(L"ISO {}", properties.iso_speed);
 			if (properties.focal_length > 0.0) result.focalLength = std::format(L"{:.1f} mm", properties.focal_length);
+			if (properties.focal_length_35mm > 0)
+				result.focalLength35mm = std::format(L"{} mm", properties.focal_length_35mm);
+			if (properties.orientation) result.orientation = *properties.orientation;
+
 			result.title = wide(properties.title);
 			result.rating = properties.rating;
+			result.label = wide(properties.label);
 			result.lens = wide(properties.lens);
 			if (properties.location)
 			{
 				result.latitude = properties.location->latitude;
 				result.longitude = properties.location->longitude;
 			}
+			result.city = wide(properties.city);
+			result.state = wide(properties.state);
+			result.country = wide(properties.country);
+			result.place.clear();
 			for (const auto* part : {&properties.city, &properties.state, &properties.country})
 				if (!part->empty()) result.place += (result.place.empty() ? L"" : L", ") + wide(*part);
 			for (const auto& keyword : properties.keywords) result.keywords.push_back(wide(keyword));
+			for (const auto& person : properties.people)
+				if (!person.empty()) result.people.push_back(wide(person));
 			result.description = wide(properties.description);
+			result.synopsis = wide(properties.synopsis);
+			if (!properties.comments.empty()) result.comment = wide(properties.comments.front().text);
 			result.artist = wide(properties.artist);
+			result.albumArtist = wide(properties.album_artist);
 			result.album = wide(properties.album);
 			result.genre = wide(properties.genre);
+			result.composer = wide(properties.composer);
+			result.performer = wide(properties.performer);
+			result.publisher = wide(properties.publisher);
+			result.encoder = wide(properties.encoder);
+			result.show = wide(properties.show);
+			result.season = properties.season;
+			result.episode = properties.episode;
+			result.track = properties.track;
+			result.disc = properties.disc;
 			result.year = properties.year;
+			result.copyrightNotice = wide(properties.copyright);
+			for (const auto& creator : properties.creators)
+				if (!creator.empty())
+					result.copyrightCreator += (result.copyrightCreator.empty() ? L"" : L"; ") + wide(creator);
+			result.copyrightCredit = wide(properties.credit);
+			result.copyrightSource = wide(properties.source);
+			result.copyrightUrl = wide(properties.copyright_url);
+		}
+
+		std::wstring month_name(const int month, const bool shortForm)
+		{
+			static constexpr std::array full{L"January",   L"February", L"March",    L"April",
+			                                 L"May",       L"June",     L"July",     L"August",
+			                                 L"September", L"October",  L"November", L"December"};
+			static constexpr std::array abbr{L"Jan", L"Feb", L"Mar", L"Apr", L"May", L"Jun",
+			                                 L"Jul", L"Aug", L"Sep", L"Oct", L"Nov", L"Dec"};
+			if (month < 1 || month > 12) return {};
+			return shortForm ? abbr[static_cast<size_t>(month - 1)] : full[static_cast<size_t>(month - 1)];
 		}
 
 		std::wstring token_value(const std::wstring_view token, const Metadata& metadata,
@@ -728,18 +831,58 @@ namespace iw::files
 			{
 				return paths::iequals(token, name);
 			};
-			if (is(L"name")) return path.stem().wstring();
+			if (is(L"name") || is(L"file") || is(L"filename")) return path.stem().wstring();
 			if (is(L"ext")) return paths::lowercase_extension(path);
 			if (is(L"folder")) return path.parent_path().filename().wstring();
 			if (is(L"camera")) return metadata.camera;
+			if (is(L"camera.manufacturer")) return metadata.cameraMake;
+			if (is(L"lens")) return metadata.lens;
 			if (is(L"iso")) return metadata.iso;
 			if (is(L"aperture")) return metadata.aperture;
 			if (is(L"exposure")) return metadata.exposure;
 			if (is(L"focal-length")) return metadata.focalLength;
+			if (is(L"title")) return metadata.title;
+			if (is(L"rating")) return metadata.rating ? std::to_wstring(*metadata.rating) : std::wstring{};
+			if (is(L"label")) return metadata.label;
+			if (is(L"description")) return metadata.description;
+			if (is(L"comment")) return metadata.comment;
+			if (is(L"synopsis")) return metadata.synopsis;
+			if (is(L"place")) return metadata.city.empty() ? metadata.place : metadata.city;
+			if (is(L"state")) return metadata.state;
+			if (is(L"country")) return metadata.country;
+			if (is(L"tags"))
+			{
+				std::wstring joined;
+				for (const auto& kw : metadata.keywords) joined += (joined.empty() ? L"" : L" ") + kw;
+				return joined;
+			}
+			if (is(L"artist")) return metadata.albumArtist.empty() ? metadata.artist : metadata.albumArtist;
+			if (is(L"album.artist")) return metadata.albumArtist;
+			if (is(L"album")) return metadata.album;
+			if (is(L"genre")) return metadata.genre;
+			if (is(L"composer")) return metadata.composer;
+			if (is(L"performer")) return metadata.performer;
+			if (is(L"publisher")) return metadata.publisher;
+			if (is(L"encoder")) return metadata.encoder;
+			if (is(L"show")) return metadata.show;
+			if (is(L"season")) return metadata.season > 0 ? std::format(L"{:02}", metadata.season) : std::wstring{};
+			if (is(L"episode")) return metadata.episode > 0 ? std::format(L"{:02}", metadata.episode) : std::wstring{};
+			if (is(L"video.codec")) return metadata.videoCodec;
+			if (is(L"audio.codec")) return metadata.audioCodec;
+			if (is(L"pixel.format")) return metadata.pixelFormat;
+			if (is(L"bitrate"))
+				return metadata.bitrate > 0 ? wide(verbose::format_bitrate(metadata.bitrate)) : std::wstring{};
+			if (is(L"copyright.creator")) return metadata.copyrightCreator;
+			if (is(L"copyright.credit")) return metadata.copyrightCredit;
+			if (is(L"copyright.notice")) return metadata.copyrightNotice;
+			if (is(L"copyright.source")) return metadata.copyrightSource;
+			if (is(L"copyright.url")) return metadata.copyrightUrl;
 			if (!date.known) return {};
 			if (is(L"created")) return std::format(L"{:04}-{:02}-{:02}", date.year, date.month, date.day);
 			if (is(L"year")) return std::format(L"{:04}", date.year);
 			if (is(L"month")) return std::format(L"{:02}", date.month);
+			if (is(L"month.text")) return month_name(date.month, false);
+			if (is(L"month.short")) return month_name(date.month, true);
 			if (is(L"day")) return std::format(L"{:02}", date.day);
 			if (is(L"time")) return std::format(L"{:02}{:02}{:02}", date.hour, date.minute, date.second);
 			return {};
@@ -780,6 +923,109 @@ namespace iw::files
 		}
 		return result;
 	}
+	namespace
+	{
+		void apply_scanned_image_metadata(const libfiles::scan_result& scanned, Metadata& result)
+		{
+			imaging::detail::native_dimensions(scanned, result.width, result.height);
+			result.hdr = scanned.hdr;
+			result.gainMap = scanned.gain_map;
+			result.animated = scanned.animated;
+			result.bitDepth = scanned.picture.bit_depth;
+			result.pixelFormat = wide(scanned.pixel_format);
+			if (scanned.colour_transfer == 16) result.hdrTransfer = L"PQ";
+			else if (scanned.colour_transfer == 18) result.hdrTransfer = L"HLG";
+			if (scanned.orientation) result.orientation = *scanned.orientation;
+			if (scanned.metadata.icc.empty()) return;
+
+			if (const auto summary = libfiles::summarize_icc(scanned.metadata.icc))
+			{
+				if (!summary->name.empty()) result.colourProfile = wide(summary->name);
+				else if (summary->primaries != "custom") result.colourProfile = wide(summary->primaries);
+			}
+			if (scanned.hdr)
+			{
+				result.colourMapping = L"HDR";
+				return;
+			}
+			switch (libfiles::icc_srgb_mapping(scanned.metadata.icc))
+			{
+			case libfiles::srgb_mapping::mapped: result.colourMapping = L"mapped to sRGB"; break;
+			case libfiles::srgb_mapping::srgb: result.colourMapping = L"sRGB"; break;
+			case libfiles::srgb_mapping::unmapped:
+			default: result.colourMapping = L"unmapped"; break;
+			}
+		}
+
+		void apply_raw_metadata(const std::filesystem::path& path, Metadata& result)
+		{
+			const auto raw = libfiles::scan_raw(native_path(path), libfiles::scan_intent::index, nullptr);
+			if (!raw.success) return;
+
+			const bool swapped = raw.orientation >= 5 && raw.orientation <= 8;
+			result.width = static_cast<int>(swapped ? raw.height : raw.width);
+			result.height = static_cast<int>(swapped ? raw.width : raw.height);
+			result.orientation = raw.orientation;
+			result.pixelFormat = wide(raw.pixel_format);
+			if (!raw.camera_make.empty()) result.cameraMake = wide(raw.camera_make);
+			if (!raw.camera_model.empty()) result.cameraModel = wide(raw.camera_model);
+			result.camera = result.cameraMake.empty()    ? result.cameraModel
+			                : result.cameraModel.empty() ? result.cameraMake
+			                                             : result.cameraMake + L" " + result.cameraModel;
+			if (raw.iso_speed > 0) result.iso = std::format(L"ISO {}", raw.iso_speed);
+			if (raw.f_number > 0.0f) result.aperture = std::format(L"f/{:.1f}", raw.f_number);
+			if (raw.focal_length > 0.0f) result.focalLength = std::format(L"{:.1f} mm", raw.focal_length);
+			if (raw.exposure_time > 0.0f && raw.exposure_time < 1.0f)
+				result.exposure = std::format(L"1/{:.0f} s", 1.0 / raw.exposure_time);
+			else if (raw.exposure_time >= 1.0f) result.exposure = std::format(L"{:.1f} s", raw.exposure_time);
+			if (raw.gps)
+			{
+				result.latitude = raw.gps->latitude;
+				result.longitude = raw.gps->longitude;
+			}
+			if (!raw.xmp.empty()) add_properties(result, libfiles::properties_from_xmp(raw.xmp));
+		}
+
+		void apply_media_stream_metadata(const std::filesystem::path& path, Metadata& result)
+		{
+			const auto input = imaging::open_file_stream(path);
+			if (!input) return;
+			try
+			{
+				libfiles::reader reader(*input);
+				const auto media = libfiles::scan_media(reader);
+				if (!media.success) return;
+				if (media.bit_rate > 0) result.bitrate = static_cast<std::int64_t>(media.bit_rate);
+				for (const auto& s : media.streams)
+				{
+					if (s.kind == libfiles::media_stream_kind::video && result.videoCodec.empty())
+					{
+						result.videoCodec = wide(s.codec);
+						result.pixelFormat = wide(s.video.pixel_format());
+						result.bitDepth = s.video.bit_depth;
+						if (const auto hdrT = s.video.hdr_transfer(); !hdrT.empty())
+						{
+							result.hdr = true;
+							result.hdrTransfer = wide(std::string(hdrT));
+						}
+					}
+					else if (s.kind == libfiles::media_stream_kind::audio && result.audioCodec.empty())
+					{
+						result.audioCodec = wide(s.codec);
+						result.audioSampleRate = static_cast<int>(s.audio.sample_rate);
+						result.audioChannels = static_cast<int>(s.audio.channels);
+						if (s.audio.bits_per_sample > 0)
+							result.audioSampleType =
+								std::format(L"{}bit{}", s.audio.bits_per_sample, s.audio.float_samples ? L" float" : L"");
+					}
+				}
+			}
+			catch (...)
+			{
+			}
+		}
+	}
+
 	Metadata read_metadata(const std::filesystem::path& path)
 	{
 		Metadata result;
@@ -810,8 +1056,13 @@ namespace iw::files
 				const auto scanned = libfiles::scan(reader);
 				if (scanned.error_code != libfiles::error::unsupported)
 				{
-					imaging::detail::native_dimensions(scanned, result.width, result.height);
+					apply_scanned_image_metadata(scanned, result);
 					add_scan_properties(libfiles::read_properties(scanned));
+					return;
+				}
+				if (is_raw_extension(paths::lowercase_extension(path)))
+				{
+					apply_raw_metadata(path, result);
 					return;
 				}
 			}
@@ -829,7 +1080,11 @@ namespace iw::files
 			result.mediaError = info.error;
 			result.hasVideo = info.hasVideo;
 			result.hasAudio = info.hasAudio;
-			if (info.error.empty()) read_file_properties();
+			if (info.error.empty())
+			{
+				read_file_properties();
+				apply_media_stream_metadata(path, result);
+			}
 			// A tune's probe is of the stream its render makes, which says nothing of the tune.
 			if (retro::is_rendered(path)) retro::describe(path, result);
 			return result;
@@ -859,14 +1114,155 @@ namespace iw::files
 			height = info.height;
 			return true;
 		}
+		const auto ext = paths::lowercase_extension(path);
+		if (is_modern_libfiles_image_extension(ext))
+		{
+			if (const auto input = imaging::open_file_stream(path))
+			{
+				libfiles::reader reader(*input);
+				const auto scanned = libfiles::scan(reader);
+				if (scanned.success && scanned.width > 0 && scanned.height > 0)
+				{
+					const auto ori = scanned.container_transform ? std::uint16_t{1}
+					                                             : scanned.orientation.value_or(1);
+					const bool swapped = ori >= 5 && ori <= 8;
+					width = static_cast<int>(swapped ? scanned.height : scanned.width);
+					height = static_cast<int>(swapped ? scanned.width : scanned.height);
+					return true;
+				}
+			}
+		}
+		if (is_raw_extension(ext))
+		{
+			const auto raw = libfiles::scan_raw(native_path(path), libfiles::scan_intent::index, nullptr);
+			if (raw.success && raw.width > 0 && raw.height > 0)
+			{
+				const bool swapped = raw.orientation >= 5 && raw.orientation <= 8;
+				width = static_cast<int>(swapped ? raw.height : raw.width);
+				height = static_cast<int>(swapped ? raw.width : raw.height);
+				return true;
+			}
+		}
 		return imaging::read_dimensions(path, width, height);
 	}
 
 	namespace
 	{
+		class DecodedImageSink final : public libfiles::image_sink
+		{
+		public:
+			DecodedImage image;
+			bool hasAlpha = false;
+			std::stop_token stop;
+			static constexpr std::uint64_t maxPixels = 16000ull * 16000ull;
+
+			bool accept(const libfiles::frame_info& frame) override
+			{
+				if (stop.stop_requested()) return false;
+				return frame.width > 0 && frame.height > 0 &&
+				       static_cast<std::uint64_t>(frame.width) * frame.height <= maxPixels;
+			}
+
+			libfiles::pixel_buffer allocate(const libfiles::frame_info& frame) override
+			{
+				if (!accept(frame)) return {};
+				if (frame.format != libfiles::pixel_format::bgrx8 && frame.format != libfiles::pixel_format::bgra8)
+					return {};
+				image.width = static_cast<int>(frame.width);
+				image.height = static_cast<int>(frame.height);
+				image.originalWidth = static_cast<int>(frame.source_width ? frame.source_width : frame.width);
+				image.originalHeight = static_cast<int>(frame.source_height ? frame.source_height : frame.height);
+				image.pixels.resize(static_cast<size_t>(frame.width) * static_cast<size_t>(frame.height));
+				hasAlpha = frame.format == libfiles::pixel_format::bgra8;
+				return {reinterpret_cast<std::uint8_t*>(image.pixels.data()),
+				        static_cast<std::size_t>(frame.width) * sizeof(std::uint32_t)};
+			}
+
+			bool cancelled() override { return stop.stop_requested(); }
+		};
+
+		DecodedImage decode_libfiles_still(const std::filesystem::path& path, const int width, const int height,
+		                                   const bool thumbnail, const bool shown)
+		{
+			const auto stop = work::exit_token();
+			const auto ext = paths::lowercase_extension(path);
+
+			if (is_raw_extension(ext))
+			{
+				DecodedImageSink sink;
+				sink.stop = stop;
+				const auto raw = libfiles::load_raw(native_path(path), sink, thumbnail || width > 0);
+				if (!raw.success) return {};
+				if (!raw.jpeg.empty())
+				{
+					libfiles::memory_stream stream(raw.jpeg);
+					libfiles::reader reader(stream);
+					DecodedImageSink jpegSink;
+					jpegSink.stop = stop;
+					libfiles::decode_options options;
+					if (width > 0 && height > 0)
+					{
+						options.target_width = static_cast<std::uint32_t>(width);
+						options.target_height = static_cast<std::uint32_t>(height);
+						options.fit_within_target = true;
+					}
+					options.map_to_srgb = shown;
+					const auto decoded = libfiles::decode(reader, jpegSink, options);
+					if (!decoded.success || jpegSink.image.pixels.empty()) return {};
+					const auto ori = raw.orientation ? raw.orientation : decoded.frame.orientation;
+					if (ori > 1) orient_upright(jpegSink.image, ori);
+					return std::move(jpegSink.image);
+				}
+				if (!sink.image.pixels.empty())
+				{
+					if (!sink.hasAlpha)
+						for (auto& px : sink.image.pixels) px |= 0xFF000000u;
+					if (raw.orientation > 1) orient_upright(sink.image, raw.orientation);
+					return std::move(sink.image);
+				}
+				return {};
+			}
+
+			const auto input = imaging::open_file_stream(path);
+			if (!input) return {};
+			libfiles::reader reader(*input);
+			DecodedImageSink sink;
+			sink.stop = stop;
+			libfiles::decode_options options;
+			if (width > 0 && height > 0)
+			{
+				options.target_width = static_cast<std::uint32_t>(width);
+				options.target_height = static_cast<std::uint32_t>(height);
+				options.fit_within_target = true;
+			}
+			options.map_to_srgb = shown;
+			options.heif_thumbnail = thumbnail;
+			auto decoded = libfiles::decode(reader, sink, options);
+			if (!decoded.success && thumbnail)
+			{
+				// Fall back to primary image when no embedded HEIF thumbnail exists.
+				options.heif_thumbnail = false;
+				sink = {};
+				sink.stop = stop;
+				decoded = libfiles::decode(reader, sink, options);
+			}
+			if (!decoded.success || sink.image.pixels.empty()) return {};
+			if (!sink.hasAlpha)
+				for (auto& px : sink.image.pixels) px |= 0xFF000000u;
+			if (!decoded.frame.transformed && decoded.frame.orientation > 1)
+				orient_upright(sink.image, decoded.frame.orientation);
+			return std::move(sink.image);
+		}
+
 		DecodedImage decode_photo(const std::filesystem::path& path, const int width, const int height,
 		                          const bool thumbnail, const bool shown)
 		{
+			const auto ext = paths::lowercase_extension(path);
+			if (is_modern_libfiles_image_extension(ext) || is_raw_extension(ext))
+			{
+				auto modern = decode_libfiles_still(path, width, height, thumbnail, shown);
+				if (!modern.pixels.empty()) return modern;
+			}
 			imaging::DecodeOptions options;
 			options.maximumWidth = width;
 			options.maximumHeight = height;
@@ -918,6 +1314,8 @@ namespace iw::files
 				case ImageSaveFormat::tiff: return Format::tiff;
 				case ImageSaveFormat::bmp: return Format::bmp;
 				case ImageSaveFormat::webp: return Format::webp;
+				case ImageSaveFormat::jxl: return Format::jxl;
+				case ImageSaveFormat::avif: return Format::heif;
 				}
 				return Format::unknown;
 			}();
@@ -933,7 +1331,6 @@ namespace iw::files
 			}
 			const auto scan = libfiles::scan(reader);
 			if (!scan.success) return unreadable;
-			// WIC does not expose all animation frames, and Photo Edit encodes only eight-bit SDR pixels.
 			if (scan.animated)
 				return L"Saving over this image would discard its animation. Use Save as to keep the original.";
 			if (scan.hdr || scan.gain_map || scan.picture.bit_depth > 8)
@@ -944,6 +1341,115 @@ namespace iw::files
 			return unreadable;
 		}
 		return {};
+	}
+
+	namespace
+	{
+		bool has_transparent_pixels(const DecodedImage& image)
+		{
+			return std::ranges::any_of(image.pixels, [](const std::uint32_t px) { return (px >> 24) != 0xFFu; });
+		}
+
+		libfiles::metadata_blocks load_carry_metadata(const SaveOptions& options, const int width, const int height)
+		{
+			libfiles::metadata_blocks blocks;
+			if (options.carry == CarryMetadata::none || options.metadataSource.empty()) return blocks;
+			const auto input = imaging::open_file_stream(options.metadataSource);
+			if (!input) return blocks;
+			try
+			{
+				libfiles::reader reader(*input);
+				auto scanned = libfiles::scan(reader);
+				if (!scanned.success) return blocks;
+				if (!scanned.metadata.icc.empty() && libfiles::icc_declares_rgb(scanned.metadata.icc))
+					blocks.icc = std::move(scanned.metadata.icc);
+				if (options.carry == CarryMetadata::all)
+				{
+					blocks.exif = std::move(scanned.metadata.exif);
+					blocks.xmp = std::move(scanned.metadata.xmp);
+					blocks.iptc = std::move(scanned.metadata.iptc);
+					blocks.photoshop = std::move(scanned.metadata.photoshop);
+					if (!blocks.exif.empty())
+					{
+						using libfiles::exif_directory;
+						const libfiles::exif_number updates[] = {
+							{exif_directory::primary, 0x0112, 1},
+							{exif_directory::thumbnail, 0x0112, 1},
+							{exif_directory::exif, 0xa002, static_cast<std::uint32_t>(width)},
+							{exif_directory::exif, 0xa003, static_cast<std::uint32_t>(height)},
+							{exif_directory::interoperability, 0x1001, static_cast<std::uint32_t>(width)},
+							{exif_directory::interoperability, 0x1002, static_cast<std::uint32_t>(height)},
+						};
+						libfiles::set_exif_numbers(blocks.exif, updates);
+					}
+				}
+			}
+			catch (...)
+			{
+			}
+			return blocks;
+		}
+
+		bool encode_modern(const DecodedImage& image, const ImageSaveFormat format, const SaveOptions& options,
+		                   ::platform::atomic_file_writer& output)
+		{
+			if (image.width <= 0 || image.height <= 0 ||
+			    static_cast<std::uint64_t>(image.width) * static_cast<std::uint64_t>(image.height) >
+			        image.pixels.size())
+				return false;
+			libfiles::image_view view;
+			view.pixels = reinterpret_cast<const std::uint8_t*>(image.pixels.data());
+			view.width = static_cast<std::uint32_t>(image.width);
+			view.height = static_cast<std::uint32_t>(image.height);
+			view.stride = static_cast<std::size_t>(image.width) * sizeof(std::uint32_t);
+			view.format = has_transparent_pixels(image) ? libfiles::pixel_format::bgra8 : libfiles::pixel_format::bgrx8;
+			view.orientation = 1;
+
+			const auto blocks = load_carry_metadata(options, image.width, image.height);
+			libfiles::embedded_metadata meta(blocks);
+
+			const auto encoded = [&]() -> libfiles::result<libfiles::encoded>
+			{
+				if (format == ImageSaveFormat::jxl)
+				{
+					libfiles::jxl_options jxl;
+					jxl.quality = std::clamp(options.quality, 1, 100);
+					jxl.lossless = options.lossless;
+					return libfiles::encode_jxl(view, meta, jxl);
+				}
+				if (format == ImageSaveFormat::avif)
+				{
+					libfiles::avif_options avif;
+					avif.quality = std::clamp(options.quality, 1, 100);
+					avif.lossless = options.lossless;
+					return libfiles::encode_avif(view, meta, avif);
+				}
+				libfiles::webp_options webp;
+				webp.quality = std::clamp(options.quality, 1, 100);
+				webp.lossless = options.lossless;
+				webp.exact = options.lossless;
+				return libfiles::encode_webp(view, meta, webp);
+			}();
+			if (!encoded)
+			{
+				diagnostics::write(desktop::wide(std::string(encoded.message())) + L"\n");
+				return false;
+			}
+			return output.write(encoded->data).success();
+		}
+
+		imaging::ImageSaveFormat to_imaging_format(const ImageSaveFormat format)
+		{
+			switch (format)
+			{
+			case ImageSaveFormat::png: return imaging::ImageSaveFormat::png;
+			case ImageSaveFormat::jpeg: return imaging::ImageSaveFormat::jpeg;
+			case ImageSaveFormat::bmp: return imaging::ImageSaveFormat::bmp;
+			case ImageSaveFormat::tiff: return imaging::ImageSaveFormat::tiff;
+			case ImageSaveFormat::webp:
+			default: return imaging::ImageSaveFormat::webp;
+			}
+		}
 	}
 
 	bool save_image(const DecodedImage& image, const std::filesystem::path& path, ImageSaveFormat format,
@@ -957,7 +1463,12 @@ namespace iw::files
 		bool encoded = true;
 		const auto error = publish(path, commit, [&](::platform::atomic_file_writer& output)
 		{
-			const auto result = imaging::encode(image, format, options,
+			if (format == ImageSaveFormat::jxl || format == ImageSaveFormat::avif || format == ImageSaveFormat::webp)
+			{
+				encoded = encode_modern(image, format, options, output);
+				return encoded;
+			}
+			const auto result = imaging::encode(image, to_imaging_format(format), options,
 			                                    [&output](const auto bytes) { return output.write(bytes).success(); });
 			for (const auto& warning : result.warnings) diagnostics::write(warning);
 			if (!result) diagnostics::write(result.message);
@@ -967,6 +1478,103 @@ namespace iw::files
 		if (error && encoded && error != std::errc::file_exists && error != std::errc::operation_canceled)
 			diagnostics::write(std::format(L"Could not save an image (error {}).\n", error.value()));
 		return !error;
+	}
+
+	bool rotate_image_file(const std::filesystem::path& path, const bool clockwise, const bool keepBackup,
+	                       std::wstring* errorOut)
+	{
+		const auto fail = [&](std::wstring message)
+		{
+			if (errorOut) *errorOut = std::move(message);
+			return false;
+		};
+		const auto snapshot = snapshot_file(path);
+		if (!snapshot || !snapshot->exists || snapshot->directory || snapshot->readOnly || snapshot->reparse)
+			return fail(L"This file cannot be rotated in place.");
+
+		const auto ext = paths::lowercase_extension(path);
+		// Try lossless DCT turn for JPEG first.
+		if (paths::iequals(ext, L".jpg") || paths::iequals(ext, L".jpeg"))
+		{
+			std::ifstream file(native_path(path), std::ios::binary);
+			if (!file) return fail(L"The file could not be read.");
+			const std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(file)), {});
+			file.close();
+			libfiles::jpeg_transformer transformer;
+			libfiles::jpeg_encoder encoder;
+			libfiles::jpeg_transform_options options;
+			options.transform = clockwise ? libfiles::jpeg_transform::rotate90 : libfiles::jpeg_transform::rotate270;
+			options.policy = libfiles::jpeg_transform_policy::perfect;
+			const auto turned = transformer.transform(bytes, encoder, options);
+			if (!turned.data.empty())
+			{
+				::platform::atomic_file_writer_options commit;
+				if (keepBackup)
+				{
+					if (commit_options(*snapshot, {}, commit)) return fail(L"Cannot replace this file.");
+				}
+				else
+				{
+					commit.commit = ::platform::atomic_commit::replace;
+					commit.expected_destination = reviewed_attributes(*snapshot);
+				}
+				const auto err = publish(path, commit, [&](::platform::atomic_file_writer& out)
+				{ return out.write(turned.data).success(); });
+				if (err) return fail(L"Could not write the rotated JPEG.");
+				return true;
+			}
+		}
+
+		std::optional<ImageSaveFormat> fmt;
+		if (paths::iequals(ext, L".jpg") || paths::iequals(ext, L".jpeg")) fmt = ImageSaveFormat::jpeg;
+		else if (paths::iequals(ext, L".png")) fmt = ImageSaveFormat::png;
+		else if (paths::iequals(ext, L".webp")) fmt = ImageSaveFormat::webp;
+		else if (paths::iequals(ext, L".jxl")) fmt = ImageSaveFormat::jxl;
+		else if (paths::iequals(ext, L".avif")) fmt = ImageSaveFormat::avif;
+		if (!fmt) return fail(L"This file format cannot be rotated in place.");
+
+		if (const auto blocked = in_place_edit_block_reason(path, *fmt); !blocked.empty()) return fail(blocked);
+
+		auto image = load_image(path);
+		if (image.width <= 0 || image.height <= 0) return fail(L"Could not decode the photo to rotate it.");
+		DecodedImage rotated;
+		rotated.width = rotated.originalWidth = image.height;
+		rotated.height = rotated.originalHeight = image.width;
+		rotated.pixels.resize(image.pixels.size());
+		for (int y = 0; y < image.height; ++y)
+		{
+			for (int x = 0; x < image.width; ++x)
+			{
+				const int dx = clockwise ? (image.height - 1 - y) : y;
+				const int dy = clockwise ? x : (image.width - 1 - x);
+				rotated.pixels[static_cast<size_t>(dy) * rotated.width + dx] =
+					image.pixels[static_cast<size_t>(y) * image.width + x];
+			}
+		}
+		SaveOptions options;
+		options.quality = 90;
+		options.metadataSource = path;
+		options.carry = CarryMetadata::all;
+		if (!save_image(rotated, path, *fmt, options, true, {}, snapshot))
+			return fail(L"Could not save the rotated photo.");
+		return true;
+	}
+
+	std::uint32_t file_crc32c(const std::filesystem::path& path, const std::stop_token& stop)
+	{
+		std::ifstream file(native_path(path), std::ios::binary);
+		if (!file) return 0;
+		std::array<std::uint8_t, 65536> buffer{};
+		std::uint32_t crc = 0;
+		while (file)
+		{
+			if (stop.stop_requested()) return 0;
+			file.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(buffer.size()));
+			const auto count = static_cast<size_t>(file.gcount());
+			if (count == 0) break;
+			crc = ::core::crc32c(crc, buffer.data(), count);
+		}
+		return crc;
 	}
 
 	std::error_code write_staged_file(const std::filesystem::path& path, const FileSnapshot& expected,
@@ -1012,14 +1620,6 @@ namespace iw::files
 		std::wstring result;
 		for (const auto byte : bytes) result += std::format(L"{:02x}", byte);
 		return result;
-	}
-
-	std::filesystem::path unique_temp_folder(const std::wstring_view name)
-	{
-		const auto folder = ::platform::to_stream_path(::platform::temp_folder());
-		const auto suffix = unique_suffix();
-		if (folder.empty() || suffix.empty()) return {};
-		return folder / std::format(L"{}-{}", name, suffix);
 	}
 
 	DecodedImage embedded_bitmap(const std::string_view name, bool* hasAlpha)

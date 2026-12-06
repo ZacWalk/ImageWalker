@@ -118,12 +118,25 @@ namespace IW
 			GetSystemTime(&st);
 			SystemTimeToFileTime( &st, &_ft );
 
-			ULARGE_INTEGER *puli = (ULARGE_INTEGER*)&_ft;
+			ULARGE_INTEGER uli;
+			uli.LowPart = _ft.dwLowDateTime;
+			uli.HighPart = _ft.dwHighDateTime;
 
-			const ULONGLONG n100Nanoseconds = 10000000;
-			const ULONGLONG nDays = n * 24 * 60 * 60;
+			const ULONGLONG n100Nanoseconds = 10000000ULL;
+			const ULONGLONG nDayTicks = n100Nanoseconds * 24ULL * 60ULL * 60ULL;
+			if (n >= 0)
+			{
+				const ULONGLONG delta = static_cast<ULONGLONG>(n) * nDayTicks;
+				uli.QuadPart = (uli.QuadPart > delta) ? (uli.QuadPart - delta) : 0ULL;
+			}
+			else
+			{
+				const ULONGLONG delta = static_cast<ULONGLONG>(-static_cast<LONGLONG>(n)) * nDayTicks;
+				uli.QuadPart += delta;
+			}
 
-			puli->QuadPart -= n100Nanoseconds * nDays;
+			_ft.dwLowDateTime = uli.LowPart;
+			_ft.dwHighDateTime = uli.HighPart;
 		}
 
 		int GetYear() const
@@ -141,12 +154,14 @@ namespace IW
 		CString GetDateFormat(LCID locale = LOCALE_USER_DEFAULT, bool bShortDate = true) const
 		{
 			const int nBufferSize = 128;
-			TCHAR sz[nBufferSize];
-			SYSTEMTIME st;
+			TCHAR sz[nBufferSize] = {};
+			SYSTEMTIME st = {};
 			DWORD dwFlags = bShortDate ? DATE_SHORTDATE : DATE_LONGDATE;
 
-			::FileTimeToSystemTime( &_ft, &st );
-			::GetDateFormat(locale, dwFlags, &st, NULL, sz, nBufferSize );
+			if (!::FileTimeToSystemTime(&_ft, &st))
+				return CString();
+			if (::GetDateFormat(locale, dwFlags, &st, NULL, sz, nBufferSize) == 0)
+				return CString();
 
 			return sz;
 		}
@@ -154,10 +169,11 @@ namespace IW
 		CString GetTimeFormat(LCID locale = LOCALE_USER_DEFAULT) const
 		{
 			const int nBufferSize = 128;
-			TCHAR sz[nBufferSize];
+			TCHAR sz[nBufferSize] = {};
 
 			SYSTEMTIME st = ToSystemTime();
-			::GetTimeFormat(locale, 0, &st, NULL, sz, nBufferSize );
+			if (::GetTimeFormat(locale, 0, &st, NULL, sz, nBufferSize) == 0)
+				return CString();
 			return sz;
 		}
 

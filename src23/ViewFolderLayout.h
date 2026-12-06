@@ -929,7 +929,7 @@ public:
 		CRect rectMarkerText(rectThumb);
 		rectMarkerText.DeflateRect(THUMB_PADDING, THUMB_PADDING);		
 
-		if (attributes.HasAttribute())
+		if (App.Settings.m_bShowMarkers && attributes.HasAttribute())
 		{
 			const IW::Style::Text::Style markersTextStyle = IW::Style::Text::Normal;
 			const CString strMarkers = attributes.ToString();

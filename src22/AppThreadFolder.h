@@ -164,7 +164,7 @@ private:
 	IW::FolderPtr _pendingSearchFolder;
 	UINT_PTR _searchGeneration = 0;
 
-	int _timeLastStatus;
+	DWORD _timeLastStatus;
 	std::atomic_bool _bAbort;
 
 	void FinishSearch(UINT_PTR generation)
@@ -366,13 +366,13 @@ public:
 
 					pFolder->LoadJobEnd(job, pItem);
 
-					int t = GetTickCount();
+					const DWORD t = GetTickCount();
 
 					// May fire status update if it is time
 					// 2 times a second?
-					if (_timeLastStatus < t)
+					if (static_cast<DWORD>(t - _timeLastStatus) >= statusUpdateTicks)
 					{
-						_timeLastStatus = t + statusUpdateTicks;
+						_timeLastStatus = t;
 						_pCoupling->SignalThumbnailing();
 					}
 				}
@@ -453,20 +453,20 @@ public:
 				IW::FolderItemPtr pThumb = new IW::RefObj<IW::FolderItem>;
 
 				if (!pThumb->Init(pShellFolder, pItem, pItemGap))
-					return false;
+					continue;
 
 				if (spec.DoMatch(pThumb, pLoader))
 				{
 					if (!PublishSearchResult(generation, pFolder, pThumb))
 						return true;
 
-					int t = GetTickCount();
+					const DWORD t = GetTickCount();
 
 					// May fire status update if it is time
 					// 2 times a second?
-					if (_timeLastStatus < t)
+					if (static_cast<DWORD>(t - _timeLastStatus) >= statusUpdateTicks)
 					{
-						_timeLastStatus = t + statusUpdateTicks;
+						_timeLastStatus = t;
 						_pCoupling->SignalSearching(generation);
 					}
 				}			

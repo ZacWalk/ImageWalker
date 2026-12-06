@@ -130,52 +130,61 @@ namespace iw::media
 		bool chooseSubtitles{};
 	};
 
-	class Player
+	class Player final
 	{
 	public:
-		virtual ~Player() = default;
-		virtual void open(const std::filesystem::path& path, bool autoplay = true) = 0;
-		virtual void open(const std::filesystem::path& path, const OpenOptions& options) = 0;
-		virtual void play() = 0;
-		virtual void pause() = 0;
-		virtual void stop() = 0;
+		struct Impl;
+		explicit Player(std::unique_ptr<Impl> state) noexcept;
+		~Player();
+
+		Player(const Player&) = delete;
+		Player& operator=(const Player&) = delete;
+
+		void open(const std::filesystem::path& path, bool autoplay = true);
+		void open(const std::filesystem::path& path, const OpenOptions& options);
+		void play();
+		void pause();
+		void stop();
 		// A seek, found exactly; scrubbing, the frames a drag passes as fast as they come, silently, until a seek that
 		// is not ends the drag.
-		virtual void seek(std::int64_t ticks, bool scrubbing = false) = 0;
+		void seek(std::int64_t ticks, bool scrubbing = false);
 		// From 0, silent, to loudestVolume.
-		virtual void volume(float value) = 0;
-		virtual void mute(bool muted) = 0;
+		void volume(float value);
+		void mute(bool muted);
 		// The audio output to play through: an id platform::list_audio_playback_devices gives, or none for the system's
 		// default. Sound that plays moves to it from where it is.
-		virtual void audio_output(const std::string& id) = 0;
-		virtual void turn(int clockwiseQuarterTurns) = 0;
+		void audio_output(const std::string& id);
+		void turn(int clockwiseQuarterTurns);
 		// Plays another of the file's streams from where playback is; a subtitle index of -1 shows none, and one from
 		// subtitleFileIndex the subtitle file offered under it.
-		virtual void select_stream(StreamKind kind, int index) = 0;
-		virtual void close() = 0;
+		void select_stream(StreamKind kind, int index);
+		void close();
 		// Where the video is drawn in the owner's frame, fitted inside and letterboxed.
-		virtual void bounds(app::recti bounds) = 0;
-		virtual app::recti bounds() const = 0;
+		void bounds(app::recti bounds);
+		app::recti bounds() const;
 		// What draws the video: the owner's pane lays it out at bounds, draws it over its own drawing while it shows,
 		// and offers it among its elements.
-		virtual const ::ui::element_ptr& element() const = 0;
-		virtual const PlaybackStatus& status() const = 0;
+		::ui::element* element() const;
+		const PlaybackStatus& status() const;
 		// The video frame shown now; null before the first, and for sound alone.
-		virtual ::core::const_surface_ptr picture() const = 0;
+		::core::const_surface_ptr picture() const;
 		// Told each picture as it is shown, turned as it is drawn: for another screen that shows the video too.
-		virtual void set_picture_handler(std::function<void(const ::core::const_surface_ptr&)> handler) = 0;
+		void set_picture_handler(std::function<void(const ::core::const_surface_ptr&)> handler);
 		// The subtitle on show now - each line on show, where more than one is - or nothing.
-		virtual std::wstring subtitle() const = 0;
-		virtual const std::filesystem::path& path() const = 0;
+		std::wstring subtitle() const;
+		const std::filesystem::path& path() const;
 		// Where playback is now by the clock the pictures and the sound keep: finer than status's, which is reported a
 		// few times a second.
-		virtual std::int64_t now() const = 0;
+		std::int64_t now() const;
 		// The bars of the sound as it is heard, which the player feeds as it plays: the same through its life.
-		virtual const std::shared_ptr<AudioScope>& scope() const = 0;
+		const std::shared_ptr<AudioScope>& scope() const;
+
+	private:
+		std::unique_ptr<Impl> impl_;
 	};
 
 	using StatusHandler = std::function<void(const PlaybackStatus&)>;
-	// Status changes reach changed on the UI thread. A parent libdesktop does not draw - a test's - leaves the
-	// video undrawn but decoded.
-	std::unique_ptr<Player> create_player(const ::ui::frame_ptr& frame, StatusHandler changed);
+	// Status changes reach changed on the UI thread. The video is drawn in frame, its owner's, which outlives it; a
+	// frame libdesktop does not draw - a test's - leaves the video undrawn but decoded.
+	std::unique_ptr<Player> create_player(::ui::frame& frame, StatusHandler changed);
 }

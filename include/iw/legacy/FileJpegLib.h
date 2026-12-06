@@ -32,7 +32,7 @@ EXTERN(void) jcopy_block_row(JBLOCKROW input_row, JBLOCKROW output_row, JDIMENSI
 #undef ERREXITS
 #define ERREXITS(cinfo,code,str)  \
 	((cinfo)->err->msg_code = (code), \
-	strncpy_s((cinfo)->err->msg_parm.s, JMSG_STR_PARM_MAX, (str), JMSG_STR_PARM_MAX), \
+	strncpy_s((cinfo)->err->msg_parm.s, JMSG_STR_PARM_MAX, (str), _TRUNCATE), \
 	(*(cinfo)->err->error_exit) ((j_common_ptr) (cinfo)))
 
 

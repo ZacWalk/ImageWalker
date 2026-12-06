@@ -448,6 +448,13 @@ LRESULT CMainFrame::OnCreate(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/
 	_state.Folder.RefreshDelegates.Bind(this, &CMainFrame::OnTreeFolderRefresh);
 
 	SetView(&_viewNormal);
+	switch (_mode)
+	{
+	case Mode::Folders: _modeBar.SetMode(ID_VIEW_FOLDERS); break;
+	case Mode::Search: _modeBar.SetMode(ID_VIEW_SEARCHADVANCED); break;
+	case Mode::Metadata: _modeBar.SetMode(ID_VIEW_DESCRIPTION); break;
+	default: _modeBar.SetMode(ID_VIEW_NORMAL); break;
+	}
 
 	// Start timer for animation
 	_nTimerID = SetTimer(0, 1000 / 20);
@@ -584,7 +591,11 @@ void CMainFrame::SaveToRegistry()
 	IW::MemZero(&wp, sizeof(WINDOWPLACEMENT));
 	wp.length = sizeof(WINDOWPLACEMENT);
 
-	if (GetWindowPlacement(&wp))
+	if (IsFullScreen() && _wpBeforeFullScreen.length == sizeof(WINDOWPLACEMENT))
+	{
+		App.Settings.Placement = _wpBeforeFullScreen;
+	}
+	else if (GetWindowPlacement(&wp))
 	{
 		App.Settings.Placement = wp;
 	}

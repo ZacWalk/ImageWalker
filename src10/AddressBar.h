@@ -1,6 +1,7 @@
 #pragma once
 
 #include "shell.h"
+#include <filesystem>
 #include <vector>
 
 class CAddressBar : public CWindow
@@ -124,8 +125,13 @@ public:
 		CText folder;
 		if (::PathIsRelativeA(text) && current.GetPath(folder))
 		{
-			char combined[MAX_PATH]{};
-			if (::PathCombineA(combined, folder, text) && open(combined)) return true;
+			const auto wideFolder = WideText(folder);
+			const auto wideRel = WideText(text);
+			if (!wideFolder.empty() && !wideRel.empty())
+			{
+				const auto combined = NarrowText((std::filesystem::path(wideFolder) / wideRel).lexically_normal().c_str());
+				if (!combined.IsEmpty() && open(combined)) return true;
+			}
 		}
 		if (!open(text)) ::MessageBeep(MB_OK);
 		return true;

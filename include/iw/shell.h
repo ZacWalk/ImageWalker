@@ -470,9 +470,30 @@ namespace IW
 			DWORD dwCount = 1024;
 			BYTE buffer[1024];
 
-			if (pArchive->Read(szValueName, buffer, dwCount) && dwCount)
+			if (pArchive->Read(szValueName, buffer, dwCount) && dwCount >= sizeof(USHORT))
 			{
+				// Validate the SHITEMID chain before handing raw bytes to Shell APIs.
+				DWORD offset = 0;
+				bool valid = false;
+				while (offset + sizeof(USHORT) <= dwCount)
+				{
+					USHORT cb = 0;
+					memcpy(&cb, buffer + offset, sizeof(cb));
+					if (cb == 0)
+					{
+						valid = true;
+						break;
+					}
+					if (cb < sizeof(USHORT) || cb > dwCount - offset)
+						break;
+					offset += cb;
+				}
+				if (!valid)
+					return false;
+
 				Attach(Create(dwCount));
+				if (m_pItem == nullptr)
+					return false;
 				memcpy(m_pItem, buffer, dwCount);
 				return true;
 			}
@@ -709,12 +730,18 @@ namespace IW
 		// 2.2 spelling.
 		inline HRESULT GetDisplayNameOf(LPTSTR pszBuf, UINT cchBuf, LPCITEMIDLIST pItem, unsigned long uFlags) const
 		{
+			if (pszBuf == nullptr || cchBuf == 0)
+				return E_INVALIDARG;
 			pszBuf[0] = 0;
 			STRRET strReturn;
 			HRESULT hr = p->GetDisplayNameOf(pItem, uFlags, &strReturn);
 
 			if (SUCCEEDED(hr))
-				_tcscpy_s(pszBuf, cchBuf, ConvertStrRetToString(strReturn, pItem));
+			{
+				const ::CString str = ConvertStrRetToString(strReturn, pItem);
+				if (_tcsncpy_s(pszBuf, cchBuf, str, _TRUNCATE) == STRUNCATE)
+					return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
+			}
 
 			return hr;
 		}
@@ -759,11 +786,13 @@ namespace IW
 		// IW::Folder::GetFolderPath tests.
 		static HRESULT ConvertStrRetToBuffer(STRRET* pstr, LPCITEMIDLIST pidl, LPTSTR pszBuf, UINT cchBuf)
 		{
+			if (pszBuf == nullptr || cchBuf == 0)
+				return E_INVALIDARG;
 			if (pstr->uType != STRRET_WSTR && pstr->uType != STRRET_OFFSET && pstr->uType != STRRET_CSTR)
 				return E_FAIL;
 
-			_tcscpy_s(pszBuf, cchBuf, ConvertStrRetToString(*pstr, pidl));
-			return S_OK;
+			const ::CString str = ConvertStrRetToString(*pstr, pidl);
+			return _tcsncpy_s(pszBuf, cchBuf, str, _TRUNCATE) == STRUNCATE ? HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) : S_OK;
 		}
 
 		HRESULT ResolveLink(LPCITEMIDLIST pItemIn, CShellItem& itemOut) const
@@ -802,7 +831,7 @@ namespace IW
 						CComQIPtr<IPersistFile> ppf(psl);
 
 						if (ppf != 0)
-							hr = ppf->Load(CT2OLE(strFileName), STGM_WRITE);
+							hr = ppf->Load(CT2OLE(strFileName), STGM_READ);
 					}
 				}
 
@@ -811,8 +840,10 @@ namespace IW
 					LPITEMIDLIST pidl = 0;
 					hr = psl->GetIDList(&pidl);
 
-					if (SUCCEEDED(hr))
+					if (SUCCEEDED(hr) && pidl != nullptr)
 						itemOut.Attach(pidl);
+					else if (SUCCEEDED(hr))
+						hr = E_FAIL;
 				}
 			}
 
@@ -1024,6 +1055,7 @@ namespace IW
 		}
 		else
 		{
+			Release();
 			hr = pFolder->BindToObject(item, NULL, IID_IShellFolder, (LPVOID*)GetPtr());
 		}
 
@@ -1126,8 +1158,11 @@ namespace IW
 
 			if (SUCCEEDED(hr))
 			{
-				_tcscat_s(pszBuf, cchBuf, _T("\\"));
+				if (_tcsncat_s(pszBuf, cchBuf, _T("\\"), _TRUNCATE) == STRUNCATE)
+					return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
 				size_t n = _tcsclen(pszBuf);
+				if (n >= cchBuf)
+					return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
 
 				CShellItem itemRest(CShellItem::Next(m_pItem));
 				hr = itemRest.BuildDisplayNameOf(pszBuf + n, static_cast<UINT>(cchBuf - n), pFolderLocal);

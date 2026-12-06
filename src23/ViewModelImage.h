@@ -726,6 +726,119 @@ public:
 		  return bRet;
 	  }
 
+	  bool SaveEditedImage(IW::Image &image, const CString &strSourcePath,
+	                       const std::optional<IW::EditFileStamp> &sourceStamp, bool bSaveAs)
+	  {
+		  StopLoading();
+
+		  CString strTargetPath = strSourcePath;
+		  CString strKey = image.GetLoaderName();
+		  bool inPlace = !bSaveAs;
+
+		  if (inPlace)
+		  {
+			  if (strKey.IsEmpty())
+			  {
+				  IW::CMessageBoxIndirect mb;
+				  if (IDOK != mb.Show(IDS_INVALIDSAVEFORMAT, MB_ICONQUESTION | MB_OKCANCEL | MB_HELP))
+					  return false;
+				  inPlace = false;
+			  }
+			  else if (!sourceStamp)
+			  {
+				  IW::CMessageBoxIndirect mb;
+				  mb.Show(_T("The original cannot be verified. Use Save As to keep it unchanged."));
+				  return false;
+			  }
+		  }
+
+		  if (!inPlace)
+		  {
+			  CImageFileDialog dlg(_loaders, FALSE, NULL, strSourcePath, OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR);
+			  dlg.SetDefaults(image);
+			  if (dlg.DoModal() != IDOK)
+				  return false;
+
+			  if (IW::Path::FileExists(dlg.m_ofn.lpstrFile))
+			  {
+				  IW::CMessageBoxIndirect mb;
+				  mb.Show(_T("Save As does not replace existing files. Choose a new filename."));
+				  return false;
+			  }
+
+			  strTargetPath = dlg.m_ofn.lpstrFile;
+			  strKey = dlg.GetLoaderType();
+		  }
+
+		  if (!IW::CFilePath::CheckFileName(strTargetPath))
+		  {
+			  CString str;
+			  str.Format(IDS_INVALID_FILE, static_cast<LPCTSTR>(strTargetPath));
+			  IW::CMessageBoxIndirect mb;
+			  mb.Show(str);
+			  return false;
+		  }
+
+		  const IW::ImageLoaderInfoPtr pFactory = _loaders.Find(strKey);
+		  if (pFactory == nullptr)
+		  {
+			  CString str;
+			  str.Format(IDS_INVALID_FILE, static_cast<LPCTSTR>(strTargetPath));
+			  IW::CMessageBoxIndirect mb;
+			  mb.Show(str);
+			  return false;
+		  }
+
+		  const bool bHasMetaData = image.HasMetaData(IW::MetaDataTypes::PROFILE_EXIF) ||
+			  image.HasMetaData(IW::MetaDataTypes::PROFILE_IPTC) ||
+			  image.HasMetaData(IW::MetaDataTypes::PROFILE_XMP);
+		  const bool bSupportMetaData = (pFactory->GetFlags() & IW::ImageLoaderFlags::METADATA) != 0;
+
+		  IW::CMessageBoxIndirect mb;
+		  if (bHasMetaData && !bSupportMetaData &&
+			  IDOK != mb.Show(IDS_DOESNOT_SUPPORT_METADATA, MB_ICONQUESTION | MB_OKCANCEL | MB_HELP))
+			  return false;
+
+		  IW::CFileWriteStatus status;
+		  IW::CFileTemp f;
+		  const bool opened = inPlace ? sourceStamp && f.OpenForReplace(strTargetPath, *sourceStamp)
+		                              : f.OpenForWrite(strTargetPath, true);
+		  CLoadAny loader(_loaders);
+		  const bool saved = opened &&
+			  loader.Write(strKey, &f, image, App.Settings.Codec, &status) &&
+			  f.Close(&status);
+
+		  if (!saved)
+		  {
+			  if (!status.error.IsEmpty())
+				  mb.Show(status.error);
+			  else
+				  mb.Show(_T("The photo could not be saved. Check the destination or try Save As with a new filename."));
+			  return false;
+		  }
+
+		  const auto committed = f.CommittedStamp();
+		  image.SetLoaderName(strKey);
+		  if (IsImageReady() && strSourcePath.CompareNoCase(GetImageFileName()) == 0 && sourceStamp == _loadedStamp)
+		  {
+			  SetImageWithHistory(image, _T("Edit"));
+			  _loadedStamp = committed;
+			  _bDirty = false;
+			  for (int i = 0; i < _arUndo.GetSize(); ++i)
+				  _arUndo[i]->MarkDirty();
+			  _savedKey = strKey;
+			  UpdateFileInfo(strTargetPath);
+			  UpdateStatusText();
+		  }
+		  else
+		  {
+			  SetImage(image, strTargetPath, committed);
+			  _savedKey = strKey;
+			  UpdateStatusText();
+		  }
+		  return true;
+	  }
+
 	  bool SaveAs()
 	  {
 		  if (!IsImageReady())

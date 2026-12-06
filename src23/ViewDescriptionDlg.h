@@ -439,13 +439,15 @@ public:
 		if (IDC_PREVIEW == nIDCtl)
 		{
 			CRect r(lpDrawItemStruct->rcItem);
-			CSize size(_image.GetBoundingRect().Size());
-
 			::FillRect(lpDrawItemStruct->hDC, &r, (HBRUSH)LongToPtr(COLOR_3DFACE + 1));
 
-			CRect r2(r.CenterPoint() - CSize(size.cx / 2, size.cy / 2), size);	
-			IW::Page page = _image.GetFirstPage();
-			IW::CRender::DrawToDC(lpDrawItemStruct->hDC, page, r2);
+			if (!_image.IsEmpty())
+			{
+				CSize size(_image.GetBoundingRect().Size());
+				CRect r2(r.CenterPoint() - CSize(size.cx / 2, size.cy / 2), size);	
+				IW::Page page = _image.GetFirstPage();
+				IW::CRender::DrawToDC(lpDrawItemStruct->hDC, page, r2);
+			}
 		}
 
 		return 0;

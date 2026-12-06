@@ -42,7 +42,9 @@ public:
 	// Anything that positions a thumbnail must ask this, not _sizeRowsColumns.
 	CSize GridSize() const
 	{
-		return m_bPrintOnePerPage ? CSize(1, 1) : _sizeRowsColumns;
+		return m_bPrintOnePerPage
+			? CSize(1, 1)
+			: CSize(IW::Max(1L, _sizeRowsColumns.cx), IW::Max(1L, _sizeRowsColumns.cy));
 	}
 
 	bool DrawImage(CDCHandle dc, CPoint point, IW::Image &image, IW::Folder *pFolder, IW::FolderItem *pItem);

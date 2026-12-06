@@ -6,7 +6,7 @@ ImageWalker is a Windows image browser and viewer by
 [Zac Walker](https://rethinkify.com/). This repository builds five of its
 releases as standalone 32-bit and 64-bit Windows applications: four preserved
 releases, first published between 1998 and 2006, and ImageWalker 3.0, which
-also builds for 64-bit Linux.
+also builds for 64-bit Linux and macOS.
 
 | Directory | Application | Year | New in this release |
 |---|---|---:|---|
@@ -33,18 +33,20 @@ screen or feature limit. ImageWalker 3.0 and the Legacy Collection of 1.0 to 2.3
 each come as a setup and a portable ZIP of both architectures, from
 [imagewalker.com](https://imagewalker.com/) or
 [GitHub Releases](https://github.com/ZacWalk/imagewalker/releases); see
-[build.md](docs/build.md#releases) for packaging and Windows requirements. For
-help or to report a bug, use
+[deployment.md](docs/deployment.md) for releases, installs and Windows
+requirements. ImageWalker 3.0 also has an amd64 Debian package on GitHub.
+For help or to report a bug, use
 [GitHub Issues](https://github.com/ZacWalk/imagewalker/issues).
 
 ## Screenshots
 
-The [ImageWalker website](https://imagewalker.com/#screenshots-heading) uses the
-same Flickr gallery captures. Click an image to view it at full size.
+Click an image to view it at full size.
 
 ### ImageWalker 3.0
 
-[![ImageWalker 3.0 browsing a sample gallery with a photo preview and its properties](docs/screenshots/imagewalker-3.0.png)](docs/screenshots/imagewalker-3.0.png)
+[![ImageWalker 3.0 browsing Apollo photographs with the Blue Marble preview and its properties](docs/screenshots/imagewalker-3.0.png)](docs/screenshots/imagewalker-3.0.png)
+
+Apollo photography: [NASA Image and Video Library](https://images.nasa.gov/).
 
 ### Preserved releases
 
@@ -58,15 +60,14 @@ same Flickr gallery captures. Click an image to view it at full size.
 
 ## Build
 
-PowerShell 7.4+, Git, Visual Studio 2026 with C++ and ATL, CMake 3.28+, Ninja
-and Python 3.9+. The vendored [dd](https://github.com/ZacWalk/dd) driver runs
+Git, Visual Studio 2026 with C++ and ATL, CMake 3.28+, Ninja
+and Python 3.9+. `dd.ps1` (Windows PowerShell 5.1 and PowerShell 7+) runs
 CMake, and ImageWalker's CMake recipes fetch and build the libraries it links.
 
 ```powershell
-.\dd.ps1 build [debug|release|both]
+.\dd.ps1 build                 # Debug and Release
 .\dd.ps1 run iw30
-.\dd.ps1 test
-.\dd.ps1 test --label headless # all five releases and shared checks, no visible UI
+.\dd.ps1 test -L headless      # all five releases and shared checks, no visible UI
 ```
 
 The targets are `iw10`, `iw20`, `iw22`, `iw23` and `iw30`. Executables, and the
@@ -77,11 +78,12 @@ setup, tests, help and dependencies, and how to
 [build 1.0 on its own](docs/build.md#sdk-only-imagewalker-10) with the Windows
 SDK and libfiles, without ATL or WTL.
 
-On Linux, GCC 13+ builds ImageWalker 3.0 with CMake's presets
-([build.md](docs/build.md#linux)):
+On Linux (GCC 13+) and macOS (Xcode Command Line Tools), build ImageWalker 3.0
+with `./dd` or CMake's presets (`linux-release`, `macos-release`;
+[build.md](docs/build.md#linux)):
 
 ```bash
-cmake --preset linux-release && cmake --build --preset linux-release && ctest --preset linux-release
+cmake --preset linux-release && cmake --build --preset linux-release && ctest --preset linux-release   # or macos-release
 ```
 
 ## Documents
@@ -93,6 +95,7 @@ cmake --preset linux-release && cmake --build --preset linux-release && ctest --
 | [versions.md](docs/versions.md) | About boxes, theme songs and shortcuts that tell the releases apart |
 | [features.md](docs/features.md) | What each release offers |
 | [workflows-3.0.md](docs/workflows-3.0.md) | ImageWalker 3.0 file workflows |
+| [mcp.md](docs/mcp.md) | Registering and driving ImageWalker 3.0 as an MCP server |
 | [known-issues.md](docs/known-issues.md) | Limitations and workarounds |
 
 ### Development
@@ -100,6 +103,7 @@ cmake --preset linux-release && cmake --build --preset linux-release && ctest --
 | Document | Subject |
 |---|---|
 | [build.md](docs/build.md) | Toolchain, build, tests, help and dependencies |
+| [deployment.md](docs/deployment.md) | Packaging, signing, publishing, imagewalker.com and how installs update |
 | [layout.md](docs/layout.md) | Where things live and who owns them |
 | [imaging.md](docs/imaging.md) | Shared imaging architecture, adapters and validation |
 | [app-rules.md](docs/app-rules.md) | Rules for all five applications |

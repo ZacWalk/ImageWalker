@@ -1,0 +1,33 @@
+{
+  "tools": {
+    "folders": [
+      "/Applications",
+      "/System/Applications",
+      "/opt/homebrew/bin",
+      "/usr/local/bin"
+    ],
+    "apps": [
+      {
+        "exe": "Preview.app",
+        "invoke": "open -a Preview {item-path}",
+        "extensions": "jpg,jpeg,png,tif,tiff,bmp,webp,avif,heic,heif,pdf",
+        "group": "photo",
+        "text": "Preview"
+      },
+      {
+        "exe": "GIMP.app",
+        "invoke": "open -a GIMP {item-path}",
+        "extensions": "jpg,jpeg,png,tif,tiff,bmp,webp,avif",
+        "group": "photo",
+        "text": "GIMP"
+      },
+      {
+        "exe": "VLC.app",
+        "invoke": "open -a VLC {item-path}",
+        "extensions": "mp4,mkv,mov,avi,webm,mp3,flac,ogg",
+        "group": "video",
+        "text": "VLC"
+      }
+    ]
+  }
+}

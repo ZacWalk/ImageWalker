@@ -277,7 +277,7 @@ void IW::CRender::DrawLine(int x1, int y1, int x2, int y2, COLORREF clr, int nWi
 void IW::CRender::DrawIcon(HICON hIcon, int x, int y, int cx, int cy)
 {
 	CDCRender dc(*this);
-	DrawIconEx(dc, x, y, hIcon, cy, cx, 0, nullptr, DI_NORMAL);
+	DrawIconEx(dc, x, y, hIcon, cx, cy, 0, nullptr, DI_NORMAL);
 }
 
 void IW::CRender::DrawImageList(HIMAGELIST hImageList, int nItem, int x, int y, int cx, int cy)
@@ -358,7 +358,7 @@ void IW::CRender::DrawToDC(HDC hdc, const Page& page, const CRect& rectDstIn)
 		if (render.Create(hdc, rDst))
 		{
 			render.Fill(page.GetBackGround());
-			render.DrawImage(page, rDst);
+			render.DrawImage(page, rectDstIn);
 			render.Flip();
 		}
 	}

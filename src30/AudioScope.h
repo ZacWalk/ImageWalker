@@ -8,9 +8,10 @@
 
 #include "Media.h"
 
+#include <libdesktop/ui/audio_spectrum.h>
+
 #include <array>
 #include <cstdint>
-#include <deque>
 #include <mutex>
 #include <span>
 #include <vector>
@@ -20,7 +21,8 @@ namespace iw::media
 	class AudioScope
 	{
 	public:
-		static constexpr int bars = 64;
+		static constexpr int bars = ::ui::audio_spectrum::bar_count;
+		static constexpr size_t window = ::ui::audio_spectrum::fft_size;
 		// Each channel's bars, the left's then the right's, from silence at 0 to loud at 1.
 		using Levels = std::array<std::array<float, bars>, 2>;
 
@@ -34,28 +36,19 @@ namespace iw::media
 		Levels levels() const;
 		// Whether every bar has fallen to nothing.
 		bool at_rest() const;
+		// Populates a libdesktop vertex buffer with Diffractor's exact 64-bar spectrum geometry.
+		void render(const render::vertices_ptr& verts, core::recti rect, core::pointi offset, float alpha) const;
 
 		// The bars one window of a channel's samples measures, as Diffractor measures them: test seam.
 		static std::array<float, bars> measure(std::span<const float> window);
-		static constexpr size_t window = 512;
 
 	private:
-		struct Frame
-		{
-			std::int64_t time{};
-			Levels levels{};
-		};
-
 		mutable std::mutex mutex_;
-		std::vector<float> left_;
-		std::vector<float> right_;
-		// When the first of the samples waiting for a window is heard, and how many a second are heard.
+		std::vector<float> pending_;
 		std::int64_t pendingTime_{};
 		std::uint32_t rate_{};
-		std::deque<Frame> frames_;
-		// The frame heard last and when, which the bars rise and fall towards, and the bars as they show.
-		Levels heard_{};
-		std::int64_t heardAt_{};
-		Levels shown_{};
+		std::int64_t lastFedEnd_{};
+		bool hasFed_{};
+		::ui::audio_spectrum spectrum_;
 	};
 }

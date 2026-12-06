@@ -28,7 +28,7 @@
         "${workspaceFolder}/src30",
         "${workspaceFolder}/include"
     ],
-    "C_Cpp.default.cppStandard": "c++20",
+    "C_Cpp.default.cppStandard": "c++23",
     "C_Cpp.default.cStandard": "c17",
     "chat.tools.terminal.autoApprove": {
         ".\\dd.ps1": true

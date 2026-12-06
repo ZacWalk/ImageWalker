@@ -147,8 +147,12 @@ namespace IW
 
 			sfi.szDisplayName[_countof(sfi.szDisplayName) - 1] = 0;
 
-			return m_wndAddress.InsertItem(nPos, sfi.szDisplayName, sfi.iIcon, sfi.iIcon,
-			                               nIndent, (LPARAM)new CShellItem(item));
+			CShellItem* pItem = new CShellItem(item);
+			const int nIndex = m_wndAddress.InsertItem(nPos, sfi.szDisplayName, sfi.iIcon, sfi.iIcon,
+			                                           nIndent, (LPARAM)pItem);
+			if (nIndex < 0)
+				delete pItem;
+			return nIndex;
 		}
 
 		void AddressInsertKnownFolder(int nCsidl)

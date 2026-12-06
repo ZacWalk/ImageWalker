@@ -21,8 +21,9 @@ namespace iw
 			idDestination = 1,
 			idJpeg,
 			idPng,
-			idTiff,
 			idWebp,
+			idJxl,
+			idAvif,
 			idFormatDivider,
 			idLimit,
 			idLimitValue,
@@ -31,15 +32,34 @@ namespace iw
 			// The collision choice takes the three ids after its question.
 			idOptionsDivider = idCollision + 4,
 			idQuality,
+			idJpegNote,
+			idPngNote,
 			idWebpQuality,
-			idLossless
+			idWebpLossless,
+			idWebpNote,
+			idJxlQuality,
+			idJxlLossless,
+			idJxlNote,
+			idAvifQuality,
+			idAvifLossless,
+			idAvifNote
 		};
 
 		constexpr int formatGroup = 1;
 
 		bool is_webp(const files::ImageSaveFormat format)
 		{
-			return paths::iequals(files::image_save_extension(format), L".webp");
+			return format == files::ImageSaveFormat::webp;
+		}
+
+		bool is_jxl(const files::ImageSaveFormat format)
+		{
+			return format == files::ImageSaveFormat::jxl;
+		}
+
+		bool is_avif(const files::ImageSaveFormat format)
+		{
+			return format == files::ImageSaveFormat::avif;
 		}
 	}
 	app::sizei limited_output_size(const int width, const int height, const int limit)
@@ -126,8 +146,9 @@ namespace iw
 		};
 		if (hasFormat(files::ImageSaveFormat::jpeg)) format(idJpeg, L"JPEG - Best compression for photos");
 		if (hasFormat(files::ImageSaveFormat::png)) format(idPng, L"PNG - Best for non photos");
-		if (hasFormat(files::ImageSaveFormat::tiff)) format(idTiff, L"TIFF - Best for archiving");
-		if (std::ranges::any_of(formats_, is_webp)) format(idWebp, L"WEBP - Best for the web");
+		if (hasFormat(files::ImageSaveFormat::webp)) format(idWebp, L"WEBP - Best for the web");
+		if (hasFormat(files::ImageSaveFormat::jxl)) format(idJxl, L"JPEG XL - Smallest files for photos");
+		if (hasFormat(files::ImageSaveFormat::avif)) format(idAvif, L"AVIF - Small files, widely supported");
 		divider(idFormatDivider);
 
 		ui::Control limit;
@@ -156,12 +177,28 @@ namespace iw
 		add_collision_controls(idCollision, changed);
 
 		// The chosen format's own options follow, as Diffractor's do, and only its own.
+		const auto store = ::platform::settings();
+		const auto addNote = [&](const int id, const wchar_t* text, const bool visible)
+		{
+			ui::Control note;
+			note.id = id;
+			note.kind = ui::ControlKind::label;
+			note.label = text;
+			note.visible = visible;
+			panel_.add(std::move(note));
+		};
 		const auto* jpegChoice = panel_.find(idJpeg);
+		const auto* pngChoice = panel_.find(idPng);
 		const auto* webpChoice = panel_.find(idWebp);
+		const auto* jxlChoice = panel_.find(idJxl);
+		const auto* avifChoice = panel_.find(idAvif);
 		const bool jpegChosen = jpegChoice && jpegChoice->checked;
+		const bool pngChosen = pngChoice && pngChoice->checked;
 		const bool webpChosen = webpChoice && webpChoice->checked;
+		const bool jxlChosen = jxlChoice && jxlChoice->checked;
+		const bool avifChosen = avifChoice && avifChoice->checked;
 		divider(idOptionsDivider);
-		panel_.set_visible(idOptionsDivider, jpegChosen || webpChosen);
+		panel_.set_visible(idOptionsDivider, true);
 		if (jpegChoice)
 		{
 			ui::Control quality;
@@ -171,35 +208,58 @@ namespace iw
 			quality.suffix = L"%";
 			quality.minimum = 1;
 			quality.maximum = 100;
-			quality.value = 85;
+			quality.value = std::clamp(store->get("Convert", "JpegQuality", 85), 1, 100);
 			quality.changed = redraw;
 			quality.visible = jpegChosen;
 			panel_.add(std::move(quality));
+			addNote(idJpegNote, L"HDR photos are written in standard range; gain maps are not copied.", jpegChosen);
 		}
-		if (webpChoice)
+		if (pngChoice)
 		{
+			addNote(idPngNote, L"HDR photos are written in standard range; gain maps are left out.", pngChosen);
+		}
+		const auto addLossyLossless = [&](const bool present, const bool chosen, const int qualityId,
+		                                  const wchar_t* qualityLabel, const int losslessId, const int noteId,
+		                                  const wchar_t* noteText, const char* qualityKey, const char* losslessKey,
+		                                  const int defaultQuality)
+		{
+			if (!present) return;
+			const int initialQuality = std::clamp(store->get("Convert", qualityKey, defaultQuality), 1, 100);
+			const bool initialLossless = store->get("Convert", losslessKey, false);
 			ui::Control quality;
-			quality.id = idWebpQuality;
+			quality.id = qualityId;
 			quality.kind = ui::ControlKind::slider;
-			quality.label = L"WebP quality";
+			quality.label = qualityLabel;
 			quality.suffix = L"%";
 			quality.minimum = 1;
 			quality.maximum = 100;
-			quality.value = 85;
+			quality.value = initialQuality;
 			quality.changed = redraw;
-			quality.visible = webpChosen;
+			quality.visible = chosen;
+			quality.enabled = !initialLossless;
 			panel_.add(std::move(quality));
 
 			ui::Control lossless;
-			lossless.id = idLossless;
+			lossless.id = losslessId;
 			lossless.kind = ui::ControlKind::checkBox;
 			lossless.label = L"Lossless compression";
+			lossless.checked = initialLossless;
 			lossless.changed = redraw;
-			lossless.visible = webpChosen;
+			lossless.visible = chosen;
 			panel_.add(std::move(lossless));
-		}
+			addNote(noteId, noteText, chosen);
+		};
+		addLossyLossless(webpChoice != nullptr, webpChosen, idWebpQuality, L"WebP quality", idWebpLossless, idWebpNote,
+		                 L"HDR photos, and those with a gain map, are written in standard range.", "WebpQuality",
+		                 "WebpLossless", 85);
+		addLossyLossless(jxlChoice != nullptr, jxlChosen, idJxlQuality, L"JPEG XL quality", idJxlLossless, idJxlNote,
+		                 L"HDR photos are written in standard range; gain maps are left out.", "JxlQuality",
+		                 "JxlLossless", 85);
+		addLossyLossless(avifChoice != nullptr, avifChosen, idAvifQuality, L"AVIF quality", idAvifLossless, idAvifNote,
+		                 L"AVIF outputs are written as standard-range copies, keeping originals intact.", "AvifQuality",
+		                 "AvifLossless", 80);
 
-		if (!limitInput_ && frame_)
+		if (!text_field(idLimitValue))
 		{
 			ui::TextField::Options options;
 			options.text = L"1920";
@@ -209,7 +269,7 @@ namespace iw
 				if (auto* control = panel_.find(idLimitValue)) control->text = text;
 				refresh_changes();
 			};
-			limitInput_ = add_text_field(idLimitValue, std::move(options));
+			add_text_field(idLimitValue, std::move(options));
 		}
 	}
 
@@ -226,26 +286,36 @@ namespace iw
 			settings.format = files::ImageSaveFormat::jpeg;
 		else if (const auto* png = panel_.find(idPng); png && png->checked)
 			settings.format = files::ImageSaveFormat::png;
-		else if (const auto* tiff = panel_.find(idTiff); tiff && tiff->checked)
-			settings.format = files::ImageSaveFormat::tiff;
 		else if (const auto* webp = panel_.find(idWebp); webp && webp->checked)
-		{
-			const auto format = std::ranges::find_if(formats_, is_webp);
-			if (format != formats_.end()) settings.format = *format;
-		}
+			settings.format = files::ImageSaveFormat::webp;
+		else if (const auto* jxl = panel_.find(idJxl); jxl && jxl->checked)
+			settings.format = files::ImageSaveFormat::jxl;
+		else if (const auto* avif = panel_.find(idAvif); avif && avif->checked)
+			settings.format = files::ImageSaveFormat::avif;
 		else if (!formats_.empty()) settings.format = formats_.front();
 		if (const auto* quality = panel_.find(idQuality)) settings.quality = quality->value;
 		if (is_webp(settings.format))
 		{
 			if (const auto* quality = panel_.find(idWebpQuality)) settings.quality = quality->value;
-			if (const auto* lossless = panel_.find(idLossless)) settings.lossless = lossless->checked;
+			if (const auto* lossless = panel_.find(idWebpLossless)) settings.lossless = lossless->checked;
+		}
+		else if (is_jxl(settings.format))
+		{
+			if (const auto* quality = panel_.find(idJxlQuality)) settings.quality = quality->value;
+			if (const auto* lossless = panel_.find(idJxlLossless)) settings.lossless = lossless->checked;
+		}
+		else if (is_avif(settings.format))
+		{
+			if (const auto* quality = panel_.find(idAvifQuality)) settings.quality = quality->value;
+			if (const auto* lossless = panel_.find(idAvifLossless)) settings.lossless = lossless->checked;
 		}
 		if (const auto* limit = panel_.find(idLimit); limit && limit->checked)
 		{
 			settings.limitEnabled = true;
 			if (const auto* value = panel_.find(idLimitValue))
 			{
-				const auto text = limitInput_ ? limitInput_->text() : value->text;
+				const auto* const input = text_field(idLimitValue);
+				const auto text = input ? input->text() : value->text;
 				settings.maximumDimension = 0;
 				for (const auto digit : text)
 				{
@@ -278,13 +348,35 @@ namespace iw
 	{
 		const auto settings = read_settings();
 		const bool jpeg = settings.format == files::ImageSaveFormat::jpeg;
+		const bool png = settings.format == files::ImageSaveFormat::png;
 		const bool webp = is_webp(settings.format);
+		const bool jxl = is_jxl(settings.format);
+		const bool avif = is_avif(settings.format);
 		panel_.set_visible(idQuality, jpeg);
+		panel_.set_visible(idJpegNote, jpeg);
+		panel_.set_visible(idPngNote, png);
 		panel_.set_visible(idWebpQuality, webp);
-		panel_.set_visible(idLossless, webp);
-		panel_.set_visible(idOptionsDivider, (jpeg && panel_.find(idQuality)) || (webp && panel_.find(idWebpQuality)));
+		panel_.set_visible(idWebpLossless, webp);
+		panel_.set_visible(idWebpNote, webp);
+		panel_.set_visible(idJxlQuality, jxl);
+		panel_.set_visible(idJxlLossless, jxl);
+		panel_.set_visible(idJxlNote, jxl);
+		panel_.set_visible(idAvifQuality, avif);
+		panel_.set_visible(idAvifLossless, avif);
+		panel_.set_visible(idAvifNote, avif);
+		panel_.set_visible(idOptionsDivider, jpeg || png || webp || jxl || avif);
 		panel_.set_enabled(idWebpQuality, webp && !settings.lossless);
+		panel_.set_enabled(idJxlQuality, jxl && !settings.lossless);
+		panel_.set_enabled(idAvifQuality, avif && !settings.lossless);
 		panel_.set_enabled(idLimitValue, settings.limitEnabled);
+		const auto store = ::platform::settings();
+		if (const auto* q = panel_.find(idQuality)) store->write("Convert", "JpegQuality", q->value);
+		if (const auto* q = panel_.find(idWebpQuality)) store->write("Convert", "WebpQuality", q->value);
+		if (const auto* l = panel_.find(idWebpLossless)) store->write("Convert", "WebpLossless", l->checked);
+		if (const auto* q = panel_.find(idJxlQuality)) store->write("Convert", "JxlQuality", q->value);
+		if (const auto* l = panel_.find(idJxlLossless)) store->write("Convert", "JxlLossless", l->checked);
+		if (const auto* q = panel_.find(idAvifQuality)) store->write("Convert", "AvifQuality", q->value);
+		if (const auto* l = panel_.find(idAvifLossless)) store->write("Convert", "AvifLossless", l->checked);
 		refresh_commands();
 		invalidate();
 	}
@@ -308,9 +400,9 @@ namespace iw
 
 	void TaskConvert::control_activated(ui::Control& control)
 	{
-		if (control.id == idLimitValue && limitInput_ && control.enabled)
+		if (auto* const input = text_field(idLimitValue); control.id == idLimitValue && input && control.enabled)
 		{
-			limitInput_->set_focus();
+			input->set_focus();
 			return;
 		}
 		TaskView::control_activated(control);
@@ -318,16 +410,23 @@ namespace iw
 
 	void TaskConvert::layout_hosted_controls()
 	{
-		if (!limitInput_) return;
+		auto* const input = text_field(idLimitValue);
+		if (!input) return;
 		const auto bounds = panel_.text_bounds(idLimitValue);
 		const bool visible = bounds.width > 0 && bounds.height > 0 && panel_.interactive() &&
 		                     read_settings().limitEnabled;
-		limitInput_->show(visible);
-		if (visible) limitInput_->set_bounds(bounds);
+		input->show(visible);
+		if (visible) input->set_bounds(bounds);
 	}
+
+	void TaskConvert::release_hosted_controls()
+	{
+		remove_text_field(idLimitValue);
+	}
+
 	void TaskConvert::work_state_changed(const bool busy)
 	{
-		if (limitInput_ && busy) limitInput_->show(false);
+		if (auto* const input = text_field(idLimitValue); input && busy) input->show(false);
 		if (!busy) layout_hosted_controls();
 	}
 
@@ -337,19 +436,24 @@ namespace iw
 	}
 }
 
+namespace iw::tasks
+{
+	struct ConvertReviewed
+	{
+		int width{};
+		int height{};
+		std::filesystem::path parent;
+		files::FileSnapshot source{};
+		bool sourceKnown{};
+		std::optional<files::FileSnapshot> destination;
+	};
+}
+
 namespace iw::convert
 {
 	namespace
 	{
-		struct Reviewed
-		{
-			int width{};
-			int height{};
-			std::filesystem::path parent;
-			files::FileSnapshot source{};
-			bool sourceKnown{};
-			std::optional<files::FileSnapshot> destination;
-		};
+		using Reviewed = tasks::ConvertReviewed;
 
 		bool file_information(const std::filesystem::path& path, files::FileSnapshot& snapshot)
 		{
@@ -399,7 +503,7 @@ namespace iw::convert
 	std::wstring describe_changes(const tasks::TaskRow& row, const Settings& settings)
 	{
 		if (row.state == tasks::RowState::blocked || row.state == tasks::RowState::skipped) return row.change;
-		const auto reviewed = std::static_pointer_cast<const Reviewed>(row.context);
+		const auto reviewed = tasks::row_context<Reviewed>(row.context);
 		const auto extension = files::image_save_extension(settings.format);
 		auto result = std::format(L"Converted to {}", extension);
 		if (reviewed && reviewed->width > 0 && reviewed->height > 0)
@@ -409,7 +513,7 @@ namespace iw::convert
 			result = std::format(L"{} x {} {}", size.width, size.height, extension);
 		}
 		if (settings.format == files::ImageSaveFormat::jpeg) result += std::format(L", quality {}%", settings.quality);
-		if (is_webp(settings.format))
+		if (is_webp(settings.format) || is_jxl(settings.format) || is_avif(settings.format))
 			result += settings.lossless ? L", lossless" : std::format(L", quality {}%", settings.quality);
 		if (row.replace) result += L" - Replace";
 		else if (row.change.starts_with(L"Renamed")) result += L" - " + row.change;
@@ -485,7 +589,7 @@ namespace iw::convert
 		for (auto& row : plan.rows)
 		{
 			if (row.state != tasks::RowState::ready) continue;
-			auto reviewed = std::make_shared<Reviewed>(*std::static_pointer_cast<const Reviewed>(row.context));
+			auto reviewed = std::make_shared<Reviewed>(*tasks::row_context<Reviewed>(row.context));
 			reviewed->destination = files::snapshot_file(row.destination);
 			row.context = reviewed;
 			if (!reviewed->destination || reviewed->destination->exists)
@@ -526,7 +630,7 @@ namespace iw::convert
 				row.detail = L"An original photo cannot be replaced.";
 				return false;
 			}
-			const auto reviewed = std::static_pointer_cast<const Reviewed>(row.context);
+			const auto reviewed = tasks::row_context<Reviewed>(row.context);
 			if (reviewed && !unchanged_source(row.source, *reviewed))
 			{
 				row.detail = L"The source photo changed after Review. Analyze again.";
@@ -572,7 +676,7 @@ namespace iw::convert
 			auto image = files::load_image(row.source);
 			if (image.width <= 0 || image.height <= 0 || image.pixels.empty())
 				throw std::runtime_error("The photo could not be decoded.");
-			const auto reviewed = std::static_pointer_cast<const Reviewed>(row.context);
+			const auto reviewed = tasks::row_context<Reviewed>(row.context);
 			if (reviewed && !unchanged_source(row.source, *reviewed))
 				throw std::runtime_error("The source photo changed while it was being decoded. Analyze again.");
 			const auto size = limited_output_size(image.width, image.height,

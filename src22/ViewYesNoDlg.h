@@ -58,11 +58,13 @@ public:
 
 		if (IDC_PREVIEW == nIDCtl)
 		{			
-			CRect rectImage = _image.GetBoundingRect();
-			rectImage.OffsetRect(rectControl.CenterPoint() - rectImage.CenterPoint());
-
 			dc.FillRect(rectControl, COLOR_BTNFACE);				
-			IW::CRender::DrawToDC(dc, _image.GetFirstPage(), rectImage);
+			if (!_image.IsEmpty())
+			{
+				CRect rectImage = _image.GetBoundingRect();
+				rectImage.OffsetRect(rectControl.CenterPoint() - rectImage.CenterPoint());
+				IW::CRender::DrawToDC(dc, _image.GetFirstPage(), rectImage);
+			}
 		}
 
 		bHandled = false;

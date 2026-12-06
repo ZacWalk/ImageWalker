@@ -11,6 +11,7 @@
 #include "MediaTests.h"
 #include "Retro.h"
 #include "RetroView.h"
+#include "TestSystem.h"
 #include "TestUi.h"
 
 #include <libdesktop/ui/test_support.h>
@@ -28,8 +29,8 @@ namespace iw::tests
 	class RetroViewAccess
 	{
 	public:
-		static const ::ui::element_ptr& root(const RetroView& view) { return view.root_; }
-		static const ::ui::control_ptr& document(const RetroView& view) { return view.document_; }
+		static ::ui::element* root(const RetroView& view) { return view.root_.get(); }
+		static ::ui::control* document(const RetroView& view) { return view.document_; }
 		static std::uint64_t pictures(const RetroView& view) { return view.pictureNumber_; }
 		static size_t rows(const RetroView& view) { return view.content_ ? view.content_->listing.rows.size() : 0; }
 	};
@@ -105,7 +106,7 @@ namespace iw::tests
 			std::ranges::copy(std::string_view("M.K."), bytes.begin() + 1080);
 			for (const auto& [row, period] : {std::pair{0, 428}, std::pair{32, 339}})
 			{
-				const auto at = static_cast<size_t>(1084 + row * 16);
+				const auto at = 1084u + static_cast<size_t>(row) * 16u;
 				bytes[at] = static_cast<std::uint8_t>(period >> 8);
 				bytes[at + 1] = static_cast<std::uint8_t>(period);
 				bytes[at + 2] = 0x10;
@@ -115,7 +116,7 @@ namespace iw::tests
 			for (int i = 0; i < 64; ++i)
 			{
 				const auto level = i < 32 ? -96 + i * 6 : 96 - (i - 32) * 6;
-				bytes[static_cast<size_t>(1084 + 1024 + i)] = static_cast<std::uint8_t>(
+				bytes[1084u + 1024u + static_cast<size_t>(i)] = static_cast<std::uint8_t>(
 					static_cast<std::int8_t>(level));
 			}
 			return bytes;
@@ -128,8 +129,7 @@ namespace iw::tests
 
 			bool shows(const std::string_view value) const
 			{
-				return std::ranges::any_of(texts, [value](const auto& entry)
-				{ return entry.text.find(value) != std::string::npos; });
+				return std::ranges::any_of(texts, [value](const auto& entry) { return entry.text.contains(value); });
 			}
 		};
 	}
@@ -153,7 +153,7 @@ namespace iw::tests
 		                   retro::preview_of(L"song.mp3", files::ItemKind::audio) == retro::Preview::none,
 		               L"a Commodore 64's media is listed, and any other file shown as a document");
 
-		const auto root = files::unique_temp_folder(L"iw30-retro");
+		const auto root = system_fixtures::fixture_folder(L"iw30-retro");
 		std::error_code error;
 		if (root.empty() || !std::filesystem::create_directory(root, error))
 		{
@@ -198,7 +198,8 @@ namespace iw::tests
 		                   moduleDetails.title == L"ImageWalker tracker" && !moduleDetails.codec.empty(),
 		               L"a tracker module plays as sound, with its title and its format");
 
-		MainWindowAccess host;
+		// In a headless window, whose canvas has the keyboard the machine takes its keys from.
+		MainWindowAccess host(nullptr, MainWindowAccess::Frame::headless);
 		if (!host.create())
 		{
 			reporter.check(false, L"the retro preview window is available");
@@ -295,30 +296,30 @@ namespace iw::tests
 		                          std::chrono::seconds(30)),
 		               L"Start runs it on a Commodore 64, whose pictures show as it makes them");
 		reporter.check(ImageCanvasAccess::holding_screen(canvas), L"the screen stays on while the machine runs");
-		reporter.check(host.window->key(::platform::keys::SPACE, {}) && !player(),
+		reporter.check(host.window->key(::platform::key::space, {}) && !player(),
 		               L"Space is the machine's fire button, not the player's");
 		{
 			// While it runs the machine has the keys the C64 has, the window's own shortcuts among them, as Diffractor
 			// gives it them; a key it lacks, an Alt shortcut and Escape stay the window's.
-			namespace k = ::platform::keys;
+			using k = ::platform::key;
 			const auto focus = canvas.focused_index();
 			const auto detailKinds = canvas.detail_kinds();
 			const auto muted = canvas.muted();
 			const auto autoPlay = canvas.playback().autoPlay;
 			bool taken = true;
-			for (const char32_t key : {U'E', U'K', U'1', k::BACK, k::LEFT, k::RIGHT, k::UP, k::DOWN, k::HOME, k::END,
-			                           k::PRIOR, k::NEXT, k::F1, k::F7, k::F9, k::PAUSE})
+			for (const ::platform::key key : {k::e, k::k, k::d1, k::backspace, k::left, k::right, k::up, k::down,
+			                                  k::home, k::end, k::page_up, k::page_down, k::f1, k::f7, k::f9, k::pause})
 				taken = host.window->key(key, {}) && taken;
-			taken = host.window->key(U'K', {.shift = true}) && host.window->key(k::F7, {.control = true}) && taken;
+			taken = host.window->key(k::k, {.shift = true}) && host.window->key(k::f7, {.control = true}) && taken;
 			reporter.check(taken && canvas.machine_running() && canvas.focused_index() == focus &&
 			                   canvas.detail_kinds() == detailKinds && canvas.muted() == muted &&
 			                   canvas.playback().autoPlay == autoPlay && !host.fullscreen_state() && !host.task(),
 			               L"letters, digits, the arrows, the function keys, Page Up and Page Down are the machine's");
-			reporter.check(canvas.machine_key(k::RETURN, {}) && !canvas.machine_key(k::F12, {}) &&
-			                   !canvas.machine_key(U'K', {.alt = true}) && !canvas.machine_key(k::ESCAPE, {}),
+			reporter.check(canvas.machine_key(k::enter, {}) && !canvas.machine_key(k::f12, {}) &&
+			                   !canvas.machine_key(k::k, {.alt = true}) && !canvas.machine_key(k::escape, {}),
 			               L"Return too, but not a key it lacks, an Alt shortcut or Escape");
 		}
-		host.window->key(::platform::keys::ESCAPE, {});
+		host.window->key(::platform::key::escape, {});
 		reporter.check(!canvas.machine_running() && RetroViewAccess::rows(*view) == 1 &&
 		                   !ImageCanvasAccess::holding_screen(canvas),
 		               L"Escape switches the machine off and shows the listing again");
@@ -335,7 +336,7 @@ namespace iw::tests
 		}
 		canvas.select_index(4, false, false);
 		reporter.check(wait_until([&]
-		{ return std::dynamic_pointer_cast<::ui::hex_view>(RetroViewAccess::document(*view)) != nullptr; },
+		{ return dynamic_cast<::ui::hex_view*>(RetroViewAccess::document(*view)) != nullptr; },
 		                          std::chrono::seconds(5)),
 		               L"a file that is not text is shown as a hex dump");
 		{

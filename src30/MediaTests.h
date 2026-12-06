@@ -191,7 +191,8 @@ namespace iw::tests
 		               L"folder browsing still sorts media durations without Media Foundation");
 
 		// A frame libdesktop does not draw: the player decodes, and leaves the video undrawn.
-		const auto window = std::make_shared<RecordingFrame>();
+		EmptyHost drawn;
+		RecordingFrame window(drawn);
 		media::PlaybackStatus latest;
 		size_t callbacks{};
 		auto player = media::create_player(window, [&](const auto& status)
@@ -286,8 +287,8 @@ namespace iw::tests
 	}
 
 	template <class Reporter>
-	void test_media_playback(Reporter& reporter, const ::ui::frame_ptr& window,
-	                         const std::filesystem::path& frames, const std::filesystem::path& audio)
+	void test_media_playback(Reporter& reporter, ::ui::frame& window, const std::filesystem::path& frames,
+	                         const std::filesystem::path& audio)
 	{
 		using media_fixtures::picture_pixel;
 		using media_fixtures::wait_until;
@@ -471,7 +472,7 @@ namespace iw::tests
 		std::ifstream movie(movCopy, std::ios::binary);
 		const std::string atoms((std::istreambuf_iterator<char>(movie)), {});
 		reporter.check(!movieWritten && media::edit::inspect(movCopy, L".mov").video &&
-		                   atoms.find("moov") < atoms.find("mdat") && atoms.find("mdat") != std::string::npos,
+		                   atoms.find("moov") < atoms.find("mdat") && atoms.contains("mdat"),
 		               L"the staged movie can be reopened after the index-first rotation copy");
 		const auto snapshot = files::snapshot_file(resultPath);
 		if (snapshot && snapshot->exists)
@@ -685,11 +686,10 @@ namespace iw::tests
 			               L"Repeat one plays the same clip again, and a slideshow goes on whatever Continue says");
 		}
 
-		const auto unique = files::unique_suffix();
-		const auto root = std::filesystem::current_path() / (L"iw30-media-tests-" + unique);
+		const auto root = system_fixtures::fixture_folder(L"iw30-media-tests");
 		std::error_code error;
-		const bool owned = !unique.empty() && std::filesystem::create_directory(root, error);
-		reporter.check(owned && !error, L"media tests own a unique folder beneath the working directory");
+		const bool owned = !root.empty() && std::filesystem::create_directory(root, error);
+		reporter.check(owned && !error, L"media tests own a unique folder of the run's own");
 		if (!owned || error) return;
 		const auto audio = root / L"tone.wav";
 		const auto video = root / L"poster.avi";
@@ -789,7 +789,8 @@ namespace iw::tests
 			               L"seeking compressed audio drops the old resampler state and resumes at the requested time");
 		}
 
-		const auto window = std::make_shared<RecordingFrame>();
+		EmptyHost drawn;
+		RecordingFrame window(drawn);
 		size_t callbacks{};
 		auto player = media::create_player(window, [&callbacks](const auto&) { ++callbacks; });
 		reporter.check(player != nullptr, L"a player attaches to its owner window");

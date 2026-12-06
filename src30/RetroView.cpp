@@ -13,7 +13,9 @@
 #include <lib64/media.h>
 #include <lib64/sid.h>
 #include <lib64/video.h>
+#include <libdesktop/render/software.h>
 #include <libdesktop/ui/syntax.h>
+#include <libdesktop/ui/table_element.h>
 #include <libdesktop/ui/views.h>
 
 #include <algorithm>
@@ -328,14 +330,18 @@ namespace iw
 	public:
 		MachineLayout(::ui::element_ptr back, ::ui::element_ptr port, ::ui::element_ptr hint,
 		              ::ui::element_ptr failed) :
-			back_(std::move(back)), port_(std::move(port)), hint_(std::move(hint)), failed_(std::move(failed))
+			back_(back.get()), port_(port.get()), hint_(hint.get()), failed_(failed.get())
 		{
-			_children = {make_picture(true), back_, port_, hint_, failed_};
+			_children.push_back(make_picture(true));
+			_children.push_back(std::move(back));
+			_children.push_back(std::move(port));
+			_children.push_back(std::move(hint));
+			_children.push_back(std::move(failed));
 		}
 
 		// Where the machine's pictures are presented. A pane resized from a whole multiple to a smooth scale, or back,
 		// makes another, so it is asked for each picture.
-		const std::shared_ptr<::ui::surface_element>& picture() const { return picture_; }
+		::ui::surface_element* picture() const { return picture_; }
 
 		void layout(render::measure_context& mc, const core::recti bounds_in) override
 		{
@@ -398,37 +404,37 @@ namespace iw
 		}
 
 		// An element's size with its padding and margins, which its own bounds leave out.
-		static core::sizei size(render::measure_context& mc, const ::ui::element_ptr& item, const int limit = 100000)
+		static core::sizei size(render::measure_context& mc, const ::ui::element* const item, const int limit = 100000)
 		{
 			const auto porch = item->porch() * mc.scale_factor;
 			const auto extent = item->measure(mc, (std::max)(0, limit - porch.cx * 2));
 			return {extent.cx + porch.cx * 2, extent.cy + porch.cy * 2};
 		}
 
-		static void place(render::measure_context& mc, const ::ui::element_ptr& item, const core::recti area)
+		static void place(render::measure_context& mc, ::ui::element* const item, const core::recti area)
 		{
 			const auto porch = item->porch() * mc.scale_factor;
 			item->layout(mc, area.inflate(-porch.cx, -porch.cy));
 		}
 
-		std::shared_ptr<::ui::surface_element> make_picture(const bool whole)
+		std::unique_ptr<::ui::surface_element> make_picture(const bool whole)
 		{
 			::ui::surface_element::style look;
 			look.whole_multiples = whole;
 			look.sampler = whole ? render::texture_sampler::point : render::texture_sampler::bilinear;
-			auto next = std::make_shared<::ui::surface_element>(look);
+			auto next = std::make_unique<::ui::surface_element>(look);
 			// The newest picture carries over, so a pane resized shows it at once rather than black.
-			if (picture_ && picture_->picture()) next->present(picture_->picture(), nullptr);
-			picture_ = next;
+			if (picture_ && picture_->picture()) next->present(picture_->picture(), ::ui::no_frame());
+			picture_ = next.get();
 			whole_ = whole;
 			return next;
 		}
 
-		std::shared_ptr<::ui::surface_element> picture_;
-		::ui::element_ptr back_;
-		::ui::element_ptr port_;
-		::ui::element_ptr hint_;
-		::ui::element_ptr failed_;
+		::ui::surface_element* picture_ = nullptr;
+		::ui::element* back_ = nullptr;
+		::ui::element* port_ = nullptr;
+		::ui::element* hint_ = nullptr;
+		::ui::element* failed_ = nullptr;
 		bool whole_{true};
 	};
 
@@ -456,8 +462,6 @@ namespace iw
 		{
 			return {widthLimit, 0};
 		}
-
-		void on_placed(render::measure_context& mc) override { arrange(mc); }
 
 		void paint(render::draw_context& dc, bool) const override
 		{
@@ -507,33 +511,33 @@ namespace iw
 				button(dc, startBounds_, "Start", hot_ == startPart, pressed_ && hot_ == startPart, icon_index::play);
 		}
 
-		void on_pointer_move(const ::platform::pointer_event& e) override { hover(part_at(e.loc)); }
-		void on_pointer_leave(const ::platform::pointer_event&) override { hover(noPart); }
-
-		void on_pointer_down(const ::platform::pointer_event& e) override
+		bool on_event(const ::ui::control_event& event) override
 		{
-			tracked_ = part_at(e.loc);
-			pressed_ = tracked_ != noPart;
-			hover(tracked_);
-		}
-
-		void on_pointer_up(const ::platform::pointer_event& e) override
-		{
-			const auto part = part_at(e.loc);
-			const bool click = part != noPart && part == tracked_;
-			tracked_ = noPart;
-			pressed_ = false;
-			invalidate();
-			if (!click) return;
-			const auto row = part == startPart ? startRow_ : part;
-			if (row >= 0 && run_) run_(static_cast<size_t>(row));
-		}
-
-		void on_capture_lost() override
-		{
-			tracked_ = noPart;
-			pressed_ = false;
-			invalidate();
+			return ::ui::dispatch(event, [this](const ::ui::placed_event& e) { arrange(e.mc()); },
+			                      [this](const ::ui::pointer_move_event& e) { hover(part_at(e.loc)); },
+			                      [this](const ::ui::pointer_leave_event&) { hover(noPart); },
+			                      [this](const ::ui::pointer_down_event& e)
+			{
+				tracked_ = part_at(e.loc);
+				pressed_ = tracked_ != noPart;
+				hover(tracked_);
+			},
+			                      [this](const ::ui::pointer_up_event& e)
+			{
+				const auto part = part_at(e.loc);
+				const bool click = part != noPart && part == tracked_;
+				tracked_ = noPart;
+				pressed_ = false;
+				invalidate();
+				if (!click) return;
+				const auto row = part == startPart ? startRow_ : part;
+				if (row >= 0 && run_) run_(static_cast<size_t>(row));
+			}, [this](const ::ui::capture_lost_event&)
+			{
+				tracked_ = noPart;
+				pressed_ = false;
+				invalidate();
+			});
 		}
 
 		::platform::cursor cursor_at(const core::pointi loc) const override
@@ -627,11 +631,684 @@ namespace iw
 		mutable render::texture_ptr reversed_;
 	};
 
-	// The SID monitor, after Diffractor's: the tune's details and its other tunes, then each voice - its waveform, note,
-	// pitch and envelope, its gate, and its mute and solo - the chip's output, its filter and volume, and the registers
-	// the tune writes, faded as they go untouched. What does not fit the pane's height is left out from the bottom.
+	// Theme-aware monitor palette matching Diffractor's ui_music.h in Dark mode and adapting cleanly to Light mode.
+	namespace monitor_palette
+	{
+		struct Shade
+		{
+			core::color32 rgb;
+			float alpha;
+		};
+
+		inline Shade raised()
+		{
+			return ::ui::style::is_light() ? Shade{0x000000, 0.08f} : Shade{0xFFFFFF, 0.12f};
+		}
+
+		inline Shade line()
+		{
+			return ::ui::style::is_light() ? Shade{0x000000, 0.12f} : Shade{0xFFFFFF, 0.10f};
+		}
+
+		inline core::color32 text()
+		{
+			return ::ui::style::colors.view_text;
+		}
+		inline core::color32 text_muted()
+		{
+			return ::core::lerp(::ui::style::colors.view_text, ::ui::style::colors.view_background, 0.35f);
+		}
+		inline core::color32 text_faint()
+		{
+			return ::core::lerp(::ui::style::colors.view_text, ::ui::style::colors.view_background, 0.6f);
+		}
+		inline core::color32 on_badge()
+		{
+			return 0x00FFFFFF;
+		}
+		inline core::color32 accent()
+		{
+			return ::ui::style::colors.view_selected_background;
+		}
+		inline core::color32 accent_light()
+		{
+			return ::ui::style::is_light() ? ::core::darken(::ui::style::colors.view_selected_background, 0.18f)
+			                               : ::core::lerp(::ui::style::colors.view_selected_background,
+			                                              ::ui::style::colors.view_text, 0.4f);
+		}
+		inline core::color32 information()
+		{
+			return ::ui::style::colors.info_background;
+		}
+		inline core::color32 green()
+		{
+			return ::ui::style::colors.success_background;
+		}
+		inline core::color32 orange()
+		{
+			return ::ui::style::colors.important_background;
+		}
+		inline core::color32 red()
+		{
+			return ::ui::style::colors.warning_background;
+		}
+	}
+
+	// Commodore 64 cartridge visual matching Diffractor's c64_cartridge_control: 3D-shaded black plastic shell,
+	// molded grip ridges, center seam, recessed silver label with C64 blue title + Commodore rainbow, green PCB
+	// with 22 gold contacts and key slot, soft drop shadow, and Start button underneath.
+	class CartridgeControl final : public ::ui::control
+	{
+		static constexpr double shellWidth = 71.0;
+		static constexpr double shellHeight = 89.0;
+		static constexpr double shellDepth = 20.0;
+		static constexpr double boardWidth = 56.0;
+		static constexpr double boardReach = 10.0 / shellWidth;
+		static constexpr double cartridgeAspect = (shellHeight + 10.0) / (shellWidth + shellDepth * 0.42);
+
+		std::string title_;
+		std::function<void(size_t)> run_;
+		int startRow_{-1};
+		core::recti cartridge_;
+		core::recti start_;
+		bool hot_{};
+		bool pressed_{};
+		mutable render::texture_ptr shadow_;
+
+		static int shadow_spread(const core::recti r) { return (std::max)(4, (std::min)(r.width(), r.height()) / 24); }
+
+		void arrange(render::measure_context& mc)
+		{
+			const auto extent = bounds.extent();
+			const int pad = ::core::round(::ui::panel_element::content_padding * mc.scale_factor);
+			const int availW = (std::max)(0, extent.cx - pad * 2);
+			const int maxW = ::core::round(240.0 * mc.scale_factor);
+			const int btnH = startRow_ >= 0 ? button_height(mc) : 0;
+			int width = (std::min)(availW, maxW);
+			int height = (std::max)(1, ::core::round(width * cartridgeAspect));
+			const int availH = (std::max)(1, extent.cy - pad * 2 - (startRow_ >= 0 ? btnH + mc.padding2 * 4 : 0));
+			if (height > availH)
+			{
+				height = availH;
+				width = (std::max)(1, ::core::round(height / cartridgeAspect));
+			}
+			const int gap = (std::max)(mc.padding2 * 2, shadow_spread({0, 0, width, height}) * 2);
+			const int block = height + (startRow_ >= 0 ? gap + btnH : 0);
+			const int left = (extent.cx - width) / 2;
+			const int top = (std::max)(pad, (extent.cy - block) / 2);
+			cartridge_ = {left, top, left + width, top + height};
+			start_ = {};
+			if (startRow_ >= 0)
+			{
+				const int btnW = (std::max)(button_width(mc, "Start", true),
+				                            mc.text_line_height(render::font_face::dialog) * 5);
+				const int bx = (extent.cx - btnW) / 2;
+				const int by = cartridge_.bottom + gap;
+				start_ = {bx, by, bx + btnW, by + btnH};
+			}
+		}
+
+	public:
+		CartridgeControl(std::string title, const bool runs, std::function<void(size_t)> run) :
+			title_(std::move(title)), run_(std::move(run)), startRow_(runs ? 0 : -1)
+		{
+			traits.local_coordinates = true;
+			traits.focus_on_click = false;
+		}
+
+		core::sizei measure_content(render::measure_context&, const int widthLimit) const override
+		{
+			return {widthLimit, 0};
+		}
+
+		void dispatch_event(const ::ui::element_event& event) override
+		{
+			if (event.type == ::ui::element_event_type::free_graphics_resources) shadow_.reset();
+		}
+
+		void paint(render::draw_context& dc, bool) const override
+		{
+			const_cast<CartridgeControl*>(this)->arrange(dc);
+			const core::recti panel(0, 0, bounds.width(), bounds.height());
+			::ui::draw_panel_background(dc, panel);
+			const auto r = cartridge_;
+			if (r.width() < 24 || r.height() < 24) return;
+
+			const float alpha = dc.colors.alpha;
+			const auto c = [alpha](const core::color32 col)
+			{
+				return core::color(col, alpha);
+			};
+			const auto box = [](const double l, const double t, const double ri, const double b)
+			{
+				return core::recti(::core::round(l), ::core::round(t), ::core::round(ri), ::core::round(b));
+			};
+			const auto quad = [&](const core::pointd a, const core::pointd b, const core::pointd d,
+			                      const core::pointd e, const core::color col)
+			{
+				const std::array<core::pointd, 4> pts{a, b, d, e};
+				dc.draw_polygon(pts, render::polygon_style{.fill = col});
+			};
+
+			const int line = (std::max)(1, ::core::round(dc.scale_factor));
+			const double faceW = r.width() / (1.0 + (shellDepth * 0.42) / shellWidth);
+			const double faceH = faceW * (shellHeight / shellWidth);
+			const double dx = faceW * (shellDepth * 0.42) / shellWidth;
+			const double dy = dx * 0.65;
+			const double drawnW = faceW + dx;
+			const double drawnH = drawnW * cartridgeAspect;
+			const double fl = r.left + (r.width() - drawnW) / 2.0;
+			const double ft = r.top + (r.height() - drawnH) / 2.0 + dy;
+			const double fr = fl + faceW;
+			const double fb = ft + faceH;
+
+			const int lift = hot_ ? 10 : 0;
+			const auto grey = [&](const int v)
+			{
+				return c(::core::rgb(v + lift, v + lift, v + lift + 4));
+			};
+
+			const int spread = shadow_spread(r);
+			const auto shade = box(fl, ft, fr, fb).offset(spread / 2, spread / 2).inflate(spread * 2);
+			if (!shadow_ || shadow_->dimensions() != shade.extent())
+			{
+				shadow_.reset();
+				auto pixels = std::make_shared<core::surface>();
+				if (pixels->alloc(shade.extent(), core::pixel_format::bgra8))
+				{
+					pixels->make_blank();
+					render::software_canvas(*pixels).fill_shadow(core::recti(shade.extent()), spread * 2, 0.4f);
+					shadow_ = dc.create_texture();
+					if (shadow_) shadow_->update(pixels);
+				}
+			}
+			if (shadow_) dc.draw_texture(shadow_, shade, alpha);
+
+			const double boardW = faceW * boardWidth / shellWidth;
+			const double bl = fl + (faceW - boardW) / 2.0 + dx / 2.0;
+			const double br = bl + boardW;
+			const double boardBottom = fb + faceW * boardReach - dy / 2.0;
+			const double pitch = boardW / 22.0;
+			const auto board = c(::core::rgb(0x2A, 0x52, 0x38));
+			dc.draw_rect(box(bl, fb - dy, bl + pitch * 1.85, boardBottom), board);
+			dc.draw_rect(box(bl + pitch * 2.15, fb - dy, br, boardBottom), board);
+			for (int i = 0; i < 22; ++i)
+			{
+				const double middle = bl + pitch * (i + 0.5);
+				dc.draw_rect(box(middle - pitch * 0.3, fb, middle + pitch * 0.3, boardBottom - line),
+				             c(::core::rgb(0xD2, 0xA8, 0x3E)));
+			}
+
+			quad({fl, ft}, {fl + dx, ft - dy}, {fr + dx, ft - dy}, {fr, ft}, grey(0x34));
+			quad({fr, ft}, {fr + dx, ft - dy}, {fr + dx, fb - dy}, {fr, fb}, grey(0x11));
+			dc.draw_rect(box(fl, ft, fr, fb), grey(0x1E));
+
+			const double ribTop = ft + faceH * 0.035;
+			const double ribPitch = faceH * 0.27 / 9.0;
+			const double rib = (std::max)(static_cast<double>(line * 2), ribPitch * 0.5);
+			for (int i = 0; i < 9; ++i)
+			{
+				const double y = ribTop + i * ribPitch;
+				dc.draw_rect(box(fl, y, fr, y + line), grey(0x40));
+				dc.draw_rect(box(fl, y + line, fr, y + rib), grey(0x27));
+				dc.draw_rect(box(fl, y + rib, fr, y + rib + line), grey(0x0C));
+				quad({fr, y}, {fr + dx, y - dy}, {fr + dx, y + rib - dy}, {fr, y + rib}, grey(0x19));
+				quad({fr, y + rib}, {fr + dx, y + rib - dy}, {fr + dx, y + rib + line - dy}, {fr, y + rib + line},
+				     grey(0x05));
+			}
+
+			dc.draw_rect(box(fl + dx / 2, ft - dy / 2, fr + dx / 2, ft - dy / 2 + line), grey(0x24));
+			dc.draw_rect(box(fr + dx / 2, ft - dy / 2, fr + dx / 2 + line, fb - dy / 2), grey(0x06));
+
+			const double inset = faceW * 0.075;
+			const auto cavity = box(fl + inset, ft + faceH * 0.36, fr - inset, fb - faceH * 0.07);
+			dc.draw_rect(cavity, grey(0x17));
+			dc.draw_rect({cavity.left, cavity.top, cavity.right, cavity.top + line * 2}, grey(0x08));
+			dc.draw_rect({cavity.left, cavity.top, cavity.left + line, cavity.bottom}, grey(0x0B));
+			dc.draw_rect({cavity.left, cavity.bottom - line, cavity.right, cavity.bottom}, grey(0x33));
+			dc.draw_rect({cavity.right - line, cavity.top, cavity.right, cavity.bottom}, grey(0x2B));
+
+			const auto label = cavity.inflate(-(std::max)(line * 2, ::core::round(faceW * 0.02)));
+			if (label.width() >= 8 && label.height() >= 8)
+			{
+				const int labelRadius = (std::max)(1, label.width() / 40);
+				dc.draw_rounded_rect(label, c(::core::rgb(0xC2, 0xC4, 0xC9)), labelRadius);
+				dc.draw_rect({label.left + labelRadius, label.top + line, label.right - labelRadius,
+				              label.top + label.height() / 3},
+				             c(::core::rgb(0xD3, 0xD5, 0xD9)));
+
+				const int pad = (std::max)(line * 3, label.width() / 14);
+				const int textW = (std::max)(1, label.width() - pad * 2);
+				const int titleLine = dc.text_line_height(render::font_face::title);
+				const int makerH = dc.text_line_height(render::font_face::dialog);
+				auto titleStyle = render::text_style::multiline_center;
+				int titleH = dc.measure_text(title_, render::font_face::title, titleStyle, textW).cy;
+				if (titleH > titleLine * 2)
+				{
+					titleStyle = render::text_style::single_line_center;
+					titleH = titleLine;
+				}
+				const auto dark = c(::core::rgb(0x34, 0x34, 0x38));
+				constexpr std::string_view maker = "commodore";
+				constexpr std::string_view model = "64";
+				const int makerW =
+					dc.measure_text(maker, render::font_face::dialog, render::text_style::single_line, textW).cx;
+				const int modelW =
+					dc.measure_text(model, render::font_face::dialog, render::text_style::single_line, textW).cx;
+				const int stripeH = (std::max)(4, makerH * 3 / 4);
+				const int stripeW = (std::max)(line * 2, stripeH / 5);
+				const int slant = stripeH / 2;
+				constexpr core::color32 rainbow[] = {::core::rgb(0xE0, 0x45, 0x3A), ::core::rgb(0xF0, 0x8A, 0x2C),
+				                                     ::core::rgb(0xF2, 0xC2, 0x30), ::core::rgb(0x4A, 0xAD, 0x4F),
+				                                     ::core::rgb(0x2C, 0x8E, 0xD6)};
+				const int rainbowW = stripeW * static_cast<int>(std::size(rainbow)) + slant;
+				const int space = (std::max)(line * 2, pad / 2);
+				const bool oneLine = makerW + space + rainbowW + space + modelW <= textW;
+				const bool ownLine = !oneLine && makerW <= textW;
+				const bool withRainbow = rainbowW + space + modelW <= textW;
+				const int gap = makerH / 3;
+				const int block = titleH + gap + makerH * (ownLine ? 2 : 1);
+				const int textTop = label.top + (std::max)(pad / 2, (label.height() - block) / 2);
+				const core::recti titleBounds(label.left + pad, textTop, label.right - pad, textTop + titleH);
+				dc.draw_text(title_, titleBounds, render::font_face::title, titleStyle,
+				             c(::core::rgb(0x16, 0x7C, 0xC4)), {});
+
+				int makerTop = titleBounds.bottom + gap;
+				if (ownLine)
+				{
+					const int lx = label.left + (label.width() - makerW) / 2;
+					dc.draw_text(maker, {lx, makerTop, lx + makerW, makerTop + makerH}, render::font_face::dialog,
+					             render::text_style::single_line, dark, {});
+					makerTop += makerH;
+				}
+				const int whole = (oneLine ? makerW + space : 0) + (withRainbow ? rainbowW + space : 0) + modelW;
+				int x = label.left + (label.width() - whole) / 2;
+				if (oneLine)
+				{
+					dc.draw_text(maker, {x, makerTop, x + makerW, makerTop + makerH}, render::font_face::dialog,
+					             render::text_style::single_line, dark, {});
+					x += makerW + space;
+				}
+				if (withRainbow)
+				{
+					const double top = static_cast<double>(makerTop + (makerH - stripeH) / 2);
+					const double bottom = top + stripeH;
+					for (const auto colour : rainbow)
+					{
+						quad({static_cast<double>(x + slant), top}, {static_cast<double>(x + slant + stripeW), top},
+						     {static_cast<double>(x + stripeW), bottom}, {static_cast<double>(x), bottom}, c(colour));
+						x += stripeW;
+					}
+					x += slant + space;
+				}
+				dc.draw_text(model, {x, makerTop, x + modelW, makerTop + makerH}, render::font_face::dialog,
+				             render::text_style::single_line, dark, {});
+			}
+
+			if (startRow_ >= 0) button(dc, start_, "Start", hot_, pressed_ && hot_, icon_index::play);
+		}
+
+		bool on_event(const ::ui::control_event& event) override
+		{
+			const auto hit = [this](const core::pointi loc)
+			{
+				return startRow_ >= 0 && (start_.contains(loc) || cartridge_.contains(loc));
+			};
+			return ::ui::dispatch(event, [this](const ::ui::placed_event& e) { arrange(e.mc()); },
+			                      [this, &hit](const ::ui::pointer_move_event& e)
+			{
+				const bool over = hit(e.loc);
+				if (over != hot_)
+				{
+					hot_ = over;
+					invalidate();
+				}
+			},
+			                      [this](const ::ui::pointer_leave_event&)
+			{
+				if (hot_)
+				{
+					hot_ = false;
+					invalidate();
+				}
+			},
+			                      [this, &hit](const ::ui::pointer_down_event& e)
+			{
+				if (e.button == ::platform::pointer_button::left && hit(e.loc))
+				{
+					pressed_ = true;
+					invalidate();
+				}
+			},
+			                      [this, &hit](const ::ui::pointer_up_event& e)
+			{
+				if (e.button != ::platform::pointer_button::left) return;
+				const bool click = std::exchange(pressed_, false) && hit(e.loc);
+				invalidate();
+				if (click && startRow_ >= 0 && run_) run_(static_cast<size_t>(startRow_));
+			}, [this](const ::ui::capture_lost_event&)
+			{
+				pressed_ = false;
+				invalidate();
+			});
+		}
+
+		::platform::cursor cursor_at(const core::pointi loc) const override
+		{
+			return startRow_ >= 0 && (start_.contains(loc) || cartridge_.contains(loc)) ? ::platform::cursor::link
+			                                                                            : ::platform::cursor::normal;
+		}
+	};
+
+	// The SID monitor at parity with Diffractor's ui_sid.cpp: multi-panel flex stack (tune selector,
+	// three voices with live oscilloscope waveform traces, FREQ/ENV meters, ADSR, GATE badge, note and
+	// Mute/Solo; triggered Output oscilloscope; Filter cutoff/resonance/LP-BP-HP/V1-V3 lamps and 15-step
+	// Volume meter; and named 25-register write-activity grid). Scales down to 75%, then sheds panels.
 	class SidPanel final : public ::ui::control
 	{
+		static constexpr std::string_view registerNames[lib64::host::sid_register_count] = {
+			// clang-format off
+			"FQ1L", "FQ1H", "PW1L", "PW1H", "CTL1", "AD1", "SR1",
+			"FQ2L", "FQ2H", "PW2L", "PW2H", "CTL2", "AD2", "SR2",
+			"FQ3L", "FQ3H", "PW3L", "PW3H", "CTL3", "AD3", "SR3",
+			"FCLO", "FCHI", "RESF", "MVOL",
+			// clang-format on
+		};
+		static constexpr int registerColumns = 7;
+		static constexpr int registerRows = (lib64::host::sid_register_count + registerColumns - 1) / registerColumns;
+		static constexpr size_t activityFrames = 6;
+		static constexpr size_t scopeWindow = 2048;
+		static constexpr size_t scopeVisible = 1024;
+		static constexpr float silencedAlpha = 0.45f;
+
+		struct VoiceView
+		{
+			std::uint16_t frequency{};
+			std::uint16_t pulseWidth{};
+			std::uint8_t control{};
+			int attack{}, decay{}, sustain{}, release{};
+			std::uint8_t envelope{};
+
+			VoiceView(const lib64::host::sid_frame_state& f, const int v)
+			{
+				const auto* r = f.regs.data() + v * 7;
+				frequency = static_cast<std::uint16_t>(r[0] | (r[1] << 8));
+				pulseWidth = static_cast<std::uint16_t>((r[2] | (r[3] << 8)) & 0x0FFF);
+				control = r[4];
+				attack = r[5] >> 4;
+				decay = r[5] & 0x0F;
+				sustain = r[6] >> 4;
+				release = r[6] & 0x0F;
+				envelope = f.envelope[static_cast<size_t>(v)];
+			}
+
+			bool gate() const { return (control & 0x01) != 0; }
+		};
+
+		struct Geometry
+		{
+			core::recti tunes;
+			core::recti tunesLabel;
+			std::vector<core::recti> tuneChips;
+			core::recti prevTune;
+			core::recti nextTune;
+			core::recti tuneCounter;
+			std::array<core::recti, 3> voices{};
+			std::array<core::recti, 3> mute{};
+			std::array<core::recti, 3> solo{};
+			core::recti output;
+			core::recti filter;
+			core::recti registers;
+			bool compact{};
+			bool buttonsWrap{};
+			bool filterWraps{};
+			int height{};
+		};
+
+		static void add_rect(std::vector<render::vertex_rect>& out, const core::recti r, const core::color col)
+		{
+			if (!r.is_empty() && col.a > 0.0f) out.push_back({r, col});
+		}
+
+		static void add_meter(std::vector<render::vertex_rect>& out, const core::recti track, const double fraction,
+		                      const int inset, const core::color col)
+		{
+			const auto inner = track.inflate(-inset);
+			if (inner.is_empty()) return;
+			const int w = ::core::round(std::clamp(fraction, 0.0, 1.0) * inner.width());
+			if (w > 0) add_rect(out, {inner.left, inner.top, inner.left + w, inner.bottom}, col);
+		}
+
+		static void add_trace(std::vector<render::vertex_rect>& out, const core::recti r, const std::vector<int>& ys,
+		                      const int thickness, const core::color col)
+		{
+			if (r.is_empty() || ys.empty() || col.a <= 0.0f) return;
+			const int n = static_cast<int>(ys.size());
+			const int half = thickness / 2;
+			for (int i = 0; i < n; ++i)
+			{
+				const int x0 = r.left + ::core::mul_div(i, r.width(), n);
+				const int x1 = (std::max)(x0 + 1, r.left + ::core::mul_div(i + 1, r.width(), n));
+				const int y = ys[static_cast<size_t>(i)];
+				const int prev = i > 0 ? ys[static_cast<size_t>(i - 1)] : y;
+				const int top = (std::max)(r.top, (std::min)(y, prev) - half);
+				const int bottom = (std::min)(r.bottom, (std::max)(y, prev) + (thickness - half));
+				if (bottom > top) out.push_back({{x0, top, x1, bottom}, col});
+			}
+		}
+
+		static std::vector<int> voice_shape(const VoiceView& v, const core::recti r, const int columns)
+		{
+			std::vector<int> ys(static_cast<size_t>((std::max)(columns, 1)));
+			const int mid = (r.top + r.bottom) / 2;
+			const double amp = (v.envelope / 255.0) * (r.height() / 2.0 - 3.0);
+			const double duty = v.pulseWidth / 4096.0;
+			for (size_t x = 0; x < ys.size(); ++x)
+			{
+				const double phase = std::fmod(static_cast<double>(x) / static_cast<double>(ys.size()) * 2.0, 1.0);
+				double level = 0.0;
+				if (v.control & 0x80)
+				{
+					const auto h = (static_cast<std::uint32_t>(x) + 1u) * 2654435761u;
+					level = static_cast<double>((h >> 8) & 0xFFFF) / 32767.5 - 1.0;
+				}
+				else if (v.control & 0x40) level = phase < duty ? 1.0 : -1.0;
+				else if (v.control & 0x20) level = phase * 2.0 - 1.0;
+				else if (v.control & 0x10) level = phase < 0.5 ? phase * 4.0 - 1.0 : 3.0 - phase * 4.0;
+				ys[x] = mid - ::core::round(level * amp);
+			}
+			return ys;
+		}
+
+		static std::vector<int> scope_trace(const std::int16_t* samples, const size_t count, const core::recti r,
+		                                    const int columns)
+		{
+			std::vector<int> ys(static_cast<size_t>((std::max)(columns, 1)));
+			const int mid = (r.top + r.bottom) / 2;
+			size_t start = 0;
+			for (size_t i = 1; i < count / 2; ++i)
+			{
+				if (samples[i - 1] < 0 && samples[i] >= 0)
+				{
+					start = i;
+					break;
+				}
+			}
+			const size_t visible = (std::min)(scopeVisible, count - start);
+			const double half = r.height() / 2.0 - 4.0;
+			for (size_t x = 0; x < ys.size(); ++x)
+			{
+				double level = 0.0;
+				if (visible > 0)
+				{
+					const size_t at = start + (std::min)(visible - 1, x * visible / ys.size());
+					level = std::clamp(samples[at] / 32768.0 * 2.5, -1.0, 1.0);
+				}
+				ys[x] = mid - ::core::round(level * half);
+			}
+			return ys;
+		}
+
+		static Geometry layout_geometry(const core::recti area, const double scale, const int songs,
+		                                render::measure_context& mc, const int detail, const int buttonText)
+		{
+			const auto px = [scale](const double v)
+			{
+				return (std::max)(1, ::core::round(v * scale));
+			};
+			const int lh = (std::max)(mc.text_line_height(render::font_face::code), px(10));
+			const int pad = px(::ui::panel_element::content_padding);
+			const int gap = ::core::round(::ui::panel_element::spacing * mc.scale_factor);
+			Geometry g;
+			g.compact = detail <= 0;
+			const int x0 = area.left;
+			const int x1 = area.right;
+			const int inner = (std::max)(1, x1 - x0);
+			int y = area.top;
+
+			if (songs > 1)
+			{
+				const int chipW = (std::max)(px(30), lh * 2);
+				const int chipH = lh + px(6);
+				const int chipGap = px(4);
+				const int labelW = (std::max)(px(72), mc.measure_text(std::format("Tune {} of {}", songs, songs),
+				                                                      render::font_face::code,
+				                                                      render::text_style::single_line, 10000)
+				                                              .cx +
+				                                          px(8));
+				const int top = y + pad;
+				const int chipsLeft = x0 + pad + labelW + chipGap;
+				const int perRow = (std::max)(1, (x1 - pad - chipsLeft + chipGap) / (chipW + chipGap));
+				const int rows = (songs + perRow - 1) / perRow;
+				g.tunesLabel = {x0 + pad, top, x0 + pad + labelW, top + chipH};
+				if (rows <= 3)
+				{
+					for (int i = 0; i < songs; ++i)
+					{
+						const int left = chipsLeft + (i % perRow) * (chipW + chipGap);
+						const int chipTop = top + (i / perRow) * (chipH + chipGap);
+						g.tuneChips.push_back({left, chipTop, left + chipW, chipTop + chipH});
+					}
+					g.tunes = {x0, y, x1, top + rows * chipH + (rows - 1) * chipGap + pad};
+				}
+				else
+				{
+					g.prevTune = {chipsLeft, top, chipsLeft + chipW, top + chipH};
+					g.tuneCounter = {g.prevTune.right + chipGap, top, g.prevTune.right + chipGap + px(96), top + chipH};
+					g.nextTune = {g.tuneCounter.right + chipGap, top, g.tuneCounter.right + chipGap + chipW,
+					              top + chipH};
+					g.tunes = {x0, y, x1, top + chipH + pad};
+				}
+				y = g.tunes.bottom + gap;
+			}
+
+			const int minVoiceW = px(g.compact ? 150 : 190);
+			const int cols = std::clamp((inner + gap) / (minVoiceW + gap), 1, 3);
+			const int voiceW = (inner - (cols - 1) * gap) / cols;
+			const int buttonH = lh + px(4);
+			const int buttonW = (std::max)(px(40), buttonText + px(12));
+			const int gateAndNote = lh * 4 + px(20);
+			g.buttonsWrap = gateAndNote + buttonW * 2 + px(4) > voiceW - pad * 2;
+			const int meterRows = g.compact ? 2 : 3;
+			const int voiceH = pad * 2 + (lh + px(9)) + (px(36) + px(8)) + meterRows * (lh + px(6)) + buttonH +
+			                   (g.buttonsWrap ? buttonH + px(6) : 0);
+
+			for (int v = 0; v < 3; ++v)
+			{
+				const int col = v % cols;
+				const int row = v / cols;
+				const int vx = x0 + col * (voiceW + gap);
+				const int vy = y + row * (voiceH + gap);
+				const int vw = (col == cols - 1) ? (x1 - vx) : voiceW;
+				g.voices[static_cast<size_t>(v)] = {vx, vy, vx + vw, vy + voiceH};
+				const int btnTop = g.voices[static_cast<size_t>(v)].bottom - pad - buttonH;
+				g.solo[static_cast<size_t>(v)] = {vx + vw - pad - buttonW, btnTop, vx + vw - pad, btnTop + buttonH};
+				g.mute[static_cast<size_t>(v)] = g.solo[static_cast<size_t>(v)].offset(-(buttonW + px(4)), 0);
+			}
+			const int voiceRows = (3 + cols - 1) / cols;
+			y += voiceRows * voiceH + (voiceRows - 1) * gap;
+
+			if (detail >= 1)
+			{
+				y += gap;
+				const int outputH = pad * 2 + lh + px(8) + px(56);
+				const int badgeW = (std::max)(px(30), mc.measure_text("V3", render::font_face::code,
+				                                                      render::text_style::single_line, 10000)
+				                                              .cx +
+				                                          px(14));
+				const int badgesW = badgeW * 6 + px(6) * 4 + px(24);
+				const bool sideBySide = detail >= 4 && inner >= px(760);
+				const int leftW = sideBySide ? (inner - gap) / 2 : inner;
+				g.filterWraps = leftW - pad * 2 < badgesW + px(60) * 2 + px(24) * 2;
+				const int filterH = pad * 2 + lh + px(8) + lh * 2 + px(18) + px(6) +
+				                    (g.filterWraps ? lh + px(8) + px(10) : 0) + px(6) + px(24);
+				const int regH = pad * 2 + lh + px(8) + registerRows * (lh * 2 + px(8)) + (registerRows - 1) * px(4);
+
+				if (sideBySide)
+				{
+					const int leftTotal = outputH + gap + filterH;
+					const int rightTotal = (std::max)(leftTotal, regH);
+					g.output = {x0, y, x0 + leftW, y + outputH};
+					g.filter = {x0, g.output.bottom + gap, x0 + leftW, g.output.bottom + gap + filterH};
+					g.registers = {x0 + leftW + gap, y, x1, y + rightTotal};
+					y += rightTotal;
+				}
+				else
+				{
+					g.output = {x0, y, x1, y + outputH};
+					y = g.output.bottom;
+					if (detail >= 2)
+					{
+						y += gap;
+						g.filter = {x0, y, x1, y + filterH};
+						y = g.filter.bottom;
+					}
+					if (detail >= 4)
+					{
+						y += gap;
+						g.registers = {x0, y, x1, y + regH};
+						y = g.registers.bottom;
+					}
+				}
+			}
+
+			g.height = y - area.top;
+			return g;
+		}
+
+		static Geometry fit_geometry(const core::recti area, const double scale, const int songs,
+		                             render::measure_context& mc, const int buttonText, double& usedScale)
+		{
+			const int avail = area.height();
+			const double smallest = scale * 0.75;
+			int detail = 0;
+			usedScale = smallest;
+			for (int d = 4; d >= 0; --d)
+			{
+				if (d == 3) continue; // detail 3 = no register grid (same as detail 2)
+				if (layout_geometry(area, scale, songs, mc, d, buttonText).height <= avail)
+				{
+					detail = d;
+					usedScale = scale;
+					break;
+				}
+				if (layout_geometry(area, smallest, songs, mc, d, buttonText).height <= avail)
+				{
+					double fits = smallest, overflows = scale;
+					for (int i = 0; i < 10; ++i)
+					{
+						const double mid = (fits + overflows) * 0.5;
+						if (layout_geometry(area, mid, songs, mc, d, buttonText).height <= avail) fits = mid;
+						else overflows = mid;
+					}
+					detail = d;
+					usedScale = fits;
+					break;
+				}
+			}
+			return layout_geometry(area, usedScale, songs, mc, detail, buttonText);
+		}
+
 	public:
 		SidPanel(std::filesystem::path path, std::function<void(int)> chooseSong) :
 			path_(std::move(path)), chooseSong_(std::move(chooseSong))
@@ -645,241 +1322,388 @@ namespace iw
 			return {widthLimit, 0};
 		}
 
+		void dispatch_event(const ::ui::element_event& event) override
+		{
+			if (event.type == ::ui::element_event_type::free_graphics_resources) verts_.reset();
+		}
+
 		void position(const double seconds) { seconds_ = seconds; }
 
 		void paint(render::draw_context& dc, bool) const override
 		{
+			namespace pal = monitor_palette;
 			parts_.clear();
 			const auto tune = retro::playing_sid(path_);
-			const auto ink = role(theme::Role::windowText);
-			const auto quiet = role(theme::Role::grayText);
-			const auto accent = role(theme::Role::highlight);
-			const int width = bounds.width();
-			const int height = bounds.height();
-			const int pad = dc.padding2 * 2;
-			const int line = dc.text_line_height(render::font_face::dialog);
-			const int titleLine = dc.text_line_height(render::font_face::title);
-			int y = pad;
-
 			const auto details = tune ? tune->details() : lib64::host::sid_tune_details{};
-			const bool known = tune && !details.title.empty();
-			const auto title = known ? details.title : desktop::utf8(path_.filename().wstring());
-			text(dc, title, {pad, y, width - pad, y + titleLine}, render::font_face::title, ink);
-			y += titleLine;
-			if (known)
-			{
-				auto by = details.author;
-				if (!details.released.empty()) by += by.empty() ? details.released : " \u00b7 " + details.released;
-				text(dc, by, {pad, y, width - pad, y + line}, render::font_face::dialog, quiet);
-				y += line;
-				text(dc,
-				     std::format("{} \u00b7 {}", lib64::host::sid_chip_name(details.chip_8580),
-				                 details.ntsc ? "NTSC" : "PAL"),
-				     {pad, y, width - pad, y + line}, render::font_face::dialog, quiet);
-				y += line;
-			}
-			else
-			{
-				text(dc, tune ? "Reading the tune..." : "Finding how long the tune lasts...",
-				     {pad, y, width - pad, y + line}, render::font_face::dialog, quiet);
-				y += line;
-			}
-			y += dc.padding2;
+			const int songs = (std::max)(1, details.songs);
+			const int buttonText =
+				(std::max)(dc.measure_text("Mute", render::font_face::code, render::text_style::single_line, 10000).cx,
+			               dc.measure_text("Solo", render::font_face::code, render::text_style::single_line, 10000).cx);
+			const core::recti area(0, 0, bounds.width(), bounds.height());
+			double usedScale = dc.scale_factor;
+			const auto g = fit_geometry(area, dc.scale_factor, songs, dc, buttonText, usedScale);
 
-			// The file's tunes: a chip for each, or the arrows either side of a counter where there are too many.
-			const int songs = known ? details.songs : 0;
-			if (songs > 1)
+			const render::scoped_clip clip(dc, area);
+			const auto px = [usedScale](const double v)
 			{
-				const auto label = std::format("Tune {} of {}", details.song, songs);
-				const int labelWidth = text_width(dc, label);
-				const int chipHeight = line + dc.padding1 * 2;
-				text(dc, label, {pad, y, pad + labelWidth, y + chipHeight}, render::font_face::dialog, ink);
-				int x = pad + labelWidth + dc.padding2 * 2;
-				const int chipWidth = text_width(dc, std::to_string(songs)) + dc.padding2 * 2;
-				const bool chips = x + songs * (chipWidth + dc.padding1) <= width - pad;
-				if (chips)
-					for (int song = 1; song <= songs; ++song)
-					{
-						const core::recti chip{x, y, x + chipWidth, y + chipHeight};
-						add(dc, chip, song, std::to_string(song), song == details.song);
-						x += chipWidth + dc.padding1;
-					}
-				else
+				return (std::max)(1, ::core::round(v * usedScale));
+			};
+			const int lh = (std::max)(dc.text_line_height(render::font_face::code), px(10));
+			const int pad = px(::ui::panel_element::content_padding);
+			const float alpha = dc.colors.alpha;
+			const auto c = [alpha](const core::color32 rgb, const float a = 1.0f)
+			{
+				return core::color(rgb, alpha * a);
+			};
+			const auto sh = [alpha](const pal::Shade s, const float a = 1.0f)
+			{
+				return core::color(s.rgb, alpha * a * s.alpha);
+			};
+
+			struct QueuedText
+			{
+				std::string text;
+				core::recti rect;
+				core::color col;
+				render::text_style style = render::text_style::single_line;
+			};
+			std::vector<QueuedText> texts;
+			const auto qtext = [&](std::string s, const core::recti r, const core::color32 col, const float a = 1.0f,
+			                       const render::text_style st = render::text_style::single_line)
+			{
+				texts.push_back({std::move(s), r, c(col, a), st});
+			};
+			const auto badge = [&](const std::string_view label, const core::recti r, const core::color fillCol,
+			                       const core::color32 textCol, const float a = 1.0f)
+			{
+				dc.draw_rounded_rect(r, fillCol, px(3));
+				qtext(std::string(label), r, textCol, a, render::text_style::single_line_center);
+			};
+
+			// Draw panel backgrounds.
+			if (!g.tunes.is_empty()) ::ui::draw_panel_background(dc, g.tunes);
+			for (const auto& vr : g.voices) ::ui::draw_panel_background(dc, vr);
+			if (!g.output.is_empty()) ::ui::draw_panel_background(dc, g.output);
+			if (!g.filter.is_empty()) ::ui::draw_panel_background(dc, g.filter);
+			if (!g.registers.is_empty()) ::ui::draw_panel_background(dc, g.registers);
+
+			lib64::host::sid_frame_state frames[activityFrames + 1]{};
+			size_t frameCount = 0;
+			lib64::host::sid_frame_state state{};
+			if (tune)
+			{
+				frameCount = tune->frames_before(seconds_, frames, std::size(frames));
+				if (frameCount > 0) state = frames[frameCount - 1];
+				else tune->frame_at(seconds_, state);
+			}
+
+			// Tune selector panel.
+			if (!g.tunes.is_empty())
+			{
+				qtext(std::format("Tune {} of {}", details.song, songs), g.tunesLabel, pal::text_muted());
+				for (size_t i = 0; i < g.tuneChips.size(); ++i)
 				{
-					const int arrow = chipHeight + dc.padding2;
-					add(dc, {x, y, x + arrow, y + chipHeight}, previousTune, "\u2039", false);
-					add(dc, {x + arrow + dc.padding1, y, x + arrow * 2 + dc.padding1, y + chipHeight}, nextTune,
-					    "\u203a", false);
+					const int song = static_cast<int>(i) + 1;
+					const bool cur = song == details.song;
+					const bool hot = hot_ == song;
+					parts_.emplace_back(song, g.tuneChips[i]);
+					badge(std::to_string(song), g.tuneChips[i],
+					      cur ? c(pal::accent()) : sh(pal::raised(), hot ? 1.8f : 1.0f),
+					      cur ? pal::on_badge() : pal::text_muted());
 				}
-				y += chipHeight + dc.padding2;
+				if (!g.tuneCounter.is_empty())
+				{
+					parts_.emplace_back(previousTune, g.prevTune);
+					parts_.emplace_back(nextTune, g.nextTune);
+					badge("<", g.prevTune, sh(pal::raised(), hot_ == previousTune ? 1.8f : 1.0f), pal::text_muted());
+					badge(">", g.nextTune, sh(pal::raised(), hot_ == nextTune ? 1.8f : 1.0f), pal::text_muted());
+					qtext(std::format("{} / {}", details.song, songs), g.tuneCounter, pal::text(), 1.0f,
+					      render::text_style::single_line_center);
+				}
 			}
 
-			if (!tune) return;
-			lib64::host::sid_frame_state now;
-			const bool playing = tune->frame_at(seconds_, now);
+			std::vector<render::vertex_rect> rects;
+			const int traceThick = px(2);
+			const int traceCol = px(1);
+			const int inset = px(1);
 
-			// The voices.
-			const int rowHeight = line + dc.padding1 * 2;
-			const int voices = rowHeight * 3 + dc.padding2 * 2;
-			if (y + voices > height) return;
-			card(dc, {pad / 2, y, width - pad / 2, y + voices});
-			int rowTop = y + dc.padding2;
-			const int nameWidth = text_width(dc, "Voice 3") + dc.padding2;
-			const int waveWidth = text_width(dc, "SAW+PULSE") + dc.padding2;
-			const int noteWidth = text_width(dc, "C#8") + dc.padding2;
-			const int toggleWidth = text_width(dc, "Solo") + dc.padding2 * 2;
+			// Voices.
 			for (int v = 0; v < 3; ++v)
 			{
-				const auto* const r = now.regs.data() + v * 7;
-				int x = pad;
-				const bool silent = mix_.is_silent(v);
-				const auto voiceInk = silent ? quiet : ink;
-				text(dc, std::format("Voice {}", v + 1), {x, rowTop, x + nameWidth, rowTop + rowHeight},
-				     render::font_face::dialog, voiceInk);
-				x += nameWidth;
-				const auto frequency = static_cast<std::uint16_t>(r[0] | r[1] << 8);
-				text(dc, playing ? lib64::host::sid_waveform_name(r[4]) : std::string{},
-				     {x, rowTop, x + waveWidth, rowTop + rowHeight}, render::font_face::code, voiceInk);
-				x += waveWidth;
-				text(dc, playing ? lib64::host::sid_note_name(frequency, details.clock_hz) : std::string{},
-				     {x, rowTop, x + noteWidth, rowTop + rowHeight}, render::font_face::code, voiceInk);
-				x += noteWidth;
-				const int right = width - pad - toggleWidth * 2 - dc.padding1 * 2;
-				const int meters = (std::max)(0, right - x - dc.padding2 * 2 - rowHeight);
-				const int meterHeight = (std::max)(2, rowHeight / 4);
-				const int mid = rowTop + rowHeight / 2;
-				// Pitch on a scale of octaves, as a note is heard, and the envelope's level as the chip holds it.
-				const double pitch = frequency > 0 ? std::log2(static_cast<double>(frequency)) / 16.0 : 0.0;
-				meter(dc, {x, mid - meterHeight - 1, x + meters, mid - 1}, playing ? pitch : 0.0, accent);
-				meter(dc, {x, mid + 1, x + meters, mid + 1 + meterHeight}, playing ? now.envelope[v] / 255.0 : 0.0,
-				      voiceInk);
-				x += meters + dc.padding2;
-				const int lamp = rowHeight / 2;
-				const core::recti gate{x, mid - lamp / 2, x + lamp, mid - lamp / 2 + lamp};
-				if (playing && (r[4] & 1) != 0) dc.fill_ellipse(gate, accent);
-				else dc.draw_ellipse(gate, quiet, dc.scale_factor);
-				add(dc, {right + dc.padding1, rowTop, right + dc.padding1 + toggleWidth, rowTop + rowHeight},
-				    mutePart + v, "Mute", mix_.muted[static_cast<size_t>(v)]);
-				add(dc,
-				    {right + dc.padding1 * 2 + toggleWidth, rowTop, right + dc.padding1 * 2 + toggleWidth * 2,
-				     rowTop + rowHeight},
-				    soloPart + v, "Solo", mix_.solo == v);
-				rowTop += rowHeight;
-			}
-			y += voices + dc.padding2;
+				const auto& r = g.voices[static_cast<size_t>(v)];
+				const VoiceView voice(state, v);
+				const float a = mix_.is_silent(v) ? silencedAlpha : 1.0f;
+				const int x0 = r.left + pad;
+				const int x1 = r.right - pad;
+				int y = r.top + pad;
 
-			// The chip's output: the samples heard up to now.
-			const int scopeHeight = (std::max)(line * 3, height / 6);
-			if (y + scopeHeight > height) return;
-			card(dc, {pad / 2, y, width - pad / 2, y + scopeHeight});
-			text(dc, "Output", {pad, y, width - pad, y + line}, render::font_face::dialog, quiet);
-			{
-				std::array<std::int16_t, 1024> samples{};
-				const auto count = tune->samples_before(seconds_, samples.data(), samples.size());
-				const core::recti scope{pad, y + line, width - pad, y + scopeHeight - dc.padding1};
-				if (count > 1 && scope.width() > 2 && scope.height() > 2)
+				const auto wave = lib64::host::sid_waveform_name(voice.control);
+				const int waveW = dc.measure_text(wave, render::font_face::code, render::text_style::single_line, 10000)
+				                      .cx +
+				                  px(12);
+				qtext(std::format("Voice {}", v + 1), {x0, y, x1 - waveW, y + lh}, pal::text(), a);
+				badge(wave, {x1 - waveW, y - px(2), x1, y + lh + px(2)}, c(pal::information(), a), pal::on_badge(), a);
+				y += lh + px(6);
+				dc.draw_rect({x0, y, x1, y + 1}, sh(pal::line(), a));
+				y += px(3);
+
+				const core::recti shapeRect{x0, y, x1, y + px(36)};
+				if (tune && !shapeRect.is_empty())
 				{
-					std::vector<core::pointd> points;
-					const int columns = (std::min)(scope.width(), static_cast<int>(count));
-					points.reserve(static_cast<size_t>(columns));
-					for (int c = 0; c < columns; ++c)
+					const int cols = (std::max)(1, shapeRect.width() / traceCol);
+					add_trace(rects, shapeRect, voice_shape(voice, shapeRect, cols), traceThick,
+					          c(voice.gate() ? pal::accent_light() : pal::text_faint(), a));
+				}
+				y = shapeRect.bottom + px(8);
+
+				const int labelW = px(40);
+				const int valueW = px(50);
+				const auto meterRow =
+					[&](const std::string_view label, const int value, const double frac, const core::color32 fillCol)
+				{
+					qtext(std::string(label), {x0, y, x0 + labelW, y + lh}, pal::text_muted(), a);
+					const int barH = px(12);
+					const int barTop = y + (lh - barH) / 2;
+					const core::recti track{x0 + labelW, barTop, x1 - valueW, barTop + barH};
+					dc.draw_rounded_rect(track, sh(pal::raised(), a), px(2));
+					if (tune) add_meter(rects, track, frac, inset, c(fillCol, a));
+					qtext(std::to_string(value), {x1 - valueW, y, x1, y + lh}, pal::text(), a,
+					      render::text_style::single_line_far);
+					y += lh + px(6);
+				};
+				meterRow("FREQ", voice.frequency, voice.frequency / 65535.0, pal::accent());
+				meterRow("ENV", voice.envelope, voice.envelope / 255.0, pal::green());
+
+				if (!g.compact)
+				{
+					int ax = x0;
+					const std::pair<std::string_view, int> adsr[] = {{"A:", voice.attack},
+					                                                 {"D:", voice.decay},
+					                                                 {"S:", voice.sustain},
+					                                                 {"R:", voice.release}};
+					for (const auto& [name, val] : adsr)
 					{
-						const auto s = samples[static_cast<size_t>(c) * count / static_cast<size_t>(columns)];
-						points.push_back({scope.left + static_cast<double>(c) * scope.width() / columns,
-						                  scope.top + scope.height() * (0.5 - s / 65536.0)});
+						const auto num = std::to_string(val);
+						const int nw =
+							dc.measure_text(name, render::font_face::code, render::text_style::single_line, 10000).cx;
+						const int vw =
+							dc.measure_text(num, render::font_face::code, render::text_style::single_line, 10000).cx;
+						qtext(std::string(name), {ax, y, ax + nw, y + lh}, pal::text_muted(), a);
+						qtext(num, {ax + nw, y, ax + nw + vw, y + lh}, pal::text(), a);
+						ax += nw + vw + px(12);
 					}
-					dc.draw_polyline(points, accent, (std::max)(1.0, dc.scale_factor));
+					y += lh + px(6);
 				}
-			}
-			y += scopeHeight + dc.padding2;
 
-			// The filter, the voices it takes, its cutoff and resonance, and the volume.
-			const int filterHeight = rowHeight + dc.padding2 * 2;
-			if (y + filterHeight > height) return;
-			card(dc, {pad / 2, y, width - pad / 2, y + filterHeight});
-			{
-				const int top = y + dc.padding2;
-				int x = pad;
-				text(dc, "Filter", {x, top, x + nameWidth, top + rowHeight}, render::font_face::dialog, quiet);
-				x += nameWidth;
-				const auto mode = now.regs[0x18];
-				const auto routing = now.regs[0x17];
-				constexpr std::array<std::string_view, 6> lamps{"LP", "BP", "HP", "V1", "V2", "V3"};
-				const std::array<bool, 6> lit{(mode & 0x10) != 0,    (mode & 0x20) != 0,    (mode & 0x40) != 0,
-				                              (routing & 0x01) != 0, (routing & 0x02) != 0, (routing & 0x04) != 0};
-				const int lampWidth = text_width(dc, "HP") + dc.padding2;
-				for (size_t i = 0; i < lamps.size(); ++i)
-				{
-					const core::recti badge{x, top, x + lampWidth, top + rowHeight};
-					if (playing && lit[i])
-						dc.draw_rounded_rect(badge, role(theme::Role::highlight, 0.45f), dc.padding1);
-					text(dc, lamps[i], badge, render::font_face::code, playing && lit[i] ? ink : quiet,
-					     render::text_style::single_line_center);
-					x += lampWidth + dc.padding1;
-				}
-				x += dc.padding2;
-				const int rest = width - pad - x;
-				const int each = (std::max)(0, (rest - dc.padding2 * 2) / 3);
-				const int mid = top + rowHeight / 2;
-				const int meterHeight = (std::max)(2, rowHeight / 4);
-				const auto cutoff = (now.regs[0x15] & 0x07) | now.regs[0x16] << 3;
-				meter(dc, {x, mid - meterHeight / 2, x + each, mid + meterHeight / 2 + 1},
-				      playing ? cutoff / 2047.0 : 0.0, accent);
-				x += each + dc.padding2;
-				meter(dc, {x, mid - meterHeight / 2, x + each, mid + meterHeight / 2 + 1},
-				      playing ? (routing >> 4) / 15.0 : 0.0, accent);
-				x += each + dc.padding2;
-				meter(dc, {x, mid - meterHeight / 2, x + each, mid + meterHeight / 2 + 1},
-				      playing ? (mode & 0x0F) / 15.0 : 0.0, ink);
-			}
-			y += filterHeight + dc.padding2;
+				const bool inlineBtns = !g.buttonsWrap;
+				const int rowTop = inlineBtns ? g.mute[static_cast<size_t>(v)].top : y;
+				const int rowBot = rowTop + lh + px(4);
+				const int noteRight = inlineBtns ? g.mute[static_cast<size_t>(v)].left : x1;
+				const int gateW =
+					dc.measure_text("GATE", render::font_face::code, render::text_style::single_line, 10000).cx +
+					px(10);
+				const core::recti gateRect{x0, rowTop, x0 + gateW, rowBot};
+				const bool gateOn = tune && voice.gate();
+				dc.draw_rounded_rect(gateRect, sh(pal::raised(), a), px(3));
+				if (gateOn) add_rect(rects, gateRect.inflate(-inset), c(pal::green(), a));
+				qtext("GATE", gateRect, gateOn ? pal::on_badge() : pal::text(), a,
+				      render::text_style::single_line_center);
 
-			// The registers the tune writes, a voice to a row and the filter's last, lit as they are written and faded
-			// as they go untouched.
-			const int cellHeight = line + dc.padding1;
-			const int gridHeight = line + cellHeight * 4 + dc.padding2 * 2;
-			if (y + gridHeight > height) return;
-			card(dc, {pad / 2, y, width - pad / 2, y + gridHeight});
-			text(dc, "Register writes", {pad, y + dc.padding1, width - pad, y + dc.padding1 + line},
-			     render::font_face::dialog, quiet);
-			std::array<lib64::host::sid_frame_state, 25> recent{};
-			const auto count = tune->frames_before(seconds_, recent.data(), recent.size());
-			const int cellWidth = text_width(dc, "00", render::font_face::code) + dc.padding2;
-			for (int reg = 0; reg < lib64::host::sid_register_count; ++reg)
+				const auto note = tune ? lib64::host::sid_note_name(voice.frequency, details.clock_hz) : std::string{};
+				qtext(note.empty() ? std::string("-") : note, {gateRect.right + px(8), rowTop, noteRight, rowBot},
+				      pal::text(), a);
+
+				const auto muteRect = g.mute[static_cast<size_t>(v)];
+				const auto soloRect = g.solo[static_cast<size_t>(v)];
+				const bool isMuted = mix_.muted[static_cast<size_t>(v)];
+				const bool isSolo = mix_.solo == v;
+				parts_.emplace_back(mutePart + v, muteRect);
+				parts_.emplace_back(soloPart + v, soloRect);
+				badge("Mute", muteRect, isMuted ? c(pal::red()) : sh(pal::raised(), hot_ == mutePart + v ? 1.8f : 1.0f),
+				      isMuted ? pal::on_badge() : pal::text_muted());
+				badge("Solo", soloRect,
+				      isSolo ? c(pal::orange()) : sh(pal::raised(), hot_ == soloPart + v ? 1.8f : 1.0f),
+				      isSolo ? pal::on_badge() : pal::text_muted());
+			}
+
+			// Output oscilloscope panel.
+			if (!g.output.is_empty())
 			{
-				const int rowIndex = reg < 21 ? reg / 7 : 3;
-				const int column = reg < 21 ? reg % 7 : reg - 21;
-				const int x = pad + column * (cellWidth + dc.padding1);
-				const int top = y + dc.padding1 + line + rowIndex * cellHeight;
-				const core::recti cell{x, top, x + cellWidth, top + cellHeight - 1};
-				// How recently it was written with a new value: 1 in the frame shown, falling over the frames before.
-				double activity = 0.0;
-				for (size_t k = count; k-- > 1;)
+				const auto& r = g.output;
+				qtext("Output", {r.left, r.top + pad, r.right, r.top + pad + lh}, pal::text_muted(), 1.0f,
+				      render::text_style::single_line_center);
+				const core::recti scopeRect{r.left + pad, r.top + pad + lh + px(8), r.right - pad, r.bottom - pad};
+				const int mid = (scopeRect.top + scopeRect.bottom) / 2;
+				dc.draw_rect({scopeRect.left, mid, scopeRect.right, mid + 1}, sh(pal::line()));
+				if (tune && !scopeRect.is_empty())
 				{
-					if (recent[k].writes[static_cast<size_t>(reg)] > 0 &&
-					    recent[k].regs[static_cast<size_t>(reg)] != recent[k - 1].regs[static_cast<size_t>(reg)])
+					std::int16_t samples[scopeWindow]{};
+					const size_t count = tune->samples_before(seconds_, samples, scopeWindow);
+					if (count > 0)
 					{
-						activity = 1.0 - static_cast<double>(count - 1 - k) / static_cast<double>(recent.size());
-						break;
+						const int cols = (std::max)(1, scopeRect.width() / traceCol);
+						add_trace(rects, scopeRect, scope_trace(samples, count, scopeRect, cols), traceThick,
+						          c(pal::accent_light()));
 					}
 				}
-				if (playing && activity > 0.0)
-					dc.draw_rect(cell, role(theme::Role::highlight, static_cast<float>(0.15 + 0.5 * activity)));
-				text(dc, std::format("{:02X}", now.regs[static_cast<size_t>(reg)]), cell, render::font_face::code,
-				     playing ? ink : quiet, render::text_style::single_line_center);
 			}
+
+			// Filter & Volume panel.
+			if (!g.filter.is_empty())
+			{
+				const auto& r = g.filter;
+				const auto& regs = state.regs;
+				const int cutoff = ((regs[0x16] << 3) | (regs[0x15] & 0x07)) & 0x7FF;
+				const int resonance = regs[0x17] >> 4;
+				const auto routing = regs[0x17];
+				const auto mode = regs[0x18];
+				const int volume = mode & 0x0F;
+
+				int y = r.top + pad;
+				qtext("Filter", {r.left, y, r.right, y + lh}, pal::text_muted(), 1.0f,
+				      render::text_style::single_line_center);
+				y += lh + px(8);
+
+				const int x0 = r.left + pad;
+				const int x1 = r.right - pad;
+				const int colGap = px(24);
+				const int badgeGap = px(6);
+				const int badgeW = (std::max)(px(30), dc.measure_text("V3", render::font_face::code,
+				                                                      render::text_style::single_line, 10000)
+				                                              .cx +
+				                                          px(14));
+				const int badgesW = badgeW * 6 + badgeGap * 4 + colGap;
+				const int barsW = g.filterWraps ? (x1 - x0 - colGap) / 2
+				                                : (std::max)(px(60), (x1 - x0 - badgesW - colGap * 2) / 2);
+
+				const auto param = [&](const int left, const std::string_view label, const int value, const double frac)
+				{
+					const int right = left + barsW;
+					qtext(std::string(label), {left, y, right, y + lh}, pal::text_muted());
+					const core::recti track{left, y + lh + px(4), right, y + lh + px(14)};
+					dc.draw_rounded_rect(track, sh(pal::raised()), px(2));
+					if (tune) add_meter(rects, track, frac, inset, c(pal::accent()));
+					qtext(std::to_string(value), {left, y + lh + px(18), right, y + lh * 2 + px(18)}, pal::text());
+				};
+				param(x0, "CUTOFF", cutoff, cutoff / 2047.0);
+				param(x0 + barsW + colGap, "RES", resonance, resonance / 15.0);
+
+				int lx = g.filterWraps ? x0 : x0 + (barsW + colGap) * 2;
+				const int badgeTop = g.filterWraps ? y + lh * 2 + px(18) + px(10) : y + px(8);
+				constexpr std::string_view lampNames[] = {"LP", "BP", "HP", "V1", "V2", "V3"};
+				const bool lit[] = {(mode & 0x10) != 0,    (mode & 0x20) != 0,    (mode & 0x40) != 0,
+				                    (routing & 0x01) != 0, (routing & 0x02) != 0, (routing & 0x04) != 0};
+				for (size_t i = 0; i < std::size(lampNames); ++i)
+				{
+					if (i == 3) lx += colGap - badgeGap;
+					const core::recti lamp{lx, badgeTop, lx + badgeW, badgeTop + lh + px(8)};
+					dc.draw_rounded_rect(lamp, sh(pal::raised()), px(3));
+					if (tune && lit[i]) add_rect(rects, lamp.inflate(-inset), c(pal::accent()));
+					qtext(std::string(lampNames[i]), lamp, (tune && lit[i]) ? pal::on_badge() : pal::text(), 1.0f,
+					      render::text_style::single_line_center);
+					lx += badgeW + badgeGap;
+				}
+
+				y += lh * 2 + px(18) + px(6);
+				if (g.filterWraps) y += lh + px(8) + px(10);
+				dc.draw_rect({x0, y, x1, y + 1}, sh(pal::line()));
+				y += px(6);
+
+				const int labelW = (std::max)(px(80), dc.measure_text("Volume", render::font_face::code,
+				                                                      render::text_style::single_line, 10000)
+				                                              .cx +
+				                                          px(12));
+				qtext("Volume", {x0, y, x0 + labelW, y + px(24)}, pal::text_muted());
+				const int barsLeft = x0 + labelW;
+				const int stepGap = px(3);
+				const int stepW = (std::max)(1, (x1 - barsLeft - stepGap * 14) / 15);
+				for (int i = 0; i < 15; ++i)
+				{
+					const int sx = barsLeft + i * (stepW + stepGap);
+					const core::recti stepRect{sx, y + px(2), sx + stepW, y + px(22)};
+					dc.draw_rounded_rect(stepRect, sh(pal::raised()), px(2));
+					if (tune && i < volume)
+					{
+						const auto col = i < 5 ? pal::green() : i < 10 ? pal::orange() : pal::red();
+						add_rect(rects, stepRect.inflate(-inset), c(col));
+					}
+				}
+			}
+
+			// Register writes grid.
+			if (!g.registers.is_empty())
+			{
+				const auto& r = g.registers;
+				int y = r.top + pad;
+				qtext("Register writes", {r.left, y, r.right, y + lh}, pal::text_muted(), 1.0f,
+				      render::text_style::single_line_center);
+				y += lh + px(8);
+
+				std::array<float, lib64::host::sid_register_count> activity{};
+				if (frameCount >= 2)
+				{
+					for (size_t f = 1; f < frameCount; ++f)
+					{
+						const float age = static_cast<float>(frameCount - 1 - f);
+						const float strength = (std::max)(0.0f, 1.0f - age / static_cast<float>(activityFrames));
+						for (int reg = 0; reg < lib64::host::sid_register_count; ++reg)
+							if (frames[f].regs[static_cast<size_t>(reg)] !=
+							    frames[f - 1].regs[static_cast<size_t>(reg)])
+								activity[static_cast<size_t>(reg)] = (std::max)(activity[static_cast<size_t>(reg)],
+								                                                strength);
+					}
+				}
+
+				const int x0 = r.left + pad;
+				const int x1 = r.right - pad;
+				const int cellGap = px(4);
+				const int cellW = (std::max)(1, (x1 - x0 - cellGap * (registerColumns - 1)) / registerColumns);
+				const int cellH = (std::max)(lh * 2 + px(8),
+				                             (r.bottom - pad - y - cellGap * (registerRows - 1)) / registerRows);
+				for (int i = 0; i < lib64::host::sid_register_count; ++i)
+				{
+					const int col = i % registerColumns;
+					const int row = i / registerColumns;
+					const int cx = x0 + col * (cellW + cellGap);
+					const int cy = y + row * (cellH + cellGap);
+					const core::recti cell{cx, cy, cx + cellW, cy + cellH};
+					dc.draw_rounded_rect(cell, sh(pal::raised()), px(2));
+					if (activity[static_cast<size_t>(i)] > 0.0f)
+						add_rect(rects, cell.inflate(-inset), c(pal::accent(), activity[static_cast<size_t>(i)]));
+					const bool bright = activity[static_cast<size_t>(i)] > 0.55f;
+					qtext(std::string(registerNames[i]),
+					      {cell.left, cell.top + px(4), cell.right, cell.top + px(4) + lh},
+					      bright ? pal::on_badge() : pal::text_muted(), 1.0f, render::text_style::single_line_center);
+					qtext(std::format("{:02X}", state.regs[static_cast<size_t>(i)]),
+					      {cell.left, cell.top + px(4) + lh, cell.right, cell.bottom - px(4)},
+					      bright ? pal::on_badge() : pal::text(), 1.0f, render::text_style::single_line_center);
+				}
+			}
+
+			if (!rects.empty())
+			{
+				if (!verts_) verts_ = dc.create_vertices();
+				if (verts_)
+				{
+					verts_->update_rects(rects);
+					dc.draw_vertices(verts_);
+				}
+			}
+			for (const auto& t : texts) dc.draw_text(t.text, t.rect, render::font_face::code, t.style, t.col, {});
 		}
 
-		void on_pointer_move(const ::platform::pointer_event& e) override { hover(part_at(e.loc)); }
-		void on_pointer_leave(const ::platform::pointer_event&) override { hover(noPart); }
-		void on_pointer_down(const ::platform::pointer_event& e) override { pressed_ = part_at(e.loc); }
-
-		void on_pointer_up(const ::platform::pointer_event& e) override
+		bool on_event(const ::ui::control_event& event) override
 		{
-			const auto part = part_at(e.loc);
-			const bool click = part != noPart && part == pressed_;
-			pressed_ = noPart;
-			if (click) press(part);
+			return ::ui::dispatch(event, [this](const ::ui::pointer_move_event& e) { hover(part_at(e.loc)); },
+			                      [this](const ::ui::pointer_leave_event&) { hover(noPart); },
+			                      [this](const ::ui::pointer_down_event& e) { pressed_ = part_at(e.loc); },
+			                      [this](const ::ui::pointer_up_event& e)
+			{
+				const auto part = part_at(e.loc);
+				const bool click = part != noPart && part == pressed_;
+				pressed_ = noPart;
+				if (click) press(part);
+			});
 		}
 
 		::platform::cursor cursor_at(const core::pointi loc) const override
@@ -887,7 +1711,6 @@ namespace iw
 			return part_at(loc) != noPart ? ::platform::cursor::link : ::platform::cursor::normal;
 		}
 
-		// A part as the panel was last drawn: a tune's chip, the arrows, a voice's mute or solo.
 		static constexpr int noPart = -1;
 		static constexpr int previousTune = 1000;
 		static constexpr int nextTune = 1001;
@@ -937,13 +1760,6 @@ namespace iw
 		const lib64::host::sid_voice_mix& mix() const { return mix_; }
 
 	private:
-		void add(render::draw_context& dc, const core::recti area, const int part, const std::string_view label,
-		         const bool checked) const
-		{
-			parts_.emplace_back(part, area);
-			button(dc, area, label, hot_ == part, pressed_ == part && hot_ == part, icon_index::none, checked);
-		}
-
 		void hover(const int part)
 		{
 			if (part == hot_) return;
@@ -958,13 +1774,70 @@ namespace iw
 		int hot_{noPart};
 		int pressed_{noPart};
 		mutable std::vector<std::pair<int, core::recti>> parts_;
+		mutable render::vertices_ptr verts_;
 	};
 
-	// The tracker monitor, after Diffractor's: the module's details, where it is - its order, pattern, row, speed and
-	// tempo - and its pattern about the row playing, a column for each channel the pane has room for, each under its
-	// level and the mute and solo that silence it.
+	// The tracker monitor at parity with Diffractor's ui_tracker.cpp: stack panel, adaptive status line,
+	// Follow playback + manual wheel scroll, empty-channel omission, responsive cell detail shedding
+	// (full -> effect -> instrument -> note), channel headers with VU levels and Mute/Solo icon buttons,
+	// smooth-scrolling playhead bar with previous/next patterns faded above and below.
 	class TrackerPanel final : public ::ui::control
 	{
+		static constexpr float silencedAlpha = 0.45f;
+		static constexpr std::string_view templateCell = "C-5 01 v64 C20";
+
+		enum class CellDetail
+		{
+			note,
+			instrument,
+			effect,
+			full
+		};
+
+		static std::vector<std::string_view> cell_fields(const std::string_view cell)
+		{
+			std::vector<std::string_view> fields;
+			size_t start = 0;
+			while (start < cell.size())
+			{
+				const auto space = cell.find(' ', start);
+				const auto stop = space == std::string_view::npos ? cell.size() : space;
+				if (stop > start) fields.push_back(cell.substr(start, stop - start));
+				start = stop + 1;
+			}
+			return fields;
+		}
+
+		static bool is_empty_field(const std::string_view field)
+		{
+			return std::ranges::all_of(field, [](const char ch) { return ch == '.'; });
+		}
+
+		static std::string cell_text(const std::string_view cell, const CellDetail detail)
+		{
+			const auto fields = cell_fields(cell);
+			if (fields.empty()) return std::string(cell);
+			std::vector<std::string_view> kept;
+			const auto take = static_cast<std::ptrdiff_t>((std::min)(size_t{2}, fields.size()));
+			switch (detail)
+			{
+			case CellDetail::note: kept.assign(fields.begin(), fields.begin() + 1); break;
+			case CellDetail::instrument: kept.assign(fields.begin(), fields.begin() + take); break;
+			case CellDetail::effect:
+				kept.assign(fields.begin(), fields.begin() + take);
+				if (fields.size() > 2) kept.push_back(fields.back());
+				break;
+			case CellDetail::full: kept = fields; break;
+			}
+			std::string result;
+			for (const auto f : kept)
+			{
+				if (!result.empty()) result += ' ';
+				result += f;
+			}
+			return result;
+		}
+
 	public:
 		explicit TrackerPanel(std::filesystem::path path) : path_(std::move(path))
 		{
@@ -978,159 +1851,384 @@ namespace iw
 		}
 
 		void position(const double seconds) { seconds_ = seconds; }
+		void playing(const bool isPlaying) { playing_ = isPlaying; }
 
 		void paint(render::draw_context& dc, bool) const override
 		{
+			namespace pal = monitor_palette;
 			parts_.clear();
+			const core::recti panel(0, 0, bounds.width(), bounds.height());
+			::ui::draw_panel_background(dc, panel);
+			const render::scoped_clip clip(dc, panel);
+
 			const auto tune = retro::playing_tracker(path_);
 			const auto details = tune ? tune->details() : nullptr;
-			const auto ink = role(theme::Role::windowText);
-			const auto quiet = role(theme::Role::grayText);
-			const auto accent = role(theme::Role::highlight);
-			const int width = bounds.width();
-			const int height = bounds.height();
-			const int pad = dc.padding2 * 2;
-			const int line = dc.text_line_height(render::font_face::dialog);
-			const int titleLine = dc.text_line_height(render::font_face::title);
-			int y = pad;
-
-			const auto title = details && !details->title.empty() ? details->title
-			                                                      : desktop::utf8(path_.filename().wstring());
-			text(dc, title, {pad, y, width - pad, y + titleLine}, render::font_face::title, ink);
-			y += titleLine;
-			std::string about;
-			if (details)
-				for (const auto* part : {&details->artist, &details->type, &details->tracker})
-					if (!part->empty()) about += (about.empty() ? "" : " \u00b7 ") + *part;
-			text(dc, details ? about : "Reading the module...", {pad, y, width - pad, y + line},
-			     render::font_face::dialog, quiet);
-			y += line;
-
 			media::TrackerFrame frame;
-			const bool playing = tune && tune->frame_at(seconds_, frame) && frame.pattern;
-			if (details)
+			const bool hasFrame = tune && tune->frame_at(seconds_, frame) && frame.pattern;
+			if (hasFrame) lastPattern_ = frame.pattern;
+
+			const float alpha = dc.colors.alpha;
+			const auto c = [alpha](const core::color32 rgb, const float a = 1.0f)
 			{
-				const auto where =
-					playing
-						? std::format("Order {} of {} \u00b7 Pattern {} \u00b7 Row {} \u00b7 Speed {} \u00b7 Tempo {}",
-				                      frame.order + 1, details->orders, frame.pattern->index, frame.row, frame.speed,
-				                      std::lround(frame.tempo))
-						: std::format("{} orders \u00b7 {} patterns \u00b7 {} channels", details->orders,
-				                      details->patterns, details->channels.size());
-				text(dc, where, {pad, y, width - pad, y + line}, render::font_face::dialog, quiet);
-				y += line;
+				return core::color(rgb, alpha * a);
+			};
+			const auto sh = [alpha](const pal::Shade s, const float a = 1.0f)
+			{
+				return core::color(s.rgb, alpha * a * s.alpha);
+			};
+
+			const int pad = ::core::round(::ui::panel_element::content_padding * dc.scale_factor);
+			const int lineH = dc.text_line_height(render::font_face::code);
+			const int rowH = lineH + ::core::round(2.0 * dc.scale_factor);
+			const int radius = (std::max)(1, ::core::round(3.0 * dc.scale_factor));
+			const double charW = (std::max)(1.0, dc.measure_text("0000000000", render::font_face::code,
+			                                                     render::text_style::single_line, 100000)
+			                                             .cx /
+			                                         10.0);
+			const int numbersW = ::core::round(charW * 3.5);
+
+			// Non-empty channels, or all channels if none populated.
+			std::vector<int> channels;
+			const int totalCh = details && !details->channels.empty() ? static_cast<int>(details->channels.size())
+			                    : lastPattern_                        ? lastPattern_->channels
+			                                                          : 0;
+			for (int ch = 0; ch < totalCh; ++ch)
+			{
+				const bool empty = details && static_cast<size_t>(ch) < details->emptyChannels.size() &&
+				                   details->emptyChannels[static_cast<size_t>(ch)];
+				if (!empty) channels.push_back(ch);
 			}
-			y += dc.padding2;
-			if (!details) return;
+			if (channels.empty())
+				for (int ch = 0; ch < totalCh; ++ch) channels.push_back(ch);
+			const int chCount = static_cast<int>(channels.size());
 
-			// The pattern: a column of row numbers, then a column for each channel that fits.
-			const int code = dc.text_line_height(render::font_face::code);
-			const int charWidth = (std::max)(1, text_width(dc, "0000000000", render::font_face::code) / 10);
-			const int numberWidth = charWidth * 4;
-			const auto cell = details->cell.empty() ? std::string("... .. .. ...") : details->cell;
-			const int cellWidth = static_cast<int>(cell.size()) * charWidth + dc.padding2;
-			const int channels = static_cast<int>(details->channels.size());
-			const int fits = (std::max)(1, (width - pad * 2 - numberWidth) / (std::max)(1, cellWidth));
-			const int shown = (std::min)(channels, fits);
-			const int headerHeight = line + dc.padding1 * 3 + (std::max)(3, line / 4);
-			const int left = pad + numberWidth;
-			const int gridTop = y + headerHeight;
-			if (gridTop + code * 3 > height) return;
-			card(dc, {pad / 2, y, width - pad / 2, height - dc.padding1});
-
-			// Each channel's heading: its number, its level, and its mute and solo where the column has room.
-			const auto mix = tune->mix();
-			const int toggle = line + dc.padding1;
-			for (int c = 0; c < shown; ++c)
+			// Responsive cell detail shedding so all channels fit before introducing channel paging arrows.
+			const std::string_view sampleCell = details && !details->cell.empty() ? std::string_view(details->cell)
+			                                                                      : templateCell;
+			const double availGridW = (std::max)(1.0, static_cast<double>(panel.width() - pad * 2 - numbersW));
+			CellDetail detail = CellDetail::full;
+			int cellChars = static_cast<int>(sampleCell.size());
+			int visibleCh = chCount;
+			if (chCount > 0)
 			{
-				const int x = left + c * cellWidth;
-				const core::recti head{x, y + dc.padding1, x + cellWidth - dc.padding1, y + dc.padding1 + line};
-				const bool silent = mix.is_silent(c);
-				text(dc, std::to_string(c + 1), head, render::font_face::dialog, silent ? quiet : ink);
-				if (head.width() >= toggle * 2 + text_width(dc, "00") + dc.padding2)
+				for (const auto d : {CellDetail::full, CellDetail::effect, CellDetail::instrument, CellDetail::note})
 				{
-					add(dc,
-					    {head.right - toggle * 2 - dc.padding1, head.top, head.right - toggle - dc.padding1,
-					     head.bottom},
-					    mutePart + c, "M", c < static_cast<int>(mix.muted.size()) && mix.muted[static_cast<size_t>(c)]);
-					add(dc, {head.right - toggle, head.top, head.right, head.bottom}, soloPart + c, "S", mix.solo == c);
+					detail = d;
+					cellChars = (std::max)(1, static_cast<int>(cell_text(sampleCell, d).size()));
+					const int shown = static_cast<int>((availGridW + charW) / ((cellChars + 1) * charW));
+					visibleCh = std::clamp(shown, 1, chCount);
+					if (shown >= chCount) break;
 				}
-				const int levelTop = head.bottom + dc.padding1;
-				const double level = playing && static_cast<size_t>(c) < frame.levels.size()
-				                         ? frame.levels[static_cast<size_t>(c)]
-				                         : 0.0;
-				meter(dc, {x, levelTop, x + cellWidth - dc.padding2, levelTop + (std::max)(3, line / 4)}, level,
-				      silent ? quiet : accent);
 			}
-			if (shown < channels)
-				text(dc, std::format("+{}", channels - shown), {width - pad - numberWidth, y, width - pad, y + line},
-				     render::font_face::dialog, quiet, render::text_style::single_line_far);
+			visibleChannels_ = visibleCh;
+			channelCount_ = chCount;
+			firstChannel_ = std::clamp(firstChannel_, 0, (std::max)(0, chCount - visibleCh));
 
-			if (!playing) return;
-			const auto& pattern = *frame.pattern;
-			const int visible = (std::max)(1, (height - dc.padding2 - gridTop) / code);
-			const int first = frame.row - visible / 2;
-			const int currentTop = gridTop + (frame.row - first) * code;
-			dc.draw_rect({pad / 2, currentTop, width - pad / 2, currentTop + code},
-			             role(theme::Role::highlight, 0.30f));
-			for (int i = 0; i < visible; ++i)
+			// Status line: Order/Total · Pattern XX · Row XX · BPM · Speed, plus < > and Follow.
+			const int statusH = lineH + ::core::round(4.0 * dc.scale_factor);
+			const core::recti statusRect{pad, pad, panel.right - pad, pad + statusH};
+			int rightEdge = statusRect.right;
+			const auto badge = [&](const std::string_view label, const core::recti r, const bool lit,
+			                       const render::font_face face, const int partId)
 			{
-				const int row = first + i;
-				if (row < 0 || row >= pattern.rows) continue;
-				const int top = gridTop + i * code;
-				text(dc, std::format("{:3}", row), {pad, top, left, top + code}, render::font_face::code, quiet);
-				for (int c = 0; c < shown && c < pattern.channels; ++c)
+				parts_.emplace_back(partId, r);
+				const bool hot = hot_ == partId;
+				dc.draw_rounded_rect(r, lit ? c(pal::accent()) : sh(pal::raised(), hot ? 1.8f : 1.0f), radius);
+				dc.draw_text(label, r, face, render::text_style::single_line_center,
+				             c(lit ? pal::on_badge() : pal::text_muted()), {});
+			};
+
+			const int followW =
+				dc.measure_text("Follow", render::font_face::dialog, render::text_style::single_line, 10000).cx +
+				dc.padding2 * 2;
+			if (rightEdge - followW > statusRect.left + dc.padding2)
+			{
+				const core::recti followRect{rightEdge - followW, statusRect.top, rightEdge, statusRect.bottom};
+				badge("Follow", followRect, follow_, render::font_face::dialog, followPart);
+				rightEdge = followRect.left - dc.padding1;
+			}
+			if (visibleCh < chCount)
+			{
+				const int arrowW = statusH;
+				const core::recti nextR{rightEdge - arrowW, statusRect.top, rightEdge, statusRect.bottom};
+				const core::recti prevR{nextR.left - dc.padding1 - arrowW, statusRect.top, nextR.left - dc.padding1,
+				                        statusRect.bottom};
+				badge("<", prevR, false, render::font_face::code, prevChannelsPart);
+				badge(">", nextR, false, render::font_face::code, nextChannelsPart);
+				rightEdge = prevR.left - dc.padding1;
+			}
+
+			std::string statusText;
+			if (details && hasFrame)
+			{
+				const int orders = (std::max)(1, details->orders);
+				const std::array<std::string, 5> parts = {
+					std::format("{:02X}/{:02X}", frame.order, orders - 1),
+					std::format("Pattern {:02X}", frame.pattern->index),
+					std::format("Row {:02X}", frame.row),
+					std::format("{:.0f} BPM", frame.tempo),
+					std::format("Speed {}", frame.speed),
+				};
+				std::array<bool, 5> keep{true, true, true, true, true};
+				const auto join = [&]
 				{
-					const auto& value = pattern.cells[static_cast<size_t>(row) * pattern.channels + c];
-					const int x = left + c * cellWidth;
-					const bool silent = mix.is_silent(c);
-					// Runs of one highlight - note, instrument, volume, effect - each in its colour.
-					size_t start = 0;
-					while (start < value.text.size())
+					std::string out;
+					for (size_t i = 0; i < parts.size(); ++i)
 					{
-						const char mark = start < value.highlight.size() ? value.highlight[start] : ' ';
-						size_t end = start + 1;
-						while (end < value.text.size() &&
-						       (end < value.highlight.size() ? value.highlight[end] : ' ') == mark)
-							++end;
-						const auto colour = silent                       ? quiet
-						                    : mark == 'n' || mark == 'm' ? ink
-						                    : mark == 'i'                ? accent
-						                    : mark == 'u' || mark == 'v' ? rgb(0x2E9E5B)
-						                    : mark == 'e' || mark == 'f' ? rgb(0xD08A2B)
-						                                                 : quiet;
-						const int at = x + static_cast<int>(start) * charWidth;
-						text(dc, std::string_view(value.text).substr(start, end - start),
-						     {at, top, at + static_cast<int>(end - start) * charWidth + charWidth, top + code},
-						     render::font_face::code, colour);
-						start = end;
+						if (!keep[i]) continue;
+						if (!out.empty()) out += "  \xC2\xB7  ";
+						out += parts[i];
+					}
+					return out;
+				};
+				const int textRoom = rightEdge - dc.padding2 - statusRect.left;
+				statusText = join();
+				for (const int drop : {4, 0, 3})
+				{
+					if (dc.measure_text(statusText, render::font_face::code, render::text_style::single_line, 100000)
+					        .cx <= textRoom)
+						break;
+					keep[static_cast<size_t>(drop)] = false;
+					statusText = join();
+				}
+			}
+			else if (details)
+			{
+				statusText = std::format("{} orders  \xC2\xB7  {} patterns  \xC2\xB7  {} channels", details->orders,
+				                         details->patterns, chCount);
+			}
+			else statusText = "Loading...";
+
+			dc.draw_text(statusText, {statusRect.left, statusRect.top, rightEdge - dc.padding2, statusRect.bottom},
+			             render::font_face::code, render::text_style::single_line, c(pal::text()), {});
+
+			if (chCount == 0) return;
+
+			// Centred table geometry.
+			const double colW = (cellChars + 1) * charW;
+			const int tableW = numbersW + ::core::round(visibleCh * colW - charW);
+			const int gridLeftX = (std::max)(pad, (panel.width() - tableW) / 2);
+			const int colsLeft = gridLeftX + numbersW;
+			const int bandPad = (std::min)(dc.padding2, gridLeftX - pad);
+			const int toggleH = (std::max)(lineH, dc.icon_cxy);
+			const int headerTop = statusRect.bottom + dc.padding2;
+			const int headerH = lineH + dc.padding1 + toggleH + dc.padding1;
+			const int gridTop = headerTop + headerH;
+			const int gridBottom = panel.bottom - pad;
+			if (gridBottom <= gridTop + rowH) return;
+			const core::recti gridRect{gridLeftX, gridTop, gridLeftX + tableW, gridBottom};
+			gridArea_ = {panel.left, headerTop, panel.right, gridBottom};
+
+			const auto mix = tune ? tune->mix() : media::TrackerMix{};
+			const auto silentAlpha = [&mix](const int ch)
+			{
+				return mix.is_silent(ch) ? silencedAlpha : 1.0f;
+			};
+
+			// Vertical dividers between channels.
+			for (int i = 1; i < visibleCh; ++i)
+			{
+				const int x = colsLeft + ::core::round(i * colW - charW * 0.5);
+				dc.draw_rect({x, headerTop, x + 1, gridBottom}, sh(pal::line()));
+			}
+
+			// Channel headers: number over green VU level meter + Mute & Solo icon toggles.
+			for (int i = 0; i < visibleCh; ++i)
+			{
+				const int ch = channels[static_cast<size_t>(firstChannel_) + static_cast<size_t>(i)];
+				const float a = silentAlpha(ch);
+				const int x = colsLeft + ::core::round(i * colW);
+				const int w = (std::max)(4, ::core::round(cellChars * charW));
+				const core::recti levelRect{x, headerTop, x + w, headerTop + lineH};
+				const float level = hasFrame && static_cast<size_t>(ch) < frame.levels.size()
+				                        ? std::clamp(frame.levels[static_cast<size_t>(ch)], 0.0f, 1.0f)
+				                        : 0.0f;
+				dc.draw_rounded_rect(levelRect, sh(pal::raised(), a * 0.6f), radius);
+				if (level > 0.0f)
+				{
+					core::recti lit = levelRect;
+					lit.right = lit.left + ::core::round(lit.width() * level);
+					dc.draw_rounded_rect(lit, c(pal::green(), a * 0.75f), radius);
+				}
+				dc.draw_text(std::to_string(ch + 1), levelRect, render::font_face::code,
+				             render::text_style::single_line_center, c(pal::text(), a), {});
+
+				const int btnGap = (std::max)(2, dc.padding1 / 2);
+				const int btnW = (std::max)(1, (w - btnGap) / 2);
+				const int btnTop = levelRect.bottom + dc.padding1;
+				const core::recti muteR{x, btnTop, x + btnW, btnTop + toggleH};
+				const core::recti soloR{x + btnW + btnGap, btnTop, x + w, btnTop + toggleH};
+				const bool muted = static_cast<size_t>(ch) < mix.muted.size() && mix.muted[static_cast<size_t>(ch)];
+				const bool solo = mix.solo == ch;
+				parts_.emplace_back(mutePart + ch, muteR);
+				parts_.emplace_back(soloPart + ch, soloR);
+				const auto iconToggle =
+					[&](const core::recti r, const icon_index ic, const bool on, const core::color32 col, const int pid)
+				{
+					dc.draw_rounded_rect(r, on ? c(col) : sh(pal::raised(), hot_ == pid ? 1.8f : 1.0f), radius);
+					::ui::draw_icon(dc, ic, r, c(on ? pal::on_badge() : pal::text_muted()), {});
+				};
+				iconToggle(muteR, icon_index::mute, muted, pal::red(), mutePart + ch);
+				iconToggle(soloR, icon_index::headphones, solo, pal::orange(), soloPart + ch);
+			}
+
+			// Pattern rows.
+			const auto pattern = lastPattern_;
+			const int rows = pattern ? pattern->rows : 0;
+			const int visibleRows = (std::max)(1, gridRect.height() / rowH);
+			rowsVisible_ = visibleRows;
+			const int playingRow = hasFrame ? frame.row : -1;
+			const int topRow = follow_ && playingRow >= 0 ? playingRow - visibleRows / 2 : manualTopRow_;
+			if (follow_ && playingRow >= 0) manualTopRow_ = topRow;
+			const bool following = follow_ && playingRow >= 0;
+			const double glide = following && playing_ ? frame.rowProgress - 0.5 : 0.0;
+			const int glidePx = ::core::round(glide * rowH);
+
+			struct ShownRow
+			{
+				const media::TrackerPattern* source = nullptr;
+				int row = 0;
+				bool lit = false;
+				bool faint = false;
+				core::recti rect;
+			};
+			std::vector<ShownRow> shown;
+			for (int i = -1; i <= visibleRows; ++i)
+			{
+				const int r = topRow + i;
+				const int rTop = gridRect.top + i * rowH - glidePx;
+				const core::recti rRect{gridRect.left, rTop, gridRect.right, rTop + rowH};
+				if (r >= 0 && r < rows) shown.push_back({pattern.get(), r, r == playingRow, false, rRect});
+				else if (following && r < 0 && frame.previousPattern && frame.previousRow + 1 + r >= 0)
+					shown.push_back({frame.previousPattern.get(), frame.previousRow + 1 + r, false, true, rRect});
+				else if (following && r >= rows && frame.nextPattern && r - rows < frame.nextPattern->rows)
+					shown.push_back({frame.nextPattern.get(), r - rows, false, true, rRect});
+			}
+
+			const render::scoped_clip gridClip(dc, gridRect.inflate(bandPad, 0));
+			for (const auto& sr : shown)
+			{
+				const auto band = sr.rect.inflate(bandPad, 0);
+				const float faint = sr.faint ? 0.5f : 1.0f;
+				if (sr.lit && !following) dc.draw_rect(band, c(pal::accent(), 0.35f));
+				else if (sr.row % 4 == 0) dc.draw_rect(band, sh(pal::line(), 0.6f * faint));
+				if (sr.row == 0 && following)
+					dc.draw_rect({band.left, band.top, band.right, band.top + 1}, sh(pal::line(), 2.0f));
+			}
+			if (following)
+			{
+				const int barTop = gridRect.top + (playingRow - topRow) * rowH;
+				dc.draw_rect(core::recti{gridRect.left, barTop, gridRect.right, barTop + rowH}.inflate(bandPad, 0),
+				             c(pal::accent(), ::ui::style::is_light() ? 0.25f : 0.55f));
+			}
+
+			for (const auto& sr : shown)
+			{
+				const float faint = sr.faint ? 0.5f : 1.0f;
+				dc.draw_text(std::format("{:02X}", sr.row), {sr.rect.left, sr.rect.top, colsLeft, sr.rect.bottom},
+				             render::font_face::code, render::text_style::single_line,
+				             c(sr.lit ? pal::text() : pal::text_faint(), faint), {});
+				std::string line;
+				std::vector<render::text_highlight_t> spans;
+				for (int v = 0; v < visibleCh; ++v)
+				{
+					const int ch = channels[static_cast<size_t>(firstChannel_) + static_cast<size_t>(v)];
+					if (v > 0) line += ' ';
+					const size_t start = line.size();
+					const size_t idx = static_cast<size_t>(sr.row) * static_cast<size_t>(sr.source->channels) +
+					                   static_cast<size_t>(ch);
+					std::string text = ch < sr.source->channels && idx < sr.source->cells.size()
+					                       ? cell_text(sr.source->cells[idx].text, detail)
+					                       : std::string{};
+					text.resize(static_cast<size_t>(cellChars), ' ');
+					line += text;
+
+					const float a = silentAlpha(ch) * faint;
+					const auto fields = cell_fields(text);
+					size_t fieldStart = start;
+					for (size_t f = 0; f < fields.size(); ++f)
+					{
+						const auto& fld = fields[f];
+						const size_t at = line.find(fld, fieldStart);
+						if (at == std::string::npos) break;
+						core::color32 col = pal::text();
+						float fa = a;
+						if (is_empty_field(fld))
+						{
+							col = pal::text_faint();
+							fa *= 0.6f;
+						}
+						else if (f == 1) col = pal::accent_light();
+						else if (f > 1 && f + 1 == fields.size()) col = pal::orange();
+						else if (f > 1) col = pal::green();
+						spans.push_back(
+							{static_cast<std::uint32_t>(at), static_cast<std::uint32_t>(fld.size()), c(col, fa)});
+						fieldStart = at + fld.size();
 					}
 				}
+				dc.draw_text(line, spans, {colsLeft, sr.rect.top, sr.rect.right, sr.rect.bottom},
+				             render::font_face::code, render::text_style::single_line, c(pal::text(), faint), {});
+			}
+
+			if (!follow_ && chCount > 0 && (playingRow < topRow || playingRow >= topRow + visibleRows))
+			{
+				const auto table = gridRect.inflate(bandPad, 0);
+				dc.draw_rect({table.left, table.bottom - 2, table.right, table.bottom}, c(pal::accent(), 0.6f));
 			}
 		}
 
-		void on_pointer_move(const ::platform::pointer_event& e) override { hover(part_at(e.loc)); }
-		void on_pointer_leave(const ::platform::pointer_event&) override { hover(noPart); }
-		void on_pointer_down(const ::platform::pointer_event& e) override { pressed_ = part_at(e.loc); }
-
-		void on_pointer_up(const ::platform::pointer_event& e) override
+		bool on_event(const ::ui::control_event& event) override
 		{
-			const auto part = part_at(e.loc);
-			const bool click = part != noPart && part == pressed_;
-			pressed_ = noPart;
-			if (!click) return;
-			const auto tune = retro::playing_tracker(path_);
-			if (!tune) return;
-			auto mix = tune->mix();
-			if (part >= soloPart) mix.solo = mix.solo == part - soloPart ? -1 : part - soloPart;
-			else
+			return ::ui::dispatch(event, [this](const ::ui::pointer_move_event& e) { hover(part_at(e.loc)); },
+			                      [this](const ::ui::pointer_leave_event&) { hover(noPart); },
+			                      [this](const ::ui::pointer_down_event& e) { pressed_ = part_at(e.loc); },
+			                      [this](const ::ui::pointer_up_event& e)
 			{
-				const auto channel = static_cast<size_t>(part - mutePart);
-				if (mix.muted.size() <= channel) mix.muted.resize(channel + 1);
-				mix.muted[channel] = !mix.muted[channel];
-			}
-			tune->mix(mix);
+				const auto part = part_at(e.loc);
+				const bool click = part != noPart && part == pressed_;
+				pressed_ = noPart;
+				if (!click) return;
+				if (part == followPart)
+				{
+					follow_ = !follow_;
+					invalidate();
+					return;
+				}
+				if (part == prevChannelsPart || part == nextChannelsPart)
+				{
+					const int step = (std::max)(1, visibleChannels_);
+					firstChannel_ = std::clamp(firstChannel_ + (part == nextChannelsPart ? step : -step), 0,
+					                           (std::max)(0, channelCount_ - visibleChannels_));
+					invalidate();
+					return;
+				}
+				const auto tune = retro::playing_tracker(path_);
+				if (!tune) return;
+				auto mix = tune->mix();
+				if (part >= soloPart) mix.solo = mix.solo == part - soloPart ? -1 : part - soloPart;
+				else if (part >= mutePart)
+				{
+					const auto channel = static_cast<size_t>(part - mutePart);
+					if (mix.muted.size() <= channel) mix.muted.resize(channel + 1);
+					mix.muted[channel] = !mix.muted[channel];
+				}
+				tune->mix(mix);
+				invalidate();
+			});
+		}
+
+		bool wheel(const core::pointi loc, const core::pointi offset, const int delta) override
+		{
+			const core::recti area = gridArea_.offset(bounds.top_left() + offset);
+			if (!area.contains(loc)) return false;
+			if (delta == 0 || !lastPattern_) return true;
+			const int rows = static_cast<int>(std::lround(-delta / 40.0));
+			const int steps = rows != 0 ? rows : (delta > 0 ? -1 : 1);
+			const int half = rowsVisible_ / 2;
+			follow_ = false;
+			manualTopRow_ = std::clamp(manualTopRow_ + steps, -half, (std::max)(-half, lastPattern_->rows - 1 - half));
 			invalidate();
+			return true;
 		}
 
 		::platform::cursor cursor_at(const core::pointi loc) const override
@@ -1139,7 +2237,10 @@ namespace iw
 		}
 
 		static constexpr int noPart = -1;
-		static constexpr int mutePart = 0;
+		static constexpr int followPart = 1;
+		static constexpr int prevChannelsPart = 2;
+		static constexpr int nextChannelsPart = 3;
+		static constexpr int mutePart = 1000;
 		static constexpr int soloPart = 100000;
 
 		int part_at(const core::pointi loc) const
@@ -1150,13 +2251,6 @@ namespace iw
 		}
 
 	private:
-		void add(render::draw_context& dc, const core::recti area, const int part, const std::string_view label,
-		         const bool checked) const
-		{
-			parts_.emplace_back(part, area);
-			button(dc, area, label, hot_ == part, pressed_ == part && hot_ == part, icon_index::none, checked);
-		}
-
 		void hover(const int part)
 		{
 			if (part == hot_) return;
@@ -1166,25 +2260,28 @@ namespace iw
 
 		std::filesystem::path path_;
 		double seconds_{};
+		bool playing_{};
+		bool follow_{true};
+		mutable int firstChannel_{};
+		mutable int visibleChannels_{};
+		mutable int channelCount_{};
+		mutable int manualTopRow_{};
+		mutable int rowsVisible_{};
+		mutable core::recti gridArea_;
+		mutable std::shared_ptr<const media::TrackerPattern> lastPattern_;
 		int hot_{noPart};
 		int pressed_{noPart};
 		mutable std::vector<std::pair<int, core::recti>> parts_;
 	};
 
-	RetroView::RetroView(Events events) : events_(std::move(events))
+	RetroView::RetroView(::ui::frame& frame, Events events) : events_(std::move(events)), frame_(frame)
 	{
 	}
 
 	RetroView::~RetroView()
 	{
-		alive_.reset();
 		// The machine's thread is joined as it goes, before anything it calls back into.
 		machine_.reset();
-	}
-
-	void RetroView::attach(const ::ui::frame_ptr& frame)
-	{
-		frame_ = frame;
 	}
 
 	bool RetroView::in_place() const
@@ -1230,13 +2327,13 @@ namespace iw
 		preview_ = retro::Preview::none;
 		content_.reset();
 		root_.reset();
-		listing_.reset();
-		sid_.reset();
-		tracker_.reset();
-		document_.reset();
-		machineView_.reset();
-		portButton_.reset();
-		failedText_.reset();
+		listing_ = nullptr;
+		sid_ = nullptr;
+		tracker_ = nullptr;
+		document_ = nullptr;
+		machineView_ = nullptr;
+		portButton_ = nullptr;
+		failedText_ = nullptr;
 		laidOut_ = false;
 		seconds_ = 0.0;
 		playing_ = false;
@@ -1247,7 +2344,13 @@ namespace iw
 	{
 		const auto generation = ++generation_;
 		const auto preview = preview_;
-		work::queue(work::Queue::image, [this, alive = std::weak_ptr(alive_), path = path_, preview, generation]
+		// Made here, on the UI thread, and called there once the worker has read the file: nothing once the view has
+		// gone, or shows something else.
+		auto deliver = scope_.guard([this, generation](std::shared_ptr<const Loaded> content)
+		{
+			if (generation == generation_) loaded(std::move(content));
+		});
+		work::queue(work::Queue::image, [deliver, path = path_, preview]
 		{
 			auto content = std::make_shared<Loaded>();
 			try
@@ -1264,7 +2367,9 @@ namespace iw
 						content->listing = std::move(*listing);
 						content->listed = true;
 					}
-					content->disk = lib64::identify(bytes) == lib64::media_kind::disk;
+					const auto kind = lib64::identify(bytes);
+					content->disk = kind == lib64::media_kind::disk;
+					content->cartridge = kind == lib64::media_kind::cartridge;
 				}
 				else
 				{
@@ -1274,12 +2379,11 @@ namespace iw
 			}
 			catch (const std::exception& e)
 			{
-				::core::log(__FUNCTION__, e.what());
+				::core::log("RetroView::load", e.what());
 			}
-			::platform::run_ui([this, alive, generation, content = std::shared_ptr<const Loaded>(std::move(content))]
-			{
-				if (!alive.expired() && generation == generation_) loaded(content);
-			});
+			::platform::run_ui(
+				[deliver = std::move(deliver), content = std::shared_ptr<const Loaded>(std::move(content))]() mutable
+			{ deliver(std::move(content)); });
 		});
 	}
 
@@ -1292,13 +2396,13 @@ namespace iw
 	void RetroView::build()
 	{
 		root_.reset();
-		listing_.reset();
-		sid_.reset();
-		tracker_.reset();
-		document_.reset();
-		machineView_.reset();
-		portButton_.reset();
-		failedText_.reset();
+		listing_ = nullptr;
+		sid_ = nullptr;
+		tracker_ = nullptr;
+		document_ = nullptr;
+		machineView_ = nullptr;
+		portButton_ = nullptr;
+		failedText_ = nullptr;
 		laidOut_ = false;
 		switch (preview_)
 		{
@@ -1306,48 +2410,56 @@ namespace iw
 		{
 			if (machine_)
 			{
-				const std::weak_ptr alive = alive_;
-				auto back = ::ui::push_button(icon_index::back, "Back", [this, alive]
+				auto back = ::ui::push_button(icon_index::back, "Back", scope_.guard([this] { stop_machine(); }));
+				auto portButton = ::ui::push_button(std::format("Joystick port {}", machine_->joystick_port()),
+				                                    scope_.guard([this]
 				{
-					if (!alive.expired()) stop_machine();
-				});
-				portButton_ = ::ui::push_button(std::format("Joystick port {}", machine_->joystick_port()),
-				                                [this, alive]
-				{
-					if (!alive.expired() && machine_) port(machine_->joystick_port() == 1 ? 2 : 1);
-				});
-				failedText_ = ::ui::label(startFailed);
-				failedText_->is_visible(machineStatus_ == lib64::host::session::status::failed);
-				machineView_ = std::make_shared<MachineLayout>(back, portButton_, ::ui::label(keysHelp), failedText_);
-				root_ = machineView_;
+					if (machine_) port(machine_->joystick_port() == 1 ? 2 : 1);
+				}));
+				auto failedText = ::ui::label(startFailed);
+				failedText->is_visible(machineStatus_ == lib64::host::session::status::failed);
+				portButton_ = portButton.get();
+				failedText_ = failedText.get();
+				auto machineView = std::make_unique<MachineLayout>(std::move(back), std::move(portButton),
+				                                                   ::ui::label(keysHelp), std::move(failedText));
+				machineView_ = machineView.get();
+				root_ = std::move(machineView);
 			}
 			else if (content_ && content_->listed)
 			{
-				const std::weak_ptr alive = alive_;
-				listing_ = std::make_shared<ListingControl>(content_->listing, content_->disk,
-				                                            [this, alive](const size_t row)
+				auto start = scope_.guard([this](const size_t row) { start_machine(row); });
+				if (content_->cartridge)
 				{
-					if (!alive.expired()) start_machine(row);
-				});
-				root_ = listing_;
+					const auto title = !content_->listing.title.empty() ? content_->listing.title
+					                                                    : desktop::utf8(path_.stem().wstring());
+					const bool runs = content_->listing.rows.size() == 1 && content_->listing.rows.front().runs;
+					root_ = std::make_unique<CartridgeControl>(title, runs, std::move(start));
+				}
+				else
+				{
+					auto listing = std::make_unique<ListingControl>(content_->listing, content_->disk,
+					                                                std::move(start));
+					listing_ = listing.get();
+					root_ = std::move(listing);
+				}
 			}
 			else if (content_) root_ = ::ui::label("This file could not be listed.");
 			break;
 		}
 		case retro::Preview::sid:
 		{
-			const std::weak_ptr alive = alive_;
-			sid_ = std::make_shared<SidPanel>(path_, [this, alive](const int song)
-			{
-				if (!alive.expired()) choose_song(song);
-			});
-			root_ = sid_;
+			auto sid = std::make_unique<SidPanel>(path_, scope_.guard([this](const int song) { choose_song(song); }));
+			sid_ = sid.get();
+			root_ = std::move(sid);
 			break;
 		}
 		case retro::Preview::tracker:
-			tracker_ = std::make_shared<TrackerPanel>(path_);
-			root_ = tracker_;
+		{
+			auto tracker = std::make_unique<TrackerPanel>(path_);
+			tracker_ = tracker.get();
+			root_ = std::move(tracker);
 			break;
+		}
 		case retro::Preview::document:
 		{
 			if (!content_) break;
@@ -1358,30 +2470,33 @@ namespace iw
 				const auto language = ::ui::syntax::language_from_extension(extension);
 				if (extension == "csv")
 				{
-					auto view = std::make_shared<DocumentView<::ui::csv_view>>();
+					auto view = std::make_unique<DocumentView<::ui::csv_view>>();
 					view->show(*content_->text, {});
-					document_ = view;
+					document_ = view.get();
+					root_ = std::move(view);
 				}
 				else if (language == ::ui::syntax::language::markdown)
 				{
-					auto view = std::make_shared<DocumentView<::ui::markdown_view>>();
+					auto view = std::make_unique<DocumentView<::ui::markdown_view>>();
 					view->show(*content_->text, ::ui::syntax::for_language(language));
-					document_ = view;
+					document_ = view.get();
+					root_ = std::move(view);
 				}
 				else
 				{
-					auto view = std::make_shared<DocumentView<::ui::read_only_doc_view>>();
+					auto view = std::make_unique<DocumentView<::ui::read_only_doc_view>>();
 					view->show(*content_->text, ::ui::syntax::for_language(language));
-					document_ = view;
+					document_ = view.get();
+					root_ = std::move(view);
 				}
 			}
 			else
 			{
-				auto view = std::make_shared<HexView>();
+				auto view = std::make_unique<HexView>();
 				view->show(content_->bytes);
-				document_ = view;
+				document_ = view.get();
+				root_ = std::move(view);
 			}
-			root_ = document_;
 			break;
 		}
 		case retro::Preview::none: break;
@@ -1402,13 +2517,17 @@ namespace iw
 	{
 		if (!root_ || bounds_.is_empty()) return;
 		if (sid_) sid_->position(position());
-		if (tracker_) tracker_->position(position());
+		if (tracker_)
+		{
+			tracker_->position(position());
+			tracker_->playing(playing_);
+		}
 		root_->render(dc, {});
 	}
 
-	void RetroView::visit(const std::function<void(const ::ui::element_ptr&, core::pointi)>& visit) const
+	void RetroView::visit(core::function_ref<void(::ui::element&, core::pointi)> visit) const
 	{
-		if (root_) visit(root_, {});
+		if (root_) visit(*root_, {});
 	}
 
 	void RetroView::playback(const double seconds, const bool playing)
@@ -1462,26 +2581,26 @@ namespace iw
 		machine_ = std::make_shared<lib64::host::session>(desktop::file_path(path_), content_->listing.rows[row].name);
 		machine_->volume(events_.volume ? events_.volume() : 1.0);
 		build();
-		// Each picture is shown as the machine makes it, on the UI thread, a request at a time.
-		const std::weak_ptr alive = alive_;
+		// Each picture is shown as the machine makes it, on the UI thread, a request at a time: none once the view or
+		// the machine has gone.
 		const std::weak_ptr machine = machine_;
 		auto pending = std::make_shared<std::atomic_bool>(false);
-		machine_->start(events_.audioDevice ? events_.audioDevice() : std::string{}, [this, alive, machine, pending]
+		auto show = scope_.guard([this, machine, pending]
 		{
-			if (pending->exchange(true)) return;
-			::platform::run_ui([this, alive, machine, pending]
-			{
-				pending->store(false);
-				if (!alive.expired() && !machine.expired() && machine.lock() == machine_) present_picture();
-			});
+			pending->store(false);
+			if (!machine.expired() && machine.lock() == machine_) present_picture();
 		});
-		if (frame_) frame_->focus();
+		machine_->start(events_.audioDevice ? events_.audioDevice() : std::string{}, [show, pending]
+		{
+			if (!pending->exchange(true)) ::platform::run_ui(show);
+		});
+		frame_.focus();
 		if (events_.machineChanged) events_.machineChanged();
 	}
 
 	void RetroView::present_picture()
 	{
-		if (!machine_ || !machineView_ || !frame_) return;
+		if (!machine_ || !machineView_) return;
 		std::uint64_t number = 0;
 		const auto picture = machine_->frame(number);
 		if (!picture || number == pictureNumber_) return;
@@ -1517,7 +2636,7 @@ namespace iw
 		if (events_.invalidate) events_.invalidate();
 	}
 
-	bool RetroView::machine_key(const char32_t key, const ::platform::key_state keys)
+	bool RetroView::machine_key(const ::platform::key key, const ::platform::key_state keys)
 	{
 		if (!machine_ || keys.alt) return false;
 		// A machine that could not start has nothing to type into; the keys are the application's again.
@@ -1525,9 +2644,103 @@ namespace iw
 		return keyboard_.press(*machine_, key, keys.repeat);
 	}
 
-	bool RetroView::claims_key(const char32_t key, const ::platform::key_state keys) const
+	bool RetroView::claims_key(const ::platform::key key, const ::platform::key_state keys) const
 	{
-		if (!document_ || !document_->is_focused() || !keys.control || keys.alt) return false;
-		return key == U'C' || key == U'A' || key == ::platform::keys::INSERT;
+		if (!document_ || !document_->is_focused() || !keys.primary() || keys.alt) return false;
+		return key == ::platform::key::c || key == ::platform::key::a || key == ::platform::key::insert;
+	}
+
+	namespace
+	{
+		std::string tracker_note_name(const int note)
+		{
+			static constexpr std::array<std::string_view, 12> names{"C-", "C#", "D-", "D#", "E-", "F-",
+			                                                        "F#", "G-", "G#", "A-", "A#", "B-"};
+			if (note < 1 || note > media::trackerHighestNote) return {};
+			return std::format("{}{}", names[static_cast<size_t>(note - 1) % names.size()], (note - 1) / 12);
+		}
+
+		std::string tracker_note_range(const media::TrackerBankUse& use)
+		{
+			if (use.notes == 0) return {};
+			if (use.lowest == use.highest) return tracker_note_name(use.lowest);
+			return std::format("{}\xE2\x80\x93{}", tracker_note_name(use.lowest), tracker_note_name(use.highest));
+		}
+	}
+
+	::ui::element_ptr RetroView::make_tracker_bank_panel(const std::filesystem::path& path)
+	{
+		const auto tune = retro::playing_tracker(path);
+		const auto details = tune ? tune->details() : nullptr;
+		if (!details || (details->samples.empty() && details->instruments.empty())) return {};
+
+		auto panel = std::make_unique<::ui::panel_element>(::ui::flex_item::stretch);
+		panel->flex_container.direction = ::ui::flex_direction::column;
+		panel->flex_container.wrap = ::ui::flex_wrap::no_wrap;
+		panel->flex_container.align_items = ::ui::flex_align::stretch;
+		panel->flex_container.gap = {0, 4};
+
+		const auto code = [](const std::string_view value, const render::text_style style)
+		{
+			return std::make_unique<::ui::text_element>(value, render::font_face::code, style,
+			                                            ::ui::element_style::none);
+		};
+
+		const auto addBank = [&](const std::string_view title, const std::vector<std::string>& names,
+		                         const std::vector<media::TrackerBankUse>& use)
+		{
+			if (names.empty()) return;
+			const bool withUse = use.size() == names.size();
+			auto table = std::make_unique<::ui::table_element>(::ui::flex_item::stretch);
+			table->no_shrink_col[0] = true;
+			std::vector<::ui::table_heading> headings = {{"#", true, true, true}, {"Name", true, true, false}};
+			if (withUse)
+			{
+				for (const int col : {2, 3, 4}) table->no_shrink_col[static_cast<size_t>(col)] = true;
+				headings.push_back({"Notes", true, false, true});
+				headings.push_back({"Range", true, true, true});
+				headings.push_back({"Channels", true, false, true});
+			}
+			table->headings(std::move(headings));
+
+			for (size_t i = 0; i < names.size(); ++i)
+			{
+				std::vector<::ui::element_ptr> cells;
+				cells.reserve(withUse ? 5u : 2u);
+				cells.push_back(code(std::format("{:02X}", i + 1), render::text_style::single_line));
+				cells.push_back(code(names[i].empty() ? std::string_view("-") : std::string_view(names[i]),
+				                     render::text_style::single_line));
+				std::vector<::ui::table_sort_key> keys = {::ui::table_sort_key(static_cast<std::int64_t>(i + 1)),
+				                                          names[i].empty() ? ::ui::table_sort_key{}
+				                                                           : ::ui::table_sort_key(names[i])};
+				if (withUse)
+				{
+					const auto& u = use[i];
+					const auto count = [](const int n)
+					{
+						return n > 0 ? std::to_string(n) : std::string{};
+					};
+					const auto key = [](const int n)
+					{
+						return n > 0 ? ::ui::table_sort_key(static_cast<std::int64_t>(n)) : ::ui::table_sort_key{};
+					};
+					cells.push_back(code(count(u.notes), render::text_style::single_line_far));
+					cells.push_back(code(tracker_note_range(u), render::text_style::single_line_far));
+					cells.push_back(code(count(u.channels), render::text_style::single_line_far));
+					keys.push_back(key(u.notes));
+					keys.push_back(key(u.notes > 0 ? u.lowest : 0));
+					keys.push_back(key(u.channels));
+				}
+				table->add_row(std::move(cells), std::move(keys));
+			}
+
+			panel->add(std::make_unique<::ui::text_element>(title, render::font_face::title,
+			                                                render::text_style::single_line, ::ui::flex_item::stretch));
+			panel->add(std::move(table));
+		};
+
+		addBank("Samples", details->samples, details->sampleUse);
+		addBank("Instruments", details->instruments, details->instrumentUse);
+		return panel;
 	}
 }

@@ -104,14 +104,21 @@ public:
 
 				if (pT->Transform(imageIn, imageOut, pStatus))
 				{
-					if (pItem->SaveAsImage(_loader, imageOut, imageOut.GetLoaderName(), pStatus))
+					try
 					{
-						return true;
+						if (pItem->SaveAsImage(_loader, imageOut, imageOut.GetLoaderName(), pStatus))
+						{
+							return true;
+						}
+						else
+						{
+							str.Format(_T("Could not save '%s' as an image."), static_cast<LPCTSTR>(pItem->GetFileName()));
+							pStatus->SetError(str);
+						}
 					}
-					else
+					catch (const std::exception& error)
 					{
-						str.Format(_T("Could not save '%s' as an image."), static_cast<LPCTSTR>(pItem->GetFileName()));
-						pStatus->SetError(str);
+						pStatus->SetError(CString(error.what()));
 					}
 				}
 			}

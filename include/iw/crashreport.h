@@ -63,6 +63,7 @@ inline wchar_t g_appName[64] = L"imagewalker";
 // longPathAware is declared in the manifest, so MAX_PATH is not the limit.
 inline wchar_t g_reportDir[4096] = L"";
 inline wchar_t g_exePath[4096] = L"";
+inline char g_version[64] = "";
 inline volatile LONG g_reporting = 0;
 inline bool g_traceThrow = false;
 inline bool g_trace = false;
@@ -76,11 +77,14 @@ inline HANDLE g_log = INVALID_HANDLE_VALUE;
 inline void Out(const char *format, ...)
 {
 	char buf[4096];
+	buf[0] = '\0';
 	va_list args;
 	va_start(args, format);
-	const int n = _vsnprintf_s(buf, sizeof(buf), _TRUNCATE, format, args);
+	int n = _vsnprintf_s(buf, sizeof(buf), _TRUNCATE, format, args);
 	va_end(args);
 
+	if (n < 0)
+		n = static_cast<int>(strlen(buf));
 	if (n <= 0)
 		return;
 
@@ -98,8 +102,8 @@ inline void Out(const char *format, ...)
 
 inline bool IsWritable(const wchar_t *dir)
 {
-	wchar_t probe[MAX_PATH];
-	if (FAILED(StringCchPrintfW(probe, MAX_PATH, L"%s\\iw-write-test.tmp", dir)))
+	wchar_t probe[4096];
+	if (FAILED(StringCchPrintfW(probe, ARRAYSIZE(probe), L"%s\\iw-write-test.tmp", dir)))
 		return false;
 
 	const HANDLE h = CreateFileW(probe, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
@@ -242,8 +246,8 @@ inline void WriteStack(CONTEXT *context, HANDLE thread)
 
 inline void WriteMiniDump(EXCEPTION_POINTERS *pointers, DWORD faultingThreadId)
 {
-	wchar_t path[MAX_PATH];
-	BuildReportPath(path, MAX_PATH, L"dmp");
+	wchar_t path[4096];
+	BuildReportPath(path, ARRAYSIZE(path), L"dmp");
 
 	const HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
 	                                FILE_ATTRIBUTE_NORMAL, NULL);
@@ -266,7 +270,7 @@ inline void WriteMiniDump(EXCEPTION_POINTERS *pointers, DWORD faultingThreadId)
 	CloseHandle(file);
 }
 
-inline void WriteVersion()
+inline void CacheVersion()
 {
 	DWORD ignored = 0;
 	const DWORD size = GetFileVersionInfoSizeW(g_exePath, &ignored);
@@ -282,12 +286,18 @@ inline void WriteVersion()
 	if (GetFileVersionInfoW(g_exePath, 0, size, block) &&
 	    VerQueryValueW(block, L"\\", reinterpret_cast<LPVOID *>(&fixed), &fixedLen) && fixed)
 	{
-		Out("Version:   %u.%u.%u.%u\n",
-		    HIWORD(fixed->dwFileVersionMS), LOWORD(fixed->dwFileVersionMS),
-		    HIWORD(fixed->dwFileVersionLS), LOWORD(fixed->dwFileVersionLS));
+		StringCchPrintfA(g_version, ARRAYSIZE(g_version), "%u.%u.%u.%u",
+		                 HIWORD(fixed->dwFileVersionMS), LOWORD(fixed->dwFileVersionMS),
+		                 HIWORD(fixed->dwFileVersionLS), LOWORD(fixed->dwFileVersionLS));
 	}
 
 	LocalFree(block);
+}
+
+inline void WriteVersion()
+{
+	if (g_version[0] != '\0')
+		Out("Version:   %s\n", g_version);
 }
 
 inline void WriteHeader(const wchar_t *reason, DWORD faultingThreadId)
@@ -448,7 +458,7 @@ struct PendingReport
 	CONTEXT context;
 	HANDLE thread;
 	DWORD threadId;
-	wchar_t logPath[MAX_PATH];
+	wchar_t logPath[4096];
 };
 
 inline PendingReport g_pending = {};
@@ -462,7 +472,7 @@ inline void RunPendingReport()
 	// The faulting thread is parked on g_doneEvent, so its stack is already
 	// stable. Suspending it would risk deadlocking here on a CRT lock it holds.
 	Report(g_pending.reason, g_pending.pointers, g_pending.thread, g_pending.threadId,
-	       &g_pending.context, g_pending.logPath, MAX_PATH);
+	       &g_pending.context, g_pending.logPath, ARRAYSIZE(g_pending.logPath));
 }
 
 // Deliberately not run on the faulting thread: MessageBoxW needs a working
@@ -470,7 +480,7 @@ inline void RunPendingReport()
 // into the window procedure that is still mid-fault.
 inline void ShowReportMessage()
 {
-	wchar_t message[MAX_PATH + 256];
+	wchar_t message[ARRAYSIZE(g_pending.reason) + ARRAYSIZE(g_pending.logPath) + 256];
 	StringCchPrintfW(message, ARRAYSIZE(message),
 	                 L"%s has stopped: %s\n\nA report was written to:\n%s",
 	                 g_appName, g_pending.reason, g_pending.logPath);
@@ -667,6 +677,7 @@ inline void Install(const wchar_t *appName)
 		StringCchCopyW(g_appName, ARRAYSIZE(g_appName), appName);
 
 	ResolveReportDir();
+	CacheVersion();
 
 	// Loaded and initialised now, not at fault time: SymInitializeW and
 	// MiniDumpWriteDump both LoadLibrary, and the faulting thread parks holding
@@ -691,7 +702,8 @@ inline void Install(const wchar_t *appName)
 	std::set_terminate(OnTerminate);
 	_set_purecall_handler(OnPureCall);
 	_set_invalid_parameter_handler(OnInvalidParameter);
-	_set_new_handler(OnNewFailed);
+	// Leave operator new throwing std::bad_alloc so catch blocks can recover from
+	// oversized allocations; uncaught bad_alloc still reaches OnTerminate.
 	signal(SIGABRT, OnAbort);
 	_set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
 
@@ -740,11 +752,14 @@ inline void Trace(const char *format, ...)
 		return;
 
 	char line[2048];
+	line[0] = '\0';
 	va_list args;
 	va_start(args, format);
 	int n = _vsnprintf_s(line, sizeof(line) - 2, _TRUNCATE, format, args);
 	va_end(args);
 
+	if (n < 0)
+		n = static_cast<int>(strlen(line));
 	if (n <= 0)
 		return;
 
@@ -754,8 +769,8 @@ inline void Trace(const char *format, ...)
 
 	OutputDebugStringA(line);
 
-	wchar_t path[MAX_PATH];
-	StringCchPrintfW(path, MAX_PATH, L"%s\\%s-trace.log", g_reportDir, g_appName);
+	wchar_t path[4096];
+	StringCchPrintfW(path, ARRAYSIZE(path), L"%s\\%s-trace.log", g_reportDir, g_appName);
 
 	const HANDLE h = CreateFileW(path, FILE_APPEND_DATA,
 	                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,

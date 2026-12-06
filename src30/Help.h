@@ -13,5 +13,5 @@ namespace iw::help
 	// there, and answers the first page; empty when they cannot be written.
 	std::filesystem::path prepare_pages();
 	// Opens the first page in the browser; says why over owner where it cannot.
-	bool show(const ::ui::frame_ptr& owner);
+	bool show(::ui::frame& owner);
 }

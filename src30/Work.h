@@ -22,11 +22,12 @@ namespace iw::work
 		folder,
 		shell,
 		task,
-		tools
+		tools,
+		web
 	};
 
 	// Runs work on a queue's thread, started when first asked. Callable from any thread; false once shut down.
-	bool queue(Queue queue, std::function<void()> work);
+	bool queue(Queue queue, core::move_only_function<void()> work);
 
 	// Where code that is handed an executor runs its work: in the background on a queue's thread, and in the
 	// foreground on the UI thread.

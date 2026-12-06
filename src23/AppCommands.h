@@ -102,13 +102,16 @@ public:
 
 	LRESULT OnNcPaint(UINT /*uMsg*/, WPARAM wParam, LPARAM /*lParam*/, BOOL& /*bHandled*/)
 	{
-		CDC dc = ::GetDCEx(m_hWnd, (HRGN) wParam, DCX_WINDOW | DCX_INTERSECTRGN | 0x10000);
-		if( dc.IsNull() ) dc = ::GetWindowDC(m_hWnd);
-
-		CRect rcWin;
-		GetWindowRect(&rcWin);
-		::OffsetRect(&rcWin, -rcWin.left, -rcWin.top);
-		DrawMenu((HDC)dc, rcWin);
+		HDC hdc = ::GetDCEx(m_hWnd, (HRGN) wParam, DCX_WINDOW | DCX_INTERSECTRGN | 0x10000);
+		if( hdc == NULL ) hdc = ::GetWindowDC(m_hWnd);
+		if( hdc != NULL )
+		{
+			CRect rcWin;
+			GetWindowRect(&rcWin);
+			::OffsetRect(&rcWin, -rcWin.left, -rcWin.top);
+			DrawMenu(CDCHandle(hdc), rcWin);
+			::ReleaseDC(m_hWnd, hdc);
+		}
 
 		return 1;
 	}

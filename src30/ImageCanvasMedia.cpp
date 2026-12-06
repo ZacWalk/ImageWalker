@@ -76,41 +76,34 @@ namespace iw
 		text.play_keys = "Space";
 		text.mute_keys = "F7";
 		::ui::media_transport_events events;
-		const std::weak_ptr alive = alive_;
-		events.play_pause = [this, alive]
+		// The transport is the canvas's, and calls these while both are there; through the scope all the same, as a
+		// control let go in the middle of its own event lasts until the event returns.
+		events.play_pause = scope_.guard([this] { play_pause(); });
+		events.seek = scope_.guard([this](const double seconds, const bool scrubbing)
 		{
-			if (!alive.expired()) play_pause();
-		};
-		events.seek = [this, alive](const double seconds, const bool scrubbing)
-		{
-			if (alive.expired() || !player_) return;
+			if (!player_) return;
 			player_->seek(static_cast<std::int64_t>(std::llround(seconds * static_cast<double>(media::ticksPerSecond))),
 			              scrubbing);
-		};
-		events.volume = [this, alive](const double volume)
+		});
+		events.volume = scope_.guard([this](const double volume)
 		{
-			if (alive.expired()) return;
 			// The slider goes to full volume; past it is the Playback menu's 200%.
 			playback_.volume = static_cast<int>(std::lround(std::clamp(volume, 0.0, 1.0) * 100.0));
 			if (player_) player_->volume(volume_of(playback_));
-		};
-		events.mute = [this, alive](const bool muted)
+		});
+		events.mute = scope_.guard([this](const bool muted)
 		{
-			if (alive.expired()) return;
 			playback_.muted = muted;
 			if (player_) player_->mute(muted);
 			update_transport();
-		};
-		events.select_stream = [this, alive](const ::ui::media_stream_kind kind, const int id)
+		});
+		events.select_stream = scope_.guard([this](const ::ui::media_stream_kind kind, const int id)
 		{
-			if (!alive.expired() && player_) player_->select_stream(player_kind(kind), id);
-		};
-		events.preview = [this, alive](const double seconds)
-		{
-			return alive.expired() ? core::const_surface_ptr{} : scrub_preview(seconds);
-		};
+			if (player_) player_->select_stream(player_kind(kind), id);
+		});
+		events.preview = scope_.guard([this](const double seconds) { return scrub_preview(seconds); });
 		transport_ = ::ui::make_media_transport(icons, std::move(events), std::move(text));
-		transport_->tooltip_frame(frame_);
+		transport_->tooltip_frame(pane_.frame());
 		transport_->is_visible(false);
 	}
 
@@ -131,7 +124,7 @@ namespace iw
 
 	void ImageCanvas::open_player(const bool play)
 	{
-		if (!frame_ || !media_preview()) return;
+		if (!media_preview()) return;
 		if (player_ && paths::equal(player_->path(), path_))
 		{
 			const auto state = player_->status().state;
@@ -142,28 +135,33 @@ namespace iw
 				return;
 			}
 		}
+		// The player is the canvas's, and reports on the UI thread while both are there: through the scope, so nothing
+		// reaches the canvas while its members go.
 		if (!player_)
-			player_ = media::create_player(frame_,
-			                               [weak = std::weak_ptr(binding_), this](const media::PlaybackStatus& status)
+			player_ = media::create_player(pane_.frame(), scope_.guard([this](const media::PlaybackStatus& status)
 			{
-				if (weak.expired()) return;
 				if (!status.audioOutput.empty()) playedOutput_ = status.audioOutput;
 				update_transport();
 				// The picture area says what the player is doing until it shows a picture: opening, or why it cannot.
 				if (static_cast<int>(status.state) != shownState_)
 				{
 					shownState_ = static_cast<int>(status.state);
+					if (retro::is_rendered(path_) && status.state != media::PlaybackState::opening)
+					{
+						rebuild_selection_stack();
+						rebuild_layout();
+					}
 					invalidate_image_pane();
 				}
-			});
+			}));
 		// Each frame shown here is shown on another screen too, where one shows the selection.
-		player_->set_picture_handler([weak = std::weak_ptr(binding_), this](const ::core::const_surface_ptr& picture)
+		player_->set_picture_handler(scope_.guard([this](const ::core::const_surface_ptr& picture)
 		{
-			if (weak.expired() || !presentationHandler_) return;
+			if (!presentationHandler_) return;
 			// Neither a photo's key nor none's, so whatever shows next is told.
 			presentedKey_ = 1;
 			presentationHandler_(picture, false);
-		});
+		}));
 		player_->bounds(mediaPicture_);
 		player_->volume(volume_of(playback_));
 		player_->mute(playback_.muted);
@@ -181,7 +179,6 @@ namespace iw
 
 	void ImageCanvas::play_media(const std::filesystem::path& path)
 	{
-		if (!frame_) return;
 		if (!paths::equal(path_, path) || !media_preview()) load(path);
 		open_player(true);
 		invalidate_image_pane();
@@ -217,7 +214,7 @@ namespace iw
 		playback_.muted = !playback_.muted;
 		if (player_) player_->mute(playback_.muted);
 		update_transport();
-		if (frame_ && !mediaControls_.is_empty()) frame_->invalidate(mediaControls_);
+		if (!mediaControls_.is_empty()) pane_.frame().invalidate(mediaControls_);
 	}
 
 	void ImageCanvas::set_playback(const media::PlaybackOptions& options)
@@ -231,7 +228,7 @@ namespace iw
 			player_->audio_output(playback_.audioOutput);
 		}
 		update_transport();
-		if (frame_ && !mediaControls_.is_empty()) frame_->invalidate(mediaControls_);
+		if (!mediaControls_.is_empty()) pane_.frame().invalidate(mediaControls_);
 	}
 
 	bool ImageCanvas::plays_on_open() const
@@ -326,10 +323,11 @@ namespace iw
 				return media::picture_at(*reader, static_cast<std::int64_t>(ticks), {320, 320}, stop);
 			};
 			previewsPath_ = path_;
-			previews_ = std::make_unique<::ui::media_previews>(std::move(make), [this, alive = std::weak_ptr(alive_)]
+			auto ready = scope_.guard([this]
 			{
-				if (!alive.expired() && transport_) transport_->preview_ready();
-			}, step);
+				if (transport_) transport_->preview_ready();
+			});
+			previews_ = std::make_unique<::ui::media_previews>(std::move(make), std::move(ready), step);
 		}
 		return previews_->at(seconds);
 	}
@@ -344,8 +342,7 @@ namespace iw
 			if (player_) player_->bounds({});
 			return;
 		}
-		const auto view = fullscreen_ ? primaryView_.bounds
-		                              : primaryView_.bounds.intersection(imageScroll_.viewport(imagePane_));
+		const auto view = fullscreen_ ? primaryView_.bounds : primaryView_.bounds.intersection(media_viewport());
 		if (view.width < metric(120) || view.height < metric(80))
 		{
 			if (player_) player_->bounds({});
@@ -430,89 +427,75 @@ namespace iw
 		renderer.text(hint, {area.x, y + metric(2), area.width, metric(20)}, failed ? text : secondary, center);
 	}
 
+	// Diffractor's audio_control panel: cover art (when present) over the 64-bar vertex-buffer spectrum,
+	// drawn inside libdesktop's common stack panel with the band keeping at least half the height.
 	void ImageCanvas::paint_sound(const ui::CanvasRenderer& renderer) const
 	{
 		visualizerBand_ = {};
-		const auto area = mediaPicture_.inflate(-metric(14));
-		if (area.is_empty()) return;
-		const auto text = theme::color_of(theme::Role::windowText);
-		const auto secondary = theme::color_of(theme::Role::grayText);
+		auto* const dc = renderer.context();
+		if (!dc) return;
+		const auto panel = static_cast<core::recti>(mediaPicture_.inflate(-metric(8)));
+		if (panel.is_empty()) return;
+
+		::ui::draw_panel_background(*dc, panel);
+		const render::scoped_clip clip(*dc, panel);
+
+		const auto pad = ::core::round(::ui::panel_element::content_padding * dc->scale_factor);
+		const auto inner = panel.inflate(-pad);
+		if (inner.is_empty()) return;
+
 		const auto* status = player_ ? &player_->status() : nullptr;
 		const bool failed = status && status->state == media::PlaybackState::error;
-		const bool opening = status && status->state == media::PlaybackState::opening;
-		files::FolderItem item{path_, displayedKind_};
-		const auto* metadata = cached_metadata(path_);
+		const bool hasArt = mediaHasPoster_ && !failed && initialImage_.width > 0 && initialImage_.height > 0;
+		const int artMost = ::core::round((fullscreen_ ? 420.0 : 320.0) * dc->scale_factor);
+		const int artWanted = hasArt ? (std::min)({::core::mul_div(initialImage_.height, inner.width(),
+		                                                           initialImage_.width),
+		                                           ::core::mul_div(inner.width(), 3, 5), artMost})
+		                             : 0;
+		const int bandMost = ::core::round((fullscreen_ ? 420.0 : 300.0) * dc->scale_factor);
+		const int bandWanted = std::clamp(inner.width() / 2, ::core::round(96.0 * dc->scale_factor), bandMost);
+		// Band keeps at least half the panel's height; cover art gives way first, as in Diffractor's audio_control.
+		const int bandHeight = (std::min)(bandWanted, (std::max)(inner.height() / 2, inner.height() - artWanted - pad));
+		const int artSpace = (std::max)(0, inner.height() - bandHeight - pad);
 
-		// The stack, centred: the art where there is some, the band of bars, then the name and a line about it.
-		const auto gap = metric(12);
-		const auto lines = metric(22) + metric(20);
-		const auto band = std::clamp(area.width / 3, metric(60), metric(180));
-		const auto art_room = area.height - band - lines - gap * 2;
-		const bool art = mediaHasPoster_ && !failed && art_room >= metric(64);
-		const auto art_height = art ? (std::min)(art_room, metric(fullscreen_ ? 420 : 300)) : 0;
-		const auto block = (art ? art_height + gap : 0) + band + gap + lines;
-		auto y = area.y + (std::max)(0, (area.height - block) / 2);
-		if (art)
+		core::recti bandRect(inner.left, inner.bottom - bandHeight, inner.right, inner.bottom);
+		if (hasArt && artSpace > 0 && artWanted > 0)
 		{
+			const app::recti artLimit{inner.left, inner.top, inner.width(), artSpace};
 			const auto& poster = initialImage_;
 			renderer.image({poster.width, poster.height, poster.pixels, false, imageGeneration_},
-			               ui::fit_centered({poster.width, poster.height}, {area.x, y, area.width, art_height}));
-			y += art_height + gap;
+			               ui::fit_centered({poster.width, poster.height}, artLimit));
 		}
-		const auto width = (std::min)(area.width, metric(fullscreen_ ? 1120 : 720));
-		visualizerBand_ = {area.x + (area.width - width) / 2, y, width, (std::min)(band, area.bottom() - y)};
-		paint_visualizer(renderer, visualizerBand_);
-		y += band + gap;
+		else
+		{
+			bandRect = inner;
+		}
 
-		renderer.text(display::title_of(item, metadata), {area.x, y, area.width, metric(22)}, text, center);
-		std::wstring hint;
-		if (failed) hint = status->error;
-		else if (opening) hint = L"Opening...";
-		else if (status && !status->notice.empty()) hint = status->notice;
-		else if (metadata && !metadata->artist.empty())
-			hint = metadata->album.empty() ? metadata->artist : metadata->artist + L" \u00b7 " + metadata->album;
-		else if (!media_playing()) hint = L"Press Space to play";
-		renderer.text(hint, {area.x, y + metric(22), area.width, metric(20)}, failed ? text : secondary, center);
+		const auto inset = (std::max)(4, bandRect.height() / 10);
+		const auto barsRect = bandRect.inflate(0, -inset);
+		visualizerBand_ = {barsRect.left, barsRect.top, barsRect.width(), barsRect.height()};
+		paint_visualizer(renderer, visualizerBand_);
+
+		if (failed)
+		{
+			const auto text = theme::color_of(theme::Role::windowText);
+			renderer.text(status->error, {bandRect.left, bandRect.top, bandRect.width(), metric(24)}, text, center);
+		}
 	}
 
-	// Diffractor's bars: each channel's rising from the band's middle, the left up and the right down, as wide as the
-	// band divides them, widening as they grow, in a palette that slides along the band and with how loud each is.
+	// Diffractor's exact 64-bar vertex-buffer visualizer via libdesktop's ui::audio_spectrum.
 	void ImageCanvas::paint_visualizer(const ui::CanvasRenderer& renderer, const app::recti band) const
 	{
-		if (band.is_empty()) return;
-		const auto middle = band.y + band.height / 2;
-		auto resting = theme::color_of(theme::Role::windowText);
-		resting.a = 30;
-		renderer.blend_fill({band.x, middle, band.width, (std::max)(1, metric(1))}, resting);
+		auto* const dc = renderer.context();
+		if (!dc || band.is_empty()) return;
+		const auto rect = static_cast<core::recti>(band);
+		::ui::audio_spectrum::draw_resting_line(*dc, rect, dc->colors.alpha);
 		if (!player_) return;
-
-		constexpr int count = media::AudioScope::bars;
-		const auto levels = player_->scope()->levels();
-		const auto step = std::clamp(band.width / (count + 1.0), 3.0, (std::max)(3.0, band.height / 6.0));
-		const auto half = band.height / 2.0;
-		auto x = band.x + (band.width - (count + 1.0) * step) / 2.0;
-		for (int i = 0; i < count; ++i)
+		if (!visualizerVerts_) visualizerVerts_ = dc->create_vertices();
+		if (visualizerVerts_)
 		{
-			x += step;
-			const double up = levels[0][static_cast<size_t>(i)];
-			const double down = levels[1][static_cast<size_t>(i)];
-			if (up <= 0.0 && down <= 0.0) continue;
-			const auto loud = up + down;
-			const auto phase = (0.25 + i * 0.003 + loud * 0.04) * 4.0 * std::numbers::pi;
-			const auto channel = [](const double value)
-			{
-				return static_cast<std::uint8_t>(std::lround(std::clamp((value + 1.0) / 2.0, 0.0, 1.0) * 255.0));
-			};
-			const color ink{channel(std::cos(phase)), channel(std::cos(phase - std::numbers::pi / 2.0)),
-			                channel(std::cos(phase - std::numbers::pi)),
-			                static_cast<std::uint8_t>(std::lround(std::clamp(loud / 2.0 + 0.25, 0.4, 1.0) * 255.0))};
-			const auto reach = step * (0.32 + loud * 0.06);
-			const auto top = static_cast<int>(std::lround(middle - up * half));
-			const auto bottom = static_cast<int>(std::lround(middle + down * half));
-			const auto left = static_cast<int>(std::lround(x - reach));
-			renderer.rounded({left, top, (std::max)(1, static_cast<int>(std::lround(x + reach)) - left),
-			                  (std::max)(1, bottom - top)},
-			                 ink, static_cast<int>(reach / 2.0));
+			player_->scope()->render(visualizerVerts_, rect, {}, dc->colors.alpha);
+			dc->draw_vertices(visualizerVerts_);
 		}
 	}
 
@@ -522,9 +505,8 @@ namespace iw
 			return;
 		if (!media_playing() && player_->scope()->at_rest()) return;
 		visualizerFrame_ = true;
-		const auto asked = ::platform::request_frame([this, alive = std::weak_ptr(alive_)]
+		const auto asked = ::platform::request_frame(scope_.guard([this]
 		{
-			if (alive.expired()) return;
 			visualizerFrame_ = false;
 			if (!player_ || visualizerBand_.is_empty()) return;
 			const auto now = std::chrono::steady_clock::now();
@@ -532,10 +514,10 @@ namespace iw
 			                         ? 1.0 / 60.0
 			                         : std::chrono::duration<double>(now - visualizerStepped_).count();
 			visualizerStepped_ = now;
-			if (player_->scope()->step(player_->now(), std::clamp(elapsed, 0.0, 0.1)) && frame_)
-				frame_->invalidate(static_cast<core::recti>(visualizerBand_));
+			if (player_->scope()->step(player_->now(), std::clamp(elapsed, 0.0, 0.1)))
+				pane_.frame().invalidate(static_cast<core::recti>(visualizerBand_));
 			animate_visualizer();
-		});
+		}));
 		if (!asked) visualizerFrame_ = false;
 	}
 
@@ -566,11 +548,11 @@ namespace iw
 			              color{255, 255, 255}, center);
 	}
 
-	bool ImageCanvas::claims_key(const char32_t key, const ::platform::key_state keys) const
+	bool ImageCanvas::claims_key(const ::platform::key key, const ::platform::key_state keys) const
 	{
 		// Copying from a document shown takes its text rather than the file.
 		if (retro_ && retro_->claims_key(key, keys)) return true;
-		return quickZoom_ && key == ::platform::keys::SPACE && !keys.control && !keys.shift && !keys.alt;
+		return quickZoom_ && key == ::platform::key::space && !keys.control && !keys.shift && !keys.alt;
 	}
 
 	void ImageCanvas::command_hover(const ::ui::command_ptr& command, const core::recti bounds)
@@ -586,7 +568,7 @@ namespace iw
 			if (subtitle != shownSubtitle_)
 			{
 				shownSubtitle_ = std::move(subtitle);
-				if (frame_ && !mediaPicture_.is_empty()) frame_->invalidate(mediaPicture_);
+				if (!mediaPicture_.is_empty()) pane_.frame().invalidate(mediaPicture_);
 				if (subtitleHandler_) subtitleHandler_(shownSubtitle_);
 			}
 		}

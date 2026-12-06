@@ -11,7 +11,7 @@ namespace IW
 		CDC source;
 		if (!source.CreateCompatibleDC(nullptr)) return false;
 		const HBITMAP previous = source.SelectBitmap(bitmap);
-		if (!previous) return false;
+		if (!previous || previous == HGDI_ERROR) return false;
 		CDCRender destination(render);
 		const bool copied = StretchBlt(destination, 0, 0, info.bmWidth, info.bmHeight,
 			source, 0, 0, info.bmWidth, info.bmHeight, SRCCOPY) != FALSE;

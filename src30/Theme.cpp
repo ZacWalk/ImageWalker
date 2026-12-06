@@ -114,6 +114,7 @@ namespace iw::theme
 		theme.view_background = role(Role::window);
 		theme.view_text = role(Role::windowText);
 		theme.view_selected_background = role(Role::highlight);
+		theme.match_text = look == Look::dark ? core::bgr(0x0066CCFF) : role(Role::highlight);
 		theme.dialog_background = look == Look::dark ? 0x00555555 : role(Role::face);
 		theme.dialog_text = role(Role::buttonText);
 		theme.dialog_selected_text = role(Role::highlightText);
@@ -165,7 +166,6 @@ namespace iw::theme
 	::ui::frame_style pane_style()
 	{
 		::ui::frame_style style;
-		style.child = true;
 		style.can_drop = true;
 		style.hardware_accelerated = true;
 		style.timer = std::chrono::milliseconds{50};

@@ -30,19 +30,17 @@ and print-range narrowing at their boundaries.
 
 `.clang-tidy` enables clang-tidy's bug-finding and performance checks, less
 those that flag idioms used deliberately. Check ImageWalker 3.0 and the modern
-shared code with it, never the preserved releases: configure a build tree with
-`-DCMAKE_EXPORT_COMPILE_COMMANDS=ON` and run Visual Studio's `clang-tidy`, in
-`VC\Tools\Llvm\x64\bin`, with `-p` on that tree, and on Linux clang-tidy with
-`-p` on a Linux tree, which compiles the `*Linux` files. Fix each finding; a
-deliberate idiom keeps a `NOLINT` or `NOLINTNEXTLINE` comment that names the
-check and gives the reason.
+shared code with it, never the preserved releases: `CMakeLists.txt` enables
+`CMAKE_EXPORT_COMPILE_COMMANDS`, so Visual Studio's `clang-tidy` (in
+`VC\Tools\Llvm\x64\bin`) and `..\tools\analyze.ps1 -Tidy` run directly against
+`build/x64-debug`, and on Linux clang-tidy runs against a Linux build tree,
+which compiles the `*Linux` files. Fix each finding; a deliberate idiom keeps a
+`NOLINT` or `NOLINTNEXTLINE` comment that names the check and gives the reason.
 
 ## Validation
 
-After every build `dd.ps1` keeps the raw build log and prints a summary of its
-diagnostics grouped by warning code and by source file. Judge header
-amplification by unique source locations, not by how many translation units
-repeat one diagnostic. An incremental build reports only the translation units
-it rebuilt, so rebuild Debug and Release in full before calling a warning family
-resolved; `.\dd.ps1 test` compiles both, keeping configuration-specific
-diagnostics visible.
+Judge header amplification by unique source locations, not by how many
+translation units repeat one diagnostic. An incremental build reports only the
+translation units it rebuilt, so rebuild Debug and Release in full before
+calling a warning family resolved; `.\dd.ps1 test` compiles both, keeping
+configuration-specific diagnostics visible.

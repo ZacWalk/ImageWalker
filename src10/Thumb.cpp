@@ -5,7 +5,7 @@
 
 void CThumb::Refresh(CShellFolder& folder)
 {
-	m_ulAttribs = SFGAO_LINK | SFGAO_FOLDER | SFGAO_FILESYSTEM | SFGAO_GHOSTED | SFGAO_DROPTARGET;
+	m_ulAttribs = SFGAO_LINK | SFGAO_FOLDER | SFGAO_STREAM | SFGAO_FILESYSTEM | SFGAO_GHOSTED | SFGAO_DROPTARGET;
 
 	auto item = GetItem();
 	if (FAILED(folder->GetAttributesOf(1, &item, &m_ulAttribs)))
@@ -30,10 +30,13 @@ void CThumb::Refresh(CShellFolder& folder)
 	{
 		char sz[4] = {0};
 		strncpy(sz, szType + 1, sizeof(sz) - 1);
-		_strlwr_s(sz);
 
 		for (int i = 0; i < 3; i++)
-			m_uExtension = (m_uExtension << 8) + sz[i];
+		{
+			unsigned char ch = static_cast<unsigned char>(sz[i]);
+			if (ch >= 'A' && ch <= 'Z') ch = static_cast<unsigned char>(ch + ('a' - 'A'));
+			m_uExtension = (m_uExtension << 8) | ch;
+		}
 	}
 }
 
@@ -45,32 +48,35 @@ int CThumb::CompareName(const CShellFolder& folder, CThumb& a, CThumb& b)
 
 int CThumb::CompareSize(const CShellFolder& folder, CThumb& a, CThumb& b)
 {
-	const int i = (a.m_sizeFile < b.m_sizeFile) ? -1 : (a.m_sizeFile > b.m_sizeFile) ? 1 : 0;
-
-	if (i == 0 || a.IsFolder() || b.IsFolder())
+	if (a.IsFolder() != b.IsFolder())
+		return a.IsFolder() ? -1 : 1;
+	if (a.IsFolder())
 		return CompareName(folder, a, b);
 
-	return i;
+	const int i = (a.m_sizeFile < b.m_sizeFile) ? -1 : (a.m_sizeFile > b.m_sizeFile) ? 1 : 0;
+	return i == 0 ? CompareName(folder, a, b) : i;
 }
 
 int CThumb::CompareType(const CShellFolder& folder, CThumb& a, CThumb& b)
 {
-	const int i = static_cast<int>(a.m_uExtension) - static_cast<int>(b.m_uExtension);
-
-	if (i == 0 || a.IsFolder() || b.IsFolder())
+	if (a.IsFolder() != b.IsFolder())
+		return a.IsFolder() ? -1 : 1;
+	if (a.IsFolder())
 		return CompareName(folder, a, b);
 
-	return i;
+	const int i = (a.m_uExtension < b.m_uExtension) ? -1 : (a.m_uExtension > b.m_uExtension) ? 1 : 0;
+	return i == 0 ? CompareName(folder, a, b) : i;
 }
 
 int CThumb::CompareDate(const CShellFolder& folder, CThumb& a, CThumb& b)
 {
-	const int i = CompareFileTime(&(a.m_timeFile), &(b.m_timeFile));
-
-	if (i == 0 || a.IsFolder() || b.IsFolder())
+	if (a.IsFolder() != b.IsFolder())
+		return a.IsFolder() ? -1 : 1;
+	if (a.IsFolder())
 		return CompareName(folder, a, b);
 
-	return i;
+	const int i = CompareFileTime(&(a.m_timeFile), &(b.m_timeFile));
+	return i == 0 ? CompareName(folder, a, b) : i;
 }
 
 CFolder::CFolder(HWND hwndOwner, const CShellItem& item)

@@ -156,7 +156,7 @@ namespace iw::tests
 	{
 		using namespace folder_tree_fixtures;
 		std::vector<std::filesystem::path> chosen, wanted;
-		const auto view = std::make_shared<folders::FolderTreeView>(
+		const auto view = std::make_unique<folders::FolderTreeView>(
 			folders::FolderTreeView::Events{[&chosen](const std::filesystem::path& folder)
 		{ chosen.push_back(folder); }, [&wanted](const std::filesystem::path& folder) { wanted.push_back(folder); }});
 		::ui::test::fake_measure_context measure;
@@ -164,10 +164,10 @@ namespace iw::tests
 		view->layout(measure, {0, 0, 200, 60});
 		const int row = view->row_height();
 		reporter.check(row == 22, L"a row holds a line of text or a 16-pixel glyph with room around it");
-		view->on_key(::platform::keys::DOWN, {});
+		view->send_event(::ui::key_event{::platform::key::down, {}});
 		reporter.check(chosen == std::vector<std::filesystem::path>{fixture_path(L"C:\\")},
 		               L"a key that selects reports the folder");
-		view->on_key(::platform::keys::RIGHT, {});
+		view->send_event(::ui::key_event{::platform::key::right, {}});
 		reporter.check(wanted == std::vector<std::filesystem::path>{fixture_path(L"C:\\")} && chosen.size() == 1,
 		               L"opening a folder asks for its subfolders and reports nothing");
 		view->listed(fixture_path(L"C:\\"), subfolders(fixture_path(L"C:\\"), {L"Alpha", L"Beta", L"Gamma", L"Delta"}));
@@ -175,23 +175,24 @@ namespace iw::tests
 		{
 			return 4 + index * row + row / 2;
 		};
-		view->on_pointer_down({.loc = {100, middle(1)}});
+		view->send_event(::ui::pointer_down_event{{.loc = {100, middle(1)}}});
 		reporter.check(chosen.back() == fixture_path(L"C:\\Alpha"), L"a click on a row selects its folder");
-		view->on_pointer_down({.loc = {10, middle(0)}});
+		view->send_event(::ui::pointer_down_event{{.loc = {10, middle(0)}}});
 		reporter.check(view->model().rows().size() == 2 && chosen.back() == fixture_path(L"C:\\"),
 		               L"a click on an expander closes the folder, and the selection it hid moves up to it");
 		const auto reports = chosen.size();
-		view->on_double_click({.loc = {100, middle(0)}});
+		view->send_event(::ui::double_click_event{{.loc = {100, middle(0)}}});
 		reporter.check(view->model().rows().size() == 6 && chosen.size() == reports && wanted.size() == 1,
 		               L"a double-click on a folder opens it");
 		reporter.check(view->folder_at({100, middle(2)}) == fixture_path(L"C:\\Beta") && !view->folder_at({100, 2}),
 		               L"a point finds the folder drawn there, and none above the first");
-		reporter.check(view->on_wheel({.loc = {50, 30}, .delta = -120}) && view->scroll_offset().y == 3 * row,
+		reporter.check(view->send_event(::ui::wheel_event{{.loc = {50, 30}, .delta = -120}}) &&
+		                   view->scroll_offset().y == 3 * row,
 		               L"a wheel notch scrolls three rows");
-		view->on_key(::platform::keys::END, {});
+		view->send_event(::ui::key_event{::platform::key::end, {}});
 		reporter.check(chosen.back() == fixture_path(L"D:\\") && view->scroll_offset().y == 4 + 6 * row + 4 - 60,
 		               L"End selects the last folder and scrolls it into view");
-		view->on_key(::platform::keys::HOME, {});
+		view->send_event(::ui::key_event{::platform::key::home, {}});
 		reporter.check(view->scroll_offset().y == 0, L"Home scrolls back to the top");
 		const auto before = chosen.size();
 		view->reveal(fixture_path(::core::case_insensitive_path_identity ? L"c:\\beta" : L"C:\\Beta"));
@@ -222,39 +223,42 @@ namespace iw::tests
 			const int middle = line(static_cast<int>(index)).top + row / 2;
 			if (index >= symbols.size()) return false;
 			const auto& bounds = symbols[index].clip;
-			return bounds.left >= x && bounds.right <= x + 16 && bounds.top >= middle - 8 && bounds.bottom <= middle + 8;
+			return bounds.left >= x && bounds.right <= x + 16 && bounds.top >= middle - 8 &&
+			       bounds.bottom <= middle + 8;
 		};
 		const auto folderGlyph = ::ui::icon_to_utf8(icon_index::folder);
 		reporter.check(symbols.size() == 4 && glyphAt(0, 0) && glyphAt(1, 1) && glyphAt(3, 1) &&
 		                   symbols[0].text == ::ui::icon_to_utf8(icon_index::hard_drive) &&
 		                   symbols[1].text == folderGlyph && symbols[3].text == folderGlyph,
 		               L"each folder carries a symbol beside its expander, a drive its own");
-		reporter.check(symbols.size() == 4 && same_colour(symbols[2].color, theme::color_of(theme::Role::highlightText)) &&
-		                   same_colour(symbols[1].color, theme::color_of(theme::Role::windowText)),
-		               L"the selected folder's symbol is drawn in the selection's text colour, the others in the text's");
+		reporter
+			.check(symbols.size() == 4 && same_colour(symbols[2].color, theme::color_of(theme::Role::highlightText)) &&
+		               same_colour(symbols[1].color, theme::color_of(theme::Role::windowText)),
+		           L"the selected folder's symbol is drawn in the selection's text colour, the others in the text's");
 
 		draw.reset();
-		view->on_pointer_move({.loc = {100, line(1).top + row / 2}});
+		view->send_event(::ui::pointer_move_event{{.loc = {100, line(1).top + row / 2}}});
 		view->paint(draw, false);
 		const auto quietSelection = theme::color_of(theme::Role::checked);
 		const auto hover = theme::color_of(theme::Role::hover);
 		reporter.check(filled(line(2), quietSelection) && !filled(line(2), highlight) && filled(line(1), hover),
 		               L"a tree without the keyboard shows its selection quietly, and the row under the pointer");
 		draw.reset();
-		view->on_pointer_leave({});
+		view->send_event(::ui::pointer_leave_event{});
 		view->paint(draw, false);
 		reporter.check(!filled(line(1), hover), L"the pointer leaving the tree clears its row");
 
 		TestControlHost host;
-		host.tree->elements.push_back(view);
-		const auto manager = std::make_shared<::ui::input_manager>(&host);
+		host.tree.elements.push_back(view.get());
+		const auto manager = std::make_unique<::ui::input_manager>(host);
 		manager->layout();
 		manager->keyboard_focus(true);
-		reporter.check(manager->focus(view) && view->has_focus(), L"the tree takes the keyboard its frame gives it");
-		manager->key_down(::platform::keys::UP, {});
+		reporter.check(manager->focus(view.get()) && view->has_focus(),
+		               L"the tree takes the keyboard its frame gives it");
+		manager->key_down(::platform::key::up, {});
 		reporter.check(chosen.back() == fixture_path(L"C:\\Alpha"), L"the frame's keys reach the focused tree");
 		manager->detach();
-		const auto narrow = std::make_shared<folders::FolderTreeView>(folders::FolderTreeView::Events{});
+		const auto narrow = std::make_unique<folders::FolderTreeView>(folders::FolderTreeView::Events{});
 		narrow->set_roots({{fixture_path(L"C:\\"), L"A very long drive label", true}});
 		narrow->layout(measure, {0, 0, 120, 40});
 		::ui::test::fake_draw_context clipped({0, 0, 120, 40});

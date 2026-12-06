@@ -128,7 +128,7 @@ bool CToolResize::StartItem(IW::FolderItem* pItem, IStatus* pStatus)
 		if ((IW::ImageLoaderFlags::SAVE & _loader.GetFlags(strKey)) == 0)
 		{
 			pStatus->SetError(App.LoadString(IDS_FAILEDTO_SAVE_IMAGE_TYPE));
-			return false;
+			return true;
 		}
 
 		// If this image is animated it is best to render it
@@ -139,7 +139,11 @@ bool CToolResize::StartItem(IW::FolderItem* pItem, IStatus* pStatus)
 			imageOut.Free();
 		}
 
-		if (_filter.ApplyFilter(imageIn, imageOut, pStatus))
+		if (!_filter.ApplyFilter(imageIn, imageOut, pStatus))
+		{
+			pStatus->SetError(App.LoadString(IDS_FAILEDTO_SAVE_IMAGE_TYPE));
+			return true;
+		}
 		{
 			CString strFileName = pItem->GetFileName();
 			IW::CFilePath path = OutputFolder();
@@ -162,7 +166,7 @@ bool CToolResize::StartItem(IW::FolderItem* pItem, IStatus* pStatus)
 				CString str;
 				str.Format(IDS_FAILEDTO_CREATE_FILE, static_cast<LPCTSTR>(path));
 				pStatus->SetError(str);
-				return false;
+				return true;
 			}
 
 			LPCTSTR szType = IW::Path::FindExtension(strFileName);
@@ -173,7 +177,7 @@ bool CToolResize::StartItem(IW::FolderItem* pItem, IStatus* pStatus)
 				CString str;
 				str.Format(IDS_FAILEDTO_CREATE_FILE, static_cast<LPCTSTR>(path));
 				pStatus->SetError(str);
-				return false;
+				return true;
 			}
 		}
 	}

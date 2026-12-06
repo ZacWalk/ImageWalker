@@ -15,39 +15,30 @@ concurrency:
 jobs:
   validate:
     runs-on: windows-2025-vs2026
-    timeout-minutes: 60
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [release, debug]
     defaults:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Check declared toolchain
-        run: .\dd.ps1 doctor --json
+      - name: Build x64-${{ matrix.config }}
+        run: .\dd.ps1 ${{ matrix.config }}
 
-      - name: Build Release and Debug past dd's time limit
-        # dd stops a build after ten minutes, and building all five releases and their libraries from nothing
-        # takes a hosted runner longer. The trees are built here with dd's presets and compiler environment;
-        # dd test then finds them current.
-        run: |
-          $environment = (pwsh -NoProfile -File dd.ps1 env --json --non-interactive | ConvertFrom-Json).data.environment
-          foreach ($name in $environment.PSObject.Properties.Name) { Set-Item "env:$name" $environment.$name }
-          foreach ($preset in 'x64-release', 'x64-debug') {
-            cmake --preset $preset
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            cmake --build --preset $preset --parallel
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
-
-      - name: Build, test and smoke-test Debug and Release
+      - name: Test x64-${{ matrix.config }}
         run: |
           $env:TEMP = $env:RUNNER_TEMP
           $env:TMP = $env:RUNNER_TEMP
+          . .\dd.ps1 env
           Start-Transcript -Path "$env:RUNNER_TEMP\imagewalker-test.log"
           try {
-            & .\dd.ps1 test
+            & ctest --preset x64-${{ matrix.config }} -L headless --no-tests=error
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           finally {
@@ -55,7 +46,31 @@ jobs:
           }
 
       - name: Validate help links and strict CHM build
-        run: .\dd.ps1 check-help --yes
+        if: matrix.config == 'release'
+        run: .\dd.ps1 check-help
+
+      - name: Preserve validation diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-validation-x64-${{ matrix.config }}
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            ${{ runner.temp }}/imagewalker-test.log
+            build/*/Testing/Temporary/LastTest.log
+            exe/*.log
+
+  validate-x86:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Build and test the x86 release
         run: |
@@ -69,14 +84,11 @@ jobs:
 
       - name: Preserve validation diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: windows-validation
+          name: windows-validation-x86-release
           if-no-files-found: warn
           retention-days: 14
           path: |
-            ${{ runner.temp }}/imagewalker-test.log
-            ${{ runner.temp }}/dd-logs/*.log
-            ${{ runner.temp }}/dd-ctest-*.xml
             build/*/Testing/Temporary/LastTest.log
             exe/*.log

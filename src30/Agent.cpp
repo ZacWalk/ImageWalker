@@ -28,28 +28,32 @@ namespace iw
 
 		constexpr std::string_view instructions =
 			"Drives ImageWalker 3.0's window, a photo browser and editor: ui_state reads what it shows, navigate opens "
-			"a folder and select selects its items by name, command_list and command_run work its commands by name - "
-			"menu opens the \"...\" menu - ui_controls and ui_act work its bars, mode bar, folder tree, player and "
-			"task panel as a user does, dialog_respond and menu_respond answer what opens, and task_state and task_set "
-			"read and set a task's panel. wait_until_idle waits for folders, pictures, thumbnails and tasks before a "
-			"screenshot. Call help for more. Close stdin to end the session.";
+			"a folder and select selects its items by name, item_info reads EXIF/media metadata and dimensions for a "
+			"file or the current selection, command_list and command_run work its commands by name - menu opens the "
+			"\"...\" menu - ui_controls and ui_act work its bars, mode bar, folder tree, player and task panel as a "
+			"user does, dialog_respond and menu_respond answer what opens, and task_state and task_set read (including "
+			"planned before/after rows) and set a task's panel. wait_until_idle waits for folders, pictures, "
+			"thumbnails and tasks before a screenshot. Call help for more. Close stdin to end the session.";
 
 		constexpr std::string_view overview =
-			"ImageWalker 3.0 shows a folder: the mode bar - Browse, Folders, Convert, Rename, Edit, Full screen, "
-			"then the places and folders pinned under them - the folder tree, and the canvas of the folder's items with "
-			"what the selection shows as beside them: a photo, the player for a video or a sound, two items compared or "
-			"a summary. A task - Convert, Rename, Edit - takes the canvas's place, its panel beside its "
-			"review, until Close.\n"
+			"ImageWalker 3.0 shows a folder: an icon-only left side bar of navigation and modes - Folders, then Edit, "
+			"Convert, Rename and Full screen, and the places and pinned favourite folders beneath them - the folder "
+			"tree, and the canvas of the folder's items with what the selection shows as beside them: a photo, the "
+			"player for a video or a sound, two items compared or a summary. A task - Convert, Rename, Edit - takes "
+			"the canvas's place, its panel beside its review, until Close.\n"
 			"- ui_state: the folder, the view, the items and the selection, what it shows as, the player, the status and "
 			"the task, and any dialog or menu.\n"
 			"- navigate opens a folder, or a file's folder with the file shown; select selects items by name, and open "
 			"opens the first as a double click does.\n"
+			"- item_info reads dimensions, file size, EXIF/camera, GPS, keywords, colour profile and audio/video "
+			"metadata for a path (also works standalone via -tool:item_info) or the first selected item.\n"
 			"- command_list and command_run: every command by its name, as the menu, the bars and the keys run it; menu "
 			"opens the \"...\" menu, which menu_respond chooses from: Settings > Folder tree.\n"
 			"- ui_controls and ui_act: everything the window offers now, by id - title/crumb/<folder> and "
 			"title/crumb-menu/<folder> for the breadcrumbs, mode/button/<mode>, tree/folder/<folder>, canvas/... for the "
 			"items and the player, task/<kind>/<label> for a task's panel, status/... - worked with a user's input.\n"
-			"- task_state and task_set read and set a task's panel by its labels; command_run task_run runs it.\n"
+			"- task_state and task_set read (including planned review rows) and set a task's panel by its labels; "
+			"command_run task_run runs it.\n"
 			"- wait_until_idle waits for a folder being read, pictures and thumbnails decoding and a task working; "
 			"screenshot shows the window.\n"
 			"Copying, cutting, pasting, renaming, deleting, transfers, Undo, running and saving tasks need write; Open "
@@ -146,7 +150,8 @@ namespace iw
 		         std::function<std::string()> work, std::function<mcp::tool_result(bool settled)> answer)
 		{
 			const auto job = host.start_job(tool);
-			::platform::run_ui([&host, job, work = std::move(work), answer = std::move(answer)]() mutable
+			// Queued on the host's behalf, so it runs only while the host is there.
+			host.scope().run_ui([&host, job, work = std::move(work), answer = std::move(answer)]() mutable
 			{
 				if (auto failed = work(); !failed.empty())
 				{
@@ -188,9 +193,10 @@ namespace iw
 
 	::ui::agent_command agent_command_of(const CommandPtr& command)
 	{
-		static constexpr std::array<std::string_view, 9> changes{"copy",           "cut",    "paste",
-		                                                         "rename",         "delete", "copy_to_folder",
-		                                                         "move_to_folder", "undo",   "task_run"};
+		static constexpr std::array<std::string_view, 11> changes{"copy",           "cut",         "paste",
+		                                                          "rename",         "delete",      "copy_to_folder",
+		                                                          "move_to_folder", "undo",        "task_run",
+		                                                          "rotate_left",    "rotate_right"};
 		static constexpr std::array<std::string_view, 4> opens{"open_with", "open_with_menu", "show_in_folder", "help"};
 		const std::string_view id = command->id();
 		::ui::agent_command result{.name = command->id(), .command = command->command()};
@@ -200,7 +206,17 @@ namespace iw
 			result.why = "ends the session: close the session's input instead";
 			result.user_may_run = true;
 		}
-		else if (std::ranges::find(changes, id) != changes.end() || id.find("save") != std::string_view::npos)
+		else if (id == "new_version")
+		{
+			result.need = ::ui::agent_tier::refused;
+			result.why = "installs another version of ImageWalker";
+		}
+		else if (id == "check_for_updates")
+		{
+			result.need = ::ui::agent_tier::network;
+			result.why = "asks imagewalker.com for a newer version";
+		}
+		else if (std::ranges::find(changes, id) != changes.end() || id.contains("save"))
 		{
 			result.need = ::ui::agent_tier::write;
 			result.why = "changes files or the clipboard";
@@ -218,15 +234,14 @@ namespace iw
 		return {.name = "ImageWalker 3.0", .version = "3.0.0", .instructions = std::string(instructions)};
 	}
 
-	::ui::window_frame_ptr Agent::agent_window()
+	::ui::window_frame& Agent::agent_window()
 	{
-		const auto window = window_.lock();
-		return window ? window->frame() : nullptr;
+		return window_ ? window_->frame() : ::ui::no_frame();
 	}
 
 	::ui::frame_host* Agent::agent_window_host()
 	{
-		return window_.lock().get();
+		return window_.get();
 	}
 
 	std::vector<std::pair<std::string, std::string>> Agent::agent_help()
@@ -237,7 +252,7 @@ namespace iw
 	std::vector<::ui::agent_command> Agent::agent_commands()
 	{
 		std::vector<::ui::agent_command> result;
-		const auto window = window_.lock();
+		const auto* const window = window_.get();
 		if (!window) return result;
 		for (const auto* commands : {&window->commands_, &window->taskCommands_})
 			for (const auto& command : *commands)
@@ -256,25 +271,26 @@ namespace iw
 	std::vector<std::string> Agent::agent_busy()
 	{
 		std::vector<std::string> busy;
-		const auto window = window_.lock();
+		const auto* const window = window_.get();
 		if (!window) return busy;
 		if (window->scanning_) busy.emplace_back("reading the folder");
-		if (window->canvas_.loading()) busy.emplace_back("decoding the picture shown");
-		if (window->canvas_.thumbnails_loading()) busy.emplace_back("making thumbnails");
+		if (window->fileOperationActive_) busy.emplace_back("completing a file operation");
+		if (window->canvas().loading()) busy.emplace_back("decoding the picture shown");
+		if (window->canvas().thumbnails_loading()) busy.emplace_back("making thumbnails");
 		if (window->informationProgressActive_) busy.emplace_back("reading the items' properties");
-		if (window->task_ && window->task_->busy()) busy.emplace_back("working on the task");
+		if (window->task_ && window->task()->busy()) busy.emplace_back("working on the task");
 		return busy;
 	}
 
 	void Agent::agent_update()
 	{
-		if (const auto window = window_.lock()) window->refresh_commands();
+		if (window_) window_->refresh_commands();
 	}
 
 	std::string Agent::agent_status(::core::json::writer& json)
 	{
 		json.text("profile", profile_.empty() ? std::string("the user's own") : utf8(profile_.wstring()));
-		const auto window = window_.lock();
+		const auto* const window = window_.get();
 		if (!window) return {};
 		return std::format("{} items in {}", window->collection_.visible_items().size(),
 		                   utf8(window->folder_.wstring()));
@@ -282,7 +298,7 @@ namespace iw
 
 	void Agent::agent_window_status(::core::json::writer& json)
 	{
-		if (const auto window = window_.lock())
+		if (const auto* const window = window_.get())
 			json.text("folder", utf8(window->folder_.wstring())).text("view", view_name(*window));
 	}
 
@@ -296,32 +312,36 @@ namespace iw
 
 	std::string Agent::agent_view(::core::json::writer& json, const size_t listed)
 	{
-		const auto shared = window_.lock();
-		if (!shared) return {};
-		const auto& window = *shared;
+		if (!window_) return {};
+		const auto& window = *window_;
 		const auto& visible = window.collection_.visible_items();
-		const auto selected = window.canvas_.selected_paths();
-		const auto form = window.canvas_.display_form();
+		const auto selected = window.canvas().selected_paths();
+		const auto form = window.canvas().display_form();
 		const auto folder = utf8(window.folder_.wstring());
 		json.text("folder", folder).text("view", view_name(window)).text("display", form_name(form));
 		json.boolean("fullscreen", window.fullscreen_).boolean("folder_tree", window.showTree_);
 		json.boolean("mode_bar", window.showModeBar_).boolean("photos_only", window.collection_.photos_only());
+		json.boolean("favorite", window.is_favorite_folder(window.folder_));
+		json.boolean("verbose_metadata", window.canvas().verbose_metadata());
+		json.boolean("split_compare", window.canvas().split_compare());
+		if (!window.canvas().pinned_path().empty())
+			json.text("pinned", utf8(window.canvas().pinned_path().filename().wstring()));
 		json.text("appearance", appearance_name(theme::choice())).boolean("scanning", window.scanning_);
-		json.text("status", utf8(window.task_ ? window.task_->status_line() : window.statusText_));
+		json.text("status", utf8(window.task_ ? window.task()->status_line() : window.statusText_));
 		json.integer("items", static_cast<int64_t>(visible.size())).key("shown").array();
 		for (size_t i = 0; i < visible.size() && i < listed; ++i) json.text(utf8(visible[i].path.filename().wstring()));
 		json.end_array().integer("selected", static_cast<int64_t>(selected.size())).key("selection").array();
 		for (size_t i = 0; i < selected.size() && i < listed; ++i) json.text(utf8(selected[i].filename().wstring()));
 		json.end_array();
-		if (const auto focused = window.canvas_.focused_index();
+		if (const auto focused = window.canvas().focused_index();
 		    focused >= 0 && static_cast<size_t>(focused) < window.files_.size())
 			json.text("focused", utf8(window.files_[static_cast<size_t>(focused)].filename().wstring()));
-		json.text("shown_picture", utf8(window.canvas_.path().wstring()));
-		json.boolean("slideshow", window.canvas_.slideshow());
-		if (window.canvas_.can_zoom())
+		json.text("shown_picture", utf8(window.canvas().path().wstring()));
+		json.boolean("slideshow", window.canvas().slideshow());
+		if (window.canvas().can_zoom())
 		{
-			json.key("zoom").object().integer("percent", window.canvas_.zoom_percent());
-			json.boolean("fit", window.canvas_.zoom_fits()).boolean("zoomed_in", window.canvas_.zoomed_in());
+			json.key("zoom").object().integer("percent", window.canvas().zoom_percent());
+			json.boolean("fit", window.canvas().zoom_fits()).boolean("zoomed_in", window.canvas().zoomed_in());
 			json.end_object();
 		}
 		// What another screen shows: its own zoom of a photo, whether the window frames what it shows, and where its
@@ -331,7 +351,7 @@ namespace iw
 			json.key("other_screen").object().integer("zoom_percent", window.otherScreen_.zoom_percent());
 			json.boolean("zoomed_in", window.otherScreen_.zoomed_in());
 			json.boolean("frames_window", window.otherScreen_.frames_window());
-			json.boolean("framed_in_window", window.canvas_.other_shown_frame().width > 0);
+			json.boolean("framed_in_window", window.canvas().other_shown_frame().width > 0);
 			if (const auto at = window.otherScreen_.close_at())
 			{
 				json.key("close_at").array().number(std::round(at->X * 1000.0) / 1000.0);
@@ -339,19 +359,19 @@ namespace iw
 			}
 			json.end_object();
 		}
-		if (const auto& transport = window.canvas_.transport(); transport && form == display::Form::media)
+		if (const auto& transport = window.canvas().transport(); transport && form == display::Form::media)
 		{
 			const auto& state = transport->state();
 			json.key("media").object();
 			json.number("position", std::round(state.position * 1000.0) / 1000.0);
 			json.number("length", state.has_length() ? state.end - state.start : 0.0);
 			json.boolean("playing", state.playing).boolean("muted", state.muted).number("volume", state.volume);
-			if (const auto& subtitle = window.canvas_.subtitle(); !subtitle.empty())
+			if (const auto& subtitle = window.canvas().subtitle(); !subtitle.empty())
 				json.text("subtitle", utf8(subtitle));
 			json.end_object();
 		}
 		// The playback options, as the Playback menu shows them.
-		const auto& playback = window.canvas_.playback();
+		const auto& playback = window.canvas().playback();
 		json.key("playback").object().integer("volume", playback.volume).boolean("muted", playback.muted);
 		json.boolean("auto_play", playback.autoPlay).boolean("auto_advance", playback.autoAdvance);
 		json.boolean("resume", playback.resume).text("repeat", repeat_name(playback.repeat));
@@ -359,15 +379,15 @@ namespace iw
 		json.end_object();
 		if (window.task_)
 		{
-			json.key("task").object().text("title", utf8(window.task_->title()));
-			json.text("status", utf8(window.task_->status_line())).boolean("busy", window.task_->busy()).end_object();
+			json.key("task").object().text("title", utf8(window.task()->title()));
+			json.text("status", utf8(window.task()->status_line())).boolean("busy", window.task()->busy()).end_object();
 		}
 
 		auto text = std::format("{} - {} view: {} items, {} selected", folder, view_name(window), visible.size(),
 		                        selected.size());
 		if (form != display::Form::none) text += std::format(", shown as {}", form_name(form));
 		if (window.task_)
-			text += std::format(". The task {}: {}", utf8(window.task_->title()), utf8(window.task_->status_line()));
+			text += std::format(". The task {}: {}", utf8(window.task()->title()), utf8(window.task()->status_line()));
 		for (size_t i = 0; i < visible.size() && i < listed; ++i)
 			text += "\n  " + utf8(visible[i].path.filename().wstring());
 		return text;
@@ -375,27 +395,28 @@ namespace iw
 
 	void Agent::agent_targets(::ui::agent_walk& walk)
 	{
-		const auto shared = window_.lock();
-		if (!shared || !shared->frame_) return;
-		const auto& window = *shared;
+		if (!window_ || !window_->frame_) return;
+		const auto& window = *window_;
+		// What the session works later - scrolling a part into view, giving it the keyboard - reaches the window through
+		// its owner when it is done, and the pane by id.
 
 		// The title bar: the history, the breadcrumbs or the address box, Open folder, the "..." menu and the
 		// window's own buttons.
 		if (window.showBars_ && window.titleBar_)
 		{
-			const ::ui::agent_region title{.scope = "title", .frame = window.frame_};
-			for (const auto& control : window.titleBar_->shown())
+			const ::ui::agent_region title{.scope = "title", .frame = window.frame().id()};
+			for (auto* const control : window.titleBar_->shown())
 			{
-				if (control == window.breadcrumbs_) walk_crumbs(walk, title, *window.breadcrumbs_);
-				else walk.control(title, control, control == window.addressEdit_ ? "Address" : "");
+				if (control == window.breadcrumbs_.get()) walk_crumbs(walk, title, *window.breadcrumbs_);
+				else walk.control(title, *control, control == window.addressEdit_.get() ? "Address" : "");
 			}
 		}
 
-		// The mode bar: the modes, then the places and folders pinned under them.
-		if (window.modeRegion_ && window.modeRegion_->is_visible() && window.modeBar_)
+		// The mode bar: the modes, the places and pinned folders (plus overflow if clipped), and the footer utilities.
+		if (window.modeBar_->is_visible())
 		{
-			const auto& bar = *window.modeBar_;
-			const ::ui::agent_region modes{.scope = "mode", .frame = bar.frame()};
+			const auto& bar = window.mode_bar();
+			const ::ui::agent_region modes{.scope = "mode", .frame = window.modeBar_->frame().id()};
 			const auto add = [&](const std::vector<ModeBar::Button>& buttons, const std::vector<app::recti>& bounds)
 			{
 				for (size_t i = 0; i < buttons.size() && i < bounds.size(); ++i)
@@ -411,54 +432,62 @@ namespace iw
 			};
 			add(bar.modes(), bar.mode_bounds());
 			add(bar.shortcuts(), bar.shortcut_bounds());
+			if (bar.has_overflow())
+			{
+				::ui::agent_target t;
+				t.kind = "button";
+				t.label = "More places";
+				t.enabled = true;
+				t.bounds = bar.overflow_bounds();
+				walk.target(modes, std::move(t));
+			}
+			add(bar.footer(), bar.footer_bounds());
 		}
 
 		// The folder tree: each folder it lists, scrolled into view to be worked.
-		if (window.treeRegion_ && window.treeRegion_->is_visible() && window.folderPane_)
+		if (window.folderPane_->is_visible())
 		{
-			const auto& view = window.folderPane_->view();
-			const auto& rows = view->model().rows();
-			const auto origin = view->origin();
-			const auto shown = view->frame_bounds();
-			const std::weak_ptr<folders::FolderTreeView> weak = view;
+			const auto& view = window.folder_tree().view();
+			const auto& rows = view.model().rows();
+			const auto origin = view.origin();
+			const auto shown = view.frame_bounds();
 			for (size_t row = 0; row < rows.size(); ++row)
 			{
 				const ::ui::agent_region tree{.scope = "tree",
-				                              .frame = window.folderPane_->frame(),
+				                              .frame = window.folderPane_->frame().id(),
 				                              .visible = shown,
-				                              .reveal = [weak, row](core::recti)
+				                              .reveal = [this, row](core::recti)
 				{
-					if (const auto folders = weak.lock()) folders->reveal_row(row);
+					if (window_) window_->folder_tree().view().reveal_row(row);
 				}};
 				::ui::agent_target t;
 				t.kind = "folder";
 				t.label = utf8(rows[row].folder->label);
 				t.value = utf8(rows[row].folder->path.wstring());
-				t.bounds = view->row_bounds(row).offset(origin);
+				t.bounds = view.row_bounds(row).offset(origin);
 				walk.target(tree, std::move(t));
 			}
 		}
 
 		// The canvas: the items and what the selection shows, and the player's controls while it plays.
-		if (!window.task_ && window.canvas_.frame() && window.canvas_.frame()->is_visible())
+		if (const auto& frame = window.canvas_->frame(); !window.task_ && frame.is_visible())
 		{
-			const auto& frame = window.canvas_.frame();
-			const ::ui::agent_region canvas{.scope = "canvas", .frame = frame};
+			const ::ui::agent_region canvas{.scope = "canvas", .frame = frame.id()};
 			::ui::agent_target content;
 			content.kind = "content";
 			content.label = window.fullscreen_ ? "full screen" : std::string(view_name(window));
-			content.bounds = core::recti(frame->client_extent());
-			content.focus = [weak = std::weak_ptr<::ui::frame>(frame)]
+			content.bounds = core::recti(frame.client_extent());
+			content.focus = [pane = frame.id()]
 			{
-				if (const auto pane = weak.lock()) pane->focus();
+				if (auto* const shown = ::ui::find_frame(pane)) shown->focus();
 			};
 			walk.target(canvas, std::move(content));
-			if (const auto& transport = window.canvas_.transport(); transport && transport->is_visible())
+			if (const auto& transport = window.canvas().transport(); transport && transport->is_visible())
 			{
 				const auto& scrubber = transport->scrubber();
-				transport->visit_children([&](const ::ui::element_ptr& child)
+				transport->visit_children([&](::ui::element& child)
 				{
-					if (child == scrubber && scrubber->is_visible())
+					if (&child == scrubber.get() && scrubber->is_visible())
 					{
 						// The track, where a press seeks and a drag scrubs.
 						const auto& state = transport->state();
@@ -468,31 +497,33 @@ namespace iw
 						position.value = std::format("{} of {}", ::ui::format_media_time(state.position, state.end),
 						                             ::ui::format_media_time(state.end, state.end));
 						position.enabled = scrubber->enabled && state.can_seek;
-						position.control = scrubber;
+						position.control = ::ui::agent_control::of(*scrubber);
 						position.bounds = scrubber->parts().track.offset(scrubber->origin());
 						walk.target(canvas, std::move(position));
 					}
-					else if (child->kind == ::ui::element_kind::control)
-						walk.control(canvas, std::static_pointer_cast<::ui::control>(child),
-						             child == transport->volume_slider() ? "Volume" : "");
+					else if (child.kind == ::ui::element_kind::control)
+						walk.control(canvas, static_cast<::ui::control&>(child),
+						             &child == transport->volume_slider().get() ? "Volume" : "");
 				});
 			}
 		}
 
 		// A task in the canvas's place: its panel's controls, scrolled into view to be worked.
-		if (const auto& task = window.task_; task && task->frame())
+		if (const auto* const task = window.task())
 		{
-			const std::weak_ptr<TaskView> weak = task;
+			const auto& pane = *window.task_;
 			for (const auto& control : task->panel().controls())
 			{
 				const auto kind = panel_kind(control.kind);
 				if (!control.visible || kind.empty() || control.label.empty()) continue;
+				// The task open now, where it is still the one listed: its pane is the same.
 				const ::ui::agent_region panel{.scope = "task",
-				                               .frame = task->frame(),
+				                               .frame = pane.frame().id(),
 				                               .visible = task->panel_viewport(),
-				                               .reveal = [weak, id = control.id](core::recti)
+				                               .reveal = [this, listed = pane.id(), id = control.id](core::recti)
 				{
-					if (const auto shown = weak.lock()) shown->reveal_control(id);
+					if (window_ && window_->task_ && window_->task_->id() == listed)
+						window_->task()->reveal_control(id);
 				}};
 				::ui::agent_target t;
 				t.kind = std::string(kind);
@@ -510,24 +541,63 @@ namespace iw
 		// The status bar: Options and Open with, the view's buttons and the thumbnails' size, or the task's commands.
 		if (window.showBars_ && window.statusBar_)
 		{
-			const ::ui::agent_region status{.scope = "status", .frame = window.frame_};
-			for (const auto& control : window.statusBar_->shown())
-				walk.control(status, control, control == window.sizeSlider_ ? "Thumbnail size" : "");
+			const ::ui::agent_region status{.scope = "status", .frame = window.frame().id()};
+			for (auto* const control : window.statusBar_->shown())
+				walk.control(status, *control, control == window.sizeSlider_.get() ? "Thumbnail size" : "");
 		}
 	}
 
-	mcp::tool_result Agent::task_state() const
+	namespace
 	{
-		const auto window = window_.lock();
-		const auto task = window ? window->task_ : nullptr;
+		std::string_view row_state_name(const tasks::RowState state)
+		{
+			switch (state)
+			{
+			case tasks::RowState::pending: return "pending";
+			case tasks::RowState::ready: return "ready";
+			case tasks::RowState::blocked: return "blocked";
+			case tasks::RowState::running: return "running";
+			case tasks::RowState::success: return "success";
+			case tasks::RowState::failed: return "failed";
+			case tasks::RowState::skipped: return "skipped";
+			case tasks::RowState::notRun: return "not_run";
+			}
+			return "unknown";
+		}
+
+		std::string_view item_kind_name(const files::ItemKind kind)
+		{
+			switch (kind)
+			{
+			case files::ItemKind::folder: return "folder";
+			case files::ItemKind::image: return "image";
+			case files::ItemKind::document: return "document";
+			case files::ItemKind::video: return "video";
+			case files::ItemKind::audio: return "audio";
+			case files::ItemKind::other: break;
+			}
+			return "other";
+		}
+	}
+
+	mcp::tool_result Agent::task_state(const size_t offset, const size_t limit) const
+	{
+		auto* const window = window_.get();
+		const auto* const task = window ? window->task() : nullptr;
 		if (!task)
 		{
 			return mcp::tool_result::error("No task is open: command_run convert, batch_rename or edit opens one.");
 		}
 		window->refresh_states();
+		const auto& plan = task->plan();
 		::core::json::writer json;
 		json.object().text("title", utf8(task->title())).text("status", utf8(task->status_line()));
-		json.boolean("busy", task->busy()).integer("rows", static_cast<int64_t>(task->plan().rows.size()));
+		json.boolean("busy", task->busy()).integer("rows", static_cast<int64_t>(plan.rows.size()));
+		json.boolean("can_run", plan.can_run());
+		if (!plan.blockReason.empty()) json.text("block_reason", utf8(plan.blockReason));
+		json.integer("collisions", static_cast<int64_t>(plan.collisions))
+			.integer("replacements", static_cast<int64_t>(plan.replacements))
+			.integer("skips", static_cast<int64_t>(plan.skips));
 		json.key("commands").array();
 		for (const auto& command : window->taskCommands_)
 		{
@@ -572,7 +642,22 @@ namespace iw
 				if (!control.enabled) text += " (disabled)";
 			}
 		}
-		json.end_array().end_object();
+		json.end_array().key("plan_rows").array();
+		const size_t first = std::min(offset, plan.rows.size());
+		const size_t last = std::min(plan.rows.size(), first + limit);
+		for (size_t i = first; i < last; ++i)
+		{
+			const auto& row = plan.rows[i];
+			json.object()
+				.text("source", utf8(row.source.wstring()))
+				.text("destination", utf8(row.destination.wstring()))
+				.text("state", row_state_name(row.state))
+				.text("change", utf8(row.change))
+				.boolean("replace", row.replace);
+			if (!row.detail.empty()) json.text("detail", utf8(row.detail));
+			json.end_object();
+		}
+		json.end_array().boolean("more_rows", last < plan.rows.size()).end_object();
 		return mcp::structured_result(std::move(text), json.str());
 	}
 
@@ -588,6 +673,7 @@ namespace iw
 			t.input_schema = std::format(
 				R"({{"type":"object","properties":{{"path":{{"type":"string","minLength":1,"maxLength":4096,"description":"A folder's or a file's full path"}},{}}},"required":["path"],"additionalProperties":false}})",
 				waitProperty);
+			t.annotations.read_only = true;
 			t.handler = [this, &host](const mcp::call_ptr& call)
 			{
 				const auto given = call->text("path");
@@ -599,7 +685,7 @@ namespace iw
 				if (host.refused_while_modal(call)) return;
 				act(host, call, "navigate", [this, path, folder, given]
 				{
-					const auto window = window_.lock();
+					auto* const window = window_.get();
 					const bool opened = window && (folder ? window->open_folder(path)
 					                                      : window->open_folder(path.parent_path(), true, true, path));
 					return opened ? std::string{} : "ImageWalker could not open " + given;
@@ -619,9 +705,10 @@ namespace iw
 			t.input_schema = std::format(
 				R"({{"type":"object","properties":{{"names":{{"type":"array","minItems":1,"maxItems":256,"items":{{"type":"string","minLength":1,"maxLength":255}}}},"open":{{"type":"boolean"}},{}}},"required":["names"],"additionalProperties":false}})",
 				waitProperty);
+			t.annotations.read_only = true;
 			t.handler = [this, &host](const mcp::call_ptr& call)
 			{
-				const auto window = window_.lock();
+				const auto* const window = window_.get();
 				if (!window) return call->finish(mcp::tool_result::error("ImageWalker's window is not open"));
 				std::vector<size_t> indexes;
 				std::vector<std::string> missing;
@@ -642,14 +729,14 @@ namespace iw
 				if (host.refused_while_modal(call)) return;
 				act(host, call, "select", [this, indexes, open = call->flag("open", false)]
 				{
-					const auto shown = window_.lock();
+					auto* const shown = window_.get();
 					if (!shown) return std::string("ImageWalker's window has closed");
 					if (std::ranges::any_of(indexes,
 					                        [&shown](const size_t index) { return index >= shown->files_.size(); }))
 						return std::string("The folder changed: select again from what ui_state shows");
-					shown->canvas_.clear_selection();
+					shown->canvas().clear_selection();
 					for (size_t i = 0; i < indexes.size(); ++i)
-						shown->canvas_.select_index(static_cast<int>(indexes[i]), false, i > 0);
+						shown->canvas().select_index(static_cast<int>(indexes[i]), false, i > 0);
 					shown->update_selection_status();
 					if (open) shown->activate_item(shown->files_[indexes.front()]);
 					else shown->refresh_commands();
@@ -661,18 +748,110 @@ namespace iw
 
 		{
 			mcp::tool t;
-			t.name = "task_state";
-			t.title = "Read the task";
+			t.name = "item_info";
+			t.title = "Read file and media metadata";
 			t.description =
-				"The task open in the canvas's place - Convert, Rename, Edit: its title and status, whether "
-				"it is working, how many rows its review has, its commands, and its panel's controls with their values, "
-				"which task_set sets.";
-			t.input_schema = R"({"type":"object","additionalProperties":false})";
+				"Reads file size, upright dimensions, colour profile, EXIF/camera details, GPS location, rating, "
+				"keywords and audio/video metadata for a full file path (works standalone via -tool:item_info too), "
+				"or for the first selected item in the window when path is omitted.";
+			t.input_schema =
+				R"json({"type":"object","properties":{"path":{"type":"string","description":"Optional full path to inspect (defaults to first selected item in the window)"}},"additionalProperties":false})json";
 			t.annotations.read_only = true;
 			t.annotations.idempotent = true;
 			t.handler = [this](const mcp::call_ptr& call)
 			{
-				call->finish(task_state());
+				std::filesystem::path target;
+				if (const auto given = call->text("path"); !given.empty())
+				{
+					target = desktop::path_from_utf8(given);
+				}
+				else if (const auto* const window = window_.get())
+				{
+					const auto selected = window->canvas().selected_paths();
+					if (!selected.empty()) target = selected.front();
+				}
+				if (target.empty())
+				{
+					return call->finish(
+						mcp::tool_result::error("Pass a file path or select an item in the window first."));
+				}
+				std::error_code ec;
+				const bool is_dir = std::filesystem::is_directory(files::native_path(target), ec);
+				if (!is_dir && !std::filesystem::exists(files::native_path(target), ec))
+				{
+					return call->finish(mcp::tool_result::error(std::format("No file at {}", utf8(target.wstring()))));
+				}
+
+				const auto kind = files::classify(target, is_dir);
+				const auto meta = is_dir ? files::Metadata{} : files::read_metadata(target);
+				const auto profile = (!is_dir && kind == files::ItemKind::image) ? files::read_colour_profile(target)
+				                                                                 : std::wstring{};
+
+				::core::json::writer json;
+				json.object()
+					.text("path", utf8(target.wstring()))
+					.text("name", utf8(target.filename().wstring()))
+					.text("kind", item_kind_name(kind));
+				if (meta.hasSize) json.integer("size_bytes", static_cast<int64_t>(meta.size));
+				if (meta.width > 0 && meta.height > 0) json.integer("width", meta.width).integer("height", meta.height);
+				if (!profile.empty()) json.text("colour_profile", utf8(profile));
+				if (!meta.camera.empty()) json.text("camera", utf8(meta.camera));
+				if (!meta.lens.empty()) json.text("lens", utf8(meta.lens));
+				if (!meta.dateTaken.empty()) json.text("date_taken", utf8(meta.dateTaken));
+				if (!meta.exposure.empty()) json.text("exposure", utf8(meta.exposure));
+				if (!meta.aperture.empty()) json.text("aperture", utf8(meta.aperture));
+				if (!meta.iso.empty()) json.text("iso", utf8(meta.iso));
+				if (!meta.focalLength.empty()) json.text("focal_length", utf8(meta.focalLength));
+				if (meta.hasDuration) json.number("duration_seconds", static_cast<double>(meta.duration) / 10000000.0);
+				if (meta.videoWidth > 0 && meta.videoHeight > 0)
+					json.integer("video_width", meta.videoWidth).integer("video_height", meta.videoHeight);
+				if (meta.frameRate > 0.0) json.number("frame_rate", meta.frameRate);
+				if (!meta.codec.empty()) json.text("codec", utf8(meta.codec));
+				if (!meta.title.empty()) json.text("title", utf8(meta.title));
+				if (meta.rating) json.integer("rating", *meta.rating);
+				if (!meta.place.empty()) json.text("place", utf8(meta.place));
+				if (meta.latitude && meta.longitude)
+					json.number("latitude", *meta.latitude).number("longitude", *meta.longitude);
+				if (!meta.description.empty()) json.text("description", utf8(meta.description));
+				if (!meta.artist.empty()) json.text("artist", utf8(meta.artist));
+				if (!meta.album.empty()) json.text("album", utf8(meta.album));
+				if (!meta.genre.empty()) json.text("genre", utf8(meta.genre));
+				if (meta.year > 0) json.integer("year", meta.year);
+				if (!meta.keywords.empty())
+				{
+					json.key("keywords").array();
+					for (const auto& kw : meta.keywords) json.text(utf8(kw));
+					json.end_array();
+				}
+				json.end_object();
+
+				auto text = std::format("{} ({})", utf8(target.filename().wstring()), item_kind_name(kind));
+				if (meta.width > 0 && meta.height > 0) text += std::format(", {}x{}", meta.width, meta.height);
+				if (meta.hasSize) text += std::format(", {} bytes", meta.size);
+				if (!meta.camera.empty()) text += ", " + utf8(meta.camera);
+				if (!meta.dateTaken.empty()) text += ", taken " + utf8(meta.dateTaken);
+				call->finish(mcp::structured_result(std::move(text), json.str()));
+			};
+			host.add(std::move(t), ::ui::agent_tier::read, false);
+		}
+
+		{
+			mcp::tool t;
+			t.name = "task_state";
+			t.title = "Read the task";
+			t.description =
+				"The task open in the canvas's place - Convert, Rename, Edit: its title and status, whether "
+				"it is working, its commands, its panel's controls with their values (which task_set sets), and "
+				"a page of its planned review rows (source, destination, state, change, replace, detail).";
+			t.input_schema =
+				R"json({"type":"object","properties":{"offset":{"type":"integer","minimum":0,"description":"First plan row to return (default 0)"},"limit":{"type":"integer","minimum":0,"maximum":500,"description":"Maximum plan rows to return (default 100)"}},"additionalProperties":false})json";
+			t.annotations.read_only = true;
+			t.annotations.idempotent = true;
+			t.handler = [this](const mcp::call_ptr& call)
+			{
+				const auto offset = static_cast<size_t>(call->number("offset").value_or(0));
+				const auto limit = static_cast<size_t>(call->number("limit").value_or(100));
+				call->finish(task_state(offset, limit));
 			};
 			host.add(std::move(t), ::ui::agent_tier::read, true);
 		}
@@ -690,7 +869,7 @@ namespace iw
 				waitProperty);
 			t.handler = [this, &host](const mcp::call_ptr& call)
 			{
-				const auto window = window_.lock();
+				const auto* const window = window_.get();
 				if (!window || !window->task_)
 				{
 					return call->finish(mcp::tool_result::error(
@@ -699,8 +878,7 @@ namespace iw
 				if (host.refused_while_modal(call)) return;
 				act(host, call, "task_set", [this, label = call->text("label"), value = call->text("value")]
 				{
-					const auto shown = window_.lock();
-					const auto task = shown ? shown->task_ : nullptr;
+					auto* const task = window_ ? window_->task() : nullptr;
 					if (!task) return std::string("The task has closed");
 					if (!task->set_control(desktop::wide(label), desktop::wide(value)))
 						return std::format("The task's {} is not there, is dimmed, or does not take {}", label, value);

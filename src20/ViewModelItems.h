@@ -514,7 +514,7 @@ public:
 		{
 			IW::CAutoLockCS lock(_cs);
 			CString strFolderMessage;
-			strFolderMessage.Format(IDS_PROCESSING_FOLDER_FMT, GetFolderName());
+			strFolderMessage.Format(IDS_PROCESSING_FOLDER_FMT, static_cast<LPCTSTR>(GetFolderName()));
 			pStatus->SetHighLevelStatusMessage(strFolderMessage);		
 			items = _thumbs;
 		}
@@ -530,7 +530,7 @@ public:
 		{
 			IW::CAutoLockCS lock(_cs);
 			CString strFolderMessage;
-			strFolderMessage.Format(IDS_PROCESSING_FOLDER_FMT, GetFolderName());
+			strFolderMessage.Format(IDS_PROCESSING_FOLDER_FMT, static_cast<LPCTSTR>(GetFolderName()));
 			pStatus->SetHighLevelStatusMessage(strFolderMessage);		
 
 			for(ITEMLIST::iterator i = _thumbs.begin(); i != _thumbs.end(); ++i)      

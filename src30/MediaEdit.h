@@ -25,6 +25,8 @@ namespace iw::media::edit
 		bool sameFormat{};
 		bool mp4{};
 		bool turn{};
+		bool exactStart{};
+		std::vector<std::wstring> droppedStreams;
 		std::wstring error;
 	};
 
@@ -32,10 +34,13 @@ namespace iw::media::edit
 	{
 		std::int64_t actualFirst{};
 		std::wstring error;
+		int repairSkipped{};
+		double repairEndedAt{-1.0};
 		explicit operator bool() const { return error.empty(); }
 	};
 
 	Info inspect(const std::filesystem::path& localFile, std::wstring_view extension, const std::stop_token& stop = {});
 	Result copy(const std::filesystem::path& localFile, std::wstring_view extension, const Draft& draft,
-	            bool indexFirst, const files::StagedStream& output, const std::stop_token& stop = {});
+	            bool indexFirst, const files::StagedStream& output, const std::stop_token& stop = {},
+	            bool repair = false);
 }

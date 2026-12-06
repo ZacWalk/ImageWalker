@@ -29,6 +29,8 @@ namespace iw
 			items_.clear();
 			visibleItems_.clear();
 			photoCount_ = 0;
+			videoCount_ = 0;
+			audioCount_ = 0;
 			folderCount_ = 0;
 			loadState_ = LoadState::empty;
 			loadError_ = {};
@@ -68,8 +70,44 @@ namespace iw
 
 		void set_photos_only(const bool photosOnly)
 		{
-			if (photosOnly_ == photosOnly) return;
+			if (photosOnly_ == photosOnly && (!photosOnly || (!videosOnly_ && !audioOnly_))) return;
 			photosOnly_ = photosOnly;
+			if (photosOnly)
+			{
+				videosOnly_ = false;
+				audioOnly_ = false;
+			}
+			filter();
+		}
+
+		void set_videos_only(const bool videosOnly)
+		{
+			if (videosOnly_ == videosOnly) return;
+			videosOnly_ = videosOnly;
+			if (videosOnly)
+			{
+				photosOnly_ = false;
+				audioOnly_ = false;
+			}
+			filter();
+		}
+
+		void set_audio_only(const bool audioOnly)
+		{
+			if (audioOnly_ == audioOnly) return;
+			audioOnly_ = audioOnly;
+			if (audioOnly)
+			{
+				photosOnly_ = false;
+				videosOnly_ = false;
+			}
+			filter();
+		}
+
+		void clear_filters()
+		{
+			if (!photosOnly_ && !videosOnly_ && !audioOnly_) return;
+			photosOnly_ = videosOnly_ = audioOnly_ = false;
 			filter();
 		}
 
@@ -100,8 +138,12 @@ namespace iw
 		const std::vector<files::FolderItem>& items() const { return items_; }
 		const std::vector<files::FolderItem>& visible_items() const { return visibleItems_; }
 		size_t photo_count() const { return photoCount_; }
+		size_t video_count() const { return videoCount_; }
+		size_t audio_count() const { return audioCount_; }
 		size_t folder_count() const { return folderCount_; }
 		bool photos_only() const { return photosOnly_; }
+		bool videos_only() const { return videosOnly_; }
+		bool audio_only() const { return audioOnly_; }
 		files::SortField sort_field() const { return sortField_; }
 		bool sort_ascending() const { return sortAscending_; }
 		LoadState load_state() const { return loadState_; }
@@ -113,6 +155,10 @@ namespace iw
 			files::sort_items(items_, sortField_, sortAscending_);
 			photoCount_ = static_cast<size_t>(
 				std::ranges::count(items_, files::ItemKind::image, &files::FolderItem::kind));
+			videoCount_ = static_cast<size_t>(
+				std::ranges::count(items_, files::ItemKind::video, &files::FolderItem::kind));
+			audioCount_ = static_cast<size_t>(
+				std::ranges::count(items_, files::ItemKind::audio, &files::FolderItem::kind));
 			folderCount_ = static_cast<size_t>(
 				std::ranges::count(items_, files::ItemKind::folder, &files::FolderItem::kind));
 		}
@@ -122,14 +168,23 @@ namespace iw
 			visibleItems_.clear();
 			visibleItems_.reserve(items_.size());
 			for (const auto& item : items_)
-				if (!photosOnly_ || item.kind == files::ItemKind::image) visibleItems_.push_back(item);
+			{
+				if (photosOnly_ && item.kind != files::ItemKind::image) continue;
+				if (videosOnly_ && item.kind != files::ItemKind::video) continue;
+				if (audioOnly_ && item.kind != files::ItemKind::audio) continue;
+				visibleItems_.push_back(item);
+			}
 		}
 
 		std::vector<files::FolderItem> items_;
 		std::vector<files::FolderItem> visibleItems_;
 		size_t photoCount_{};
+		size_t videoCount_{};
+		size_t audioCount_{};
 		size_t folderCount_{};
 		bool photosOnly_{};
+		bool videosOnly_{};
+		bool audioOnly_{};
 		bool sortAscending_{true};
 		files::SortField sortField_{files::SortField::name};
 		LoadState loadState_{LoadState::empty};

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=ImageWalker 3.0
+Comment=Browse, view, and organize photos and videos
+Exec=imagewalker30 %f
+Icon=imagewalker30
+Categories=Graphics;Viewer;
+Terminal=false

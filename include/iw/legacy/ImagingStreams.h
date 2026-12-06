@@ -248,6 +248,8 @@ namespace IW
 
 
 		std::vector<IW::RGBSUM> _rgbSum;
+		std::vector<COLORREF> _nonSeqRows;
+		std::vector<BYTE> _nonSeqPresent;
 		bool _bNeedsThumbnailing;
 		CRect _rectIn;
 		CRect _rectOut;
@@ -260,6 +262,7 @@ namespace IW
 		bool _bIsSequential;
 		int _nLastYOut;
 		int _nLastYIn;
+		int _nMaxYIn;
 		std::function<bool(const IW::FileTime&, const CString&, const CString&, const CString&)> _wantBitmap;
 		IW::FileTime _ft;
 		CString _strTitle;
@@ -315,6 +318,7 @@ namespace IW
 			_bIsSequential = false;
 			_nLastYOut = -1;
 			_nLastYIn = -1;
+			_nMaxYIn = -1;
 			_bNeedsThumbnailing = false;
 			IW::MemZero(_palette, sizeof(_palette));
 		}
@@ -328,14 +332,49 @@ namespace IW
 		}
 		~ImageStreamThumbnailCore()
 		{
-			Flush();
+			if (std::uncaught_exceptions() == 0)
+			{
+				try
+				{
+					Flush();
+				}
+				catch (...)
+				{
+				}
+			}
 		}
 
 		void Flush()
 		{
 			if (_bPagePending)
 			{
-				MoveSumToPage(_nLastYIn >= 0 ? _nLastYIn : _rectOut.Height() - 1);
+				if (!_bIsSequential && !_nonSeqRows.empty())
+				{
+					const int cyIn = _rectIn.Height();
+					const int cxOut = _rectOut.Width();
+					const int cyOut = _rectOut.Height();
+					std::vector<BYTE> rowStarted(static_cast<size_t>(cyOut), 0);
+					const bool wantAlpha = _pf.HasAlpha() || isHighQuality;
+					int maxYOut = -1;
+					for (int y = 0; y < cyIn; ++y)
+					{
+						if (!_nonSeqPresent[static_cast<size_t>(y)])
+							continue;
+						const int yOut = static_cast<int>((static_cast<std::int64_t>(y) * cyOut) / cyIn);
+						const bool firstRow = rowStarted[static_cast<size_t>(yOut)] == 0;
+						rowStarted[static_cast<size_t>(yOut)] = 1;
+						IW::LPRGBSUM pSum = _rgbSum.data() + (static_cast<size_t>(cxOut) * yOut);
+						COLORREF* src = _nonSeqRows.data() + (static_cast<size_t>(cxOut) * y);
+						IW::ToSums(pSum, src, cxOut, cxOut, wantAlpha, firstRow);
+						if (yOut > maxYOut)
+							maxYOut = yOut;
+					}
+					_nMaxYIn = maxYOut;
+					_nonSeqRows.clear();
+					_nonSeqPresent.clear();
+				}
+				const int limit = _nMaxYIn >= 0 ? _nMaxYIn : _rectOut.Height() - 1;
+				MoveSumToPage(limit);
 				_bPagePending = false;
 			}
 
@@ -359,6 +398,7 @@ namespace IW
 			{
 				_nLastYOut = -1;
 				_nLastYIn = -1;
+				_nMaxYIn = -1;
 				_rectIn = rectIn;
 				_pf = pf;
 				_bIsSequential = bIsSequential;
@@ -387,6 +427,15 @@ namespace IW
 				const auto count = static_cast<std::uint64_t>(cxOut) * cyOut;
 				if (count > IW::kMaxPageBytes / sizeof(IW::RGBSUM)) throw std::bad_alloc();
 				_rgbSum.assign(static_cast<size_t>(count), IW::RGBSUM{});
+				_nonSeqRows.clear();
+				_nonSeqPresent.clear();
+				if (!_bIsSequential)
+				{
+					const auto nonSeqPixels = static_cast<std::uint64_t>(cxOut) * cyIn;
+					if (nonSeqPixels > IW::kMaxPageBytes / sizeof(COLORREF)) throw std::bad_alloc();
+					_nonSeqRows.assign(static_cast<size_t>(nonSeqPixels), 0);
+					_nonSeqPresent.assign(static_cast<size_t>(cyIn), 0);
+				}
 				_bPagePending = true;
 			}
 		}
@@ -443,6 +492,21 @@ namespace IW
 					break;
 				}
 
+				if (y < 0 || y >= cyIn)
+					return;
+
+				if (!_bIsSequential)
+				{
+					// Buffer each horizontally-scaled row so interlaced GIF passes and
+					// multi-pass Adam7 PNG updates replace prior passes cleanly.
+					IW::CBuffer<IW::RGBSUM> rowSum(static_cast<size_t>(cxOut));
+					IW::ToSums(rowSum, pLineIn, cxOut, cxIn, _pf.HasAlpha() || isHighQuality, true);
+					COLORREF* dst = _nonSeqRows.data() + (static_cast<size_t>(cxOut) * y);
+					SumLineTo32(reinterpret_cast<LPBYTE>(dst), rowSum, cxOut);
+					_nonSeqPresent[static_cast<size_t>(y)] = 1;
+					return;
+				}
+
 				const auto yyy = static_cast<std::int64_t>(y) * cyOut;
 				int yOut = static_cast<int>(yyy / cyIn); // Round down!!
 				bool firstRow = (yyy % cyIn) == 0;
@@ -452,9 +516,11 @@ namespace IW
 				IW::ToSums(pSum, pLineIn, cxOut, cxIn, _pf.HasAlpha() || isHighQuality, firstRow);
 
 				_nLastYIn = yOut;
+				if (yOut > _nMaxYIn)
+					_nMaxYIn = yOut;
 				int nLineLimit = _nLastYIn - 1;
 
-				if (_bIsSequential && (_nLastYOut < nLineLimit))
+				if (_nLastYOut < nLineLimit)
 				{
 					MoveSumToPage(nLineLimit);
 				}
@@ -494,14 +560,8 @@ namespace IW
 		// Image Attributes
 		void SetImageFlags(const DWORD dw)
 		{
-			if (!_bNeedsThumbnailing)
-			{
-				_imageStream.SetImageFlags(dw);
-			}
-			else
-			{
-				_dwImageFlags |= dw;
-			}
+			_dwImageFlags |= dw;
+			_imageStream.SetImageFlags(dw);
 		}
 
 		void SetTimeDelay(DWORD dw)

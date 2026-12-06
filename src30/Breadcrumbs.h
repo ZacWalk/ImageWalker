@@ -53,10 +53,7 @@ namespace iw
 		core::sizei measure_content(render::measure_context& mc, int width_limit) const override;
 		void paint(render::draw_context& dc, bool focused) const override;
 		bool can_focus() const override { return false; }
-		void on_placed(render::measure_context& mc) override;
-		void on_pointer_down(const ::platform::pointer_event& e) override;
-		void on_pointer_move(const ::platform::pointer_event& e) override;
-		void on_pointer_leave(const ::platform::pointer_event& e) override;
+		bool on_event(const ::ui::control_event& e) override;
 		::platform::cursor cursor_at(core::pointi loc) const override;
 
 	private:
@@ -82,5 +79,5 @@ namespace iw
 		bool hotChevron_{};
 	};
 
-	using BreadcrumbsPtr = std::shared_ptr<Breadcrumbs>;
+	using BreadcrumbsPtr = std::unique_ptr<Breadcrumbs>;
 }

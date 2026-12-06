@@ -137,12 +137,16 @@ void CJobWatch::Work()
 	if (m_strPath.IsEmpty())
 		return;
 
-	HANDLE hChange = ::FindFirstChangeNotification(m_strPath, FALSE,
-	                                               FILE_NOTIFY_CHANGE_FILE_NAME |
-	                                               FILE_NOTIFY_CHANGE_DIR_NAME |
-	                                               FILE_NOTIFY_CHANGE_SIZE |
-	                                               FILE_NOTIFY_CHANGE_LAST_WRITE |
-	                                               FILE_NOTIFY_CHANGE_ATTRIBUTES);
+	const auto wide = WideText(m_strPath);
+	if (wide.empty())
+		return;
+
+	HANDLE hChange = ::FindFirstChangeNotificationW(wide.c_str(), FALSE,
+	                                                FILE_NOTIFY_CHANGE_FILE_NAME |
+	                                                FILE_NOTIFY_CHANGE_DIR_NAME |
+	                                                FILE_NOTIFY_CHANGE_SIZE |
+	                                                FILE_NOTIFY_CHANGE_LAST_WRITE |
+	                                                FILE_NOTIFY_CHANGE_ATTRIBUTES);
 
 	if (hChange == INVALID_HANDLE_VALUE || hChange == nullptr)
 	{

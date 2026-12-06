@@ -8,6 +8,7 @@
 #include "iw/logfile.h"
 
 #include <malloc.h>
+#include <new>
 
 #ifdef _DEBUG
 #define new DEBUG_NEW
@@ -72,11 +73,14 @@ BOOL CDib::Create(unsigned width, unsigned height, unsigned bpp, BOOL bHBitmap)
 
 	int nSizeImage = static_cast<int>(nSizeImage64);
 	int nSizeHeader = sizeof(BITMAPINFOHEADER) + iColorEntries * sizeof(RGBQUAD);
+	const size_t allocBytes = bHBitmap ? static_cast<size_t>(nSizeHeader)
+	                                   : static_cast<size_t>(nSizeHeader) + nSizeImage + 4;
 
-	m_pBMI = (BITMAPINFO*)new BYTE[nSizeHeader + nSizeImage + 4];
+	m_pBMI = reinterpret_cast<BITMAPINFO*>(new (std::nothrow) BYTE[allocBytes]);
 
 	if (!m_pBMI)
 	{
+		m_nStorageWidth = 0;
 		IW::Logging::Error("Out of memory for DIB header");
 		return FALSE;
 	}

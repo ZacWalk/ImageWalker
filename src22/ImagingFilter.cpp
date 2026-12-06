@@ -23,13 +23,13 @@ bool CFilterResize::ApplyFilter(const IW::Image& imageIn, IW::Image& imageOut, I
 
 	if (m_nType == 1)
 	{
-		s.cx *= IW::MeterToInch(m_dwXPelsPerMeter);
-		s.cy *= IW::MeterToInch(m_dwYPelsPerMeter);
+		s.cx *= IW::Max(1, IW::MeterToInch(m_dwXPelsPerMeter));
+		s.cy *= IW::Max(1, IW::MeterToInch(m_dwYPelsPerMeter));
 	}
 	else if (m_nType == 2)
 	{
-		s.cx *= IW::MeterToCM(m_dwXPelsPerMeter);
-		s.cy *= IW::MeterToCM(m_dwYPelsPerMeter);
+		s.cx *= IW::Max(1, IW::MeterToCM(m_dwXPelsPerMeter));
+		s.cy *= IW::Max(1, IW::MeterToCM(m_dwYPelsPerMeter));
 	}
 
 	if (m_bKeepAspect)
@@ -55,29 +55,46 @@ bool CFilterResize::ApplyFilter(const IW::Image& imageIn, IW::Image& imageOut, I
 		}
 	}
 
+	s.cx = IW::Max(1L, s.cx);
+	s.cy = IW::Max(1L, s.cy);
+
 	// "Only shrink, never enlarge": the checkbox was read into the settings and
 	// written to the ini, and nothing ever looked at it.
 	if (m_bScaleDown)
 	{
 		const CRect rc = imageIn.GetBoundingRect();
 
-		if (s.cx >= rc.Width() && s.cy >= rc.Height())
+		if (m_bKeepAspect)
 		{
-			s.cx = rc.Width();
-			s.cy = rc.Height();
+			if (s.cx >= rc.Width() && s.cy >= rc.Height())
+			{
+				s.cx = rc.Width();
+				s.cy = rc.Height();
+			}
+		}
+		else
+		{
+			s.cx = IW::Min(s.cx, rc.Width());
+			s.cy = IW::Min(s.cy, rc.Height());
 		}
 	}
 
-	// Copy Image Meta Data
-	imageOut.SetXPelsPerMeter(m_dwXPelsPerMeter);
-	imageOut.SetYPelsPerMeter(m_dwYPelsPerMeter);
+	s.cx = IW::Max(1L, s.cx);
+	s.cy = IW::Max(1L, s.cy);
 
-	if (m_nFilter != 0)
+	const bool bScaled = (m_nFilter != 0)
+		? Scale(s, m_nFilter - 1, imageIn, imageOut, pStatus)
+		: Scale(imageIn, imageOut, s, pStatus);
+
+	if (bScaled)
 	{
-		return Scale(s, m_nFilter - 1, imageIn, imageOut, pStatus);
+		// Apply requested output resolution after Scale(), whose metadata copy
+		// otherwise overwrites it with the source image's DPI.
+		imageOut.SetXPelsPerMeter(m_dwXPelsPerMeter);
+		imageOut.SetYPelsPerMeter(m_dwYPelsPerMeter);
 	}
 
-	return Scale(imageIn, imageOut, s, pStatus);
+	return bScaled;
 }
 
 bool CFilterResize::DisplaySettingsDialog(const IW::Image& image)

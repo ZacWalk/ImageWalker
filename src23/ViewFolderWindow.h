@@ -309,7 +309,7 @@ public:
 		CString strFolderPath = pFolder->GetFolderPath();
 
 		// Just in case?
-		if (image.IsEmpty())
+		if (image.IsEmpty() || strFolderPath.IsEmpty())
 			return false;
 
 		IW::ImageLoaderInfoPtr pFactory = pT->_state.Loaders.Find(App.Settings.CaptureFormat);
@@ -342,7 +342,7 @@ public:
 		if (!f.OpenForWrite(strNewImagePath))
 		{
 			IW::CMessageBoxIndirect mb;
-			mb.ShowOsErrorWithFile(_strNewCreation, IDS_FAILEDTO_CREATE_FILE);
+			mb.ShowOsErrorWithFile(strNewImagePath, IDS_FAILEDTO_CREATE_FILE);
 			return false;
 		}
 
@@ -350,7 +350,7 @@ public:
 			!f.Close(IW::CNullStatus::Instance))
 		{
 			IW::CMessageBoxIndirect mb;
-			mb.ShowOsErrorWithFile(_strNewCreation, IDS_FAILEDTO_CREATE_FILE);
+			mb.ShowOsErrorWithFile(strNewImagePath, IDS_FAILEDTO_CREATE_FILE);
 			return false;
 		}
 
@@ -449,7 +449,7 @@ public:
 
 		// We should update the scroll sizes
 		// has been more than a second since the last update
-		if (_state.Folder.IsSearchMode)
+		if (_state.Folder.IsSearchMode || pT->GetLayout()->IsSingleRow())
 		{
 			pT->GetLayout()->DoSize();
 			pT->UpdateBars();

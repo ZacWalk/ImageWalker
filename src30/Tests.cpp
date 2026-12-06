@@ -32,6 +32,7 @@
 #include "TestUi.h"
 #include "Theme.h"
 #include "DiagnosticLog.h"
+#include "Updates.h"
 #include "Work.h"
 #include "TestPhotoGeometry.h"
 #include "UndoTests.h"
@@ -47,6 +48,7 @@
 #include <cstring>
 #include <format>
 #include <fstream>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <stop_token>
@@ -107,87 +109,139 @@ namespace iw::tests
 
 		void test_mode_bar(Reporter& reporter)
 		{
-			reporter.section(L"ModeBar input, toggles and layout");
-			const auto parent = std::make_shared<RecordingFrame>();
-			struct Cleanup
-			{
-				std::shared_ptr<RecordingFrame> root;
-				~Cleanup() { root->release_tree(); }
-			} cleanup{parent};
-			const auto bar = std::make_shared<ModeBar>();
-			reporter.check(!bar->create({}), L"a mode bar refuses a missing parent");
-			reporter.check(bar->create(parent), L"a mode bar creates its own pane");
-			const auto frame = recorded(bar->frame());
-			if (!frame) return;
-			frame->window_bounds({0, 0, 68, 460}, true);
-			bar->set_modes({
+			reporter.section(L"ModeBar input, toggles, overflow and layout");
+			// The bar in its pane in a headless window, which places the pane and keeps what the bar draws again.
+			TestApp application;
+			PaneWindowHost holder;
+			const auto window = ::ui::test::make_headless_window(application, holder, {42, 354});
+			auto& bar = holder.place(std::make_unique<ModeBarPane>(ModeBar::pane_style()), {0, 0, 42, 354}).host();
+			window->layout();
+			auto& record = ::ui::test::record(*window);
+			bar.set_modes({
 				{1, ModeBar::Glyph::browse, L"Browse", {}, true},
 				{2, ModeBar::Glyph::folders, L"Folders", {}, true},
-				{3, ModeBar::Glyph::convert, L"Convert"},
+				{3,
+			     ModeBar::Glyph::convert,
+			     L"Convert",
+			     {},
+			     false,
+			     true,
+			     false,
+			     L"Convert or resize",
+			     L"Select photos to convert"},
 				{4, ModeBar::Glyph::rename, L"Rename"},
 				{5, ModeBar::Glyph::fullscreen, L"Full", {}, true},
 			});
-			bar->set_shortcuts({
-				{100, ModeBar::Glyph::folder, L"First", L"first", false, true, true},
-				{101, ModeBar::Glyph::pin, L"Pin"},
-				{102, ModeBar::Glyph::folder, L"Clipped", L"clipped", false, true, true},
+			bar.set_shortcuts({
+				{100, ModeBar::Glyph::folder, L"First", L"first", false, true, true, L"First", L"C:\\first"},
+				{101, ModeBar::Glyph::pictures, L"Pictures"},
+				{102, ModeBar::Glyph::folder, L"Overflowed", L"overflowed", false, true, true},
+			});
+			bar.set_footer({
+				{200,
+			     ModeBar::Glyph::folder,
+			     L"DisabledFooter",
+			     {},
+			     false,
+			     false,
+			     false,
+			     L"DisabledFooter",
+			     L"Not available"},
+				{201, ModeBar::Glyph::folder, L"ActiveFooter"},
 			});
 			std::vector<ModeBar::Button> commands;
 			std::vector<int> removed;
-			bar->set_command_handler([&commands](const auto& button) { commands.push_back(button); });
-			bar->set_remove_handler([&removed](const auto& button) { removed.push_back(button.id); });
-			bar->set_checked(3);
+			std::vector<std::string> hoveredTooltips;
+			bar.set_command_handler([&commands](const auto& button) { commands.push_back(button); });
+			bar.set_remove_handler([&removed](const auto& button) { removed.push_back(button.id); });
+			bar.set_hover_handler([&hoveredTooltips](const ::ui::command_ptr& command, core::recti)
+			{ hoveredTooltips.push_back(command ? command->tooltip_text : std::string{}); });
+			bar.set_checked(3);
+			const auto center = [](const app::recti rect)
+			{
+				return core::pointi{rect.x + rect.width / 2, rect.y + rect.height / 2};
+			};
 			const auto click = [&bar](const core::pointi point)
 			{
-				bar->on_pointer_down({.loc = point});
+				bar.on_pointer_down({.loc = point});
 			};
-			for (int row = 0; row < 5; ++row) click({34, 34 + 64 * row});
+			for (const auto& rect : bar.mode_bounds()) click(center(rect));
 			reporter.check(commands.size() == 5 && !commands[0].checked && commands[1].checked && commands[2].checked &&
 			                   !commands[3].checked && commands[4].checked,
 			               L"checking a mode clears other modes but retains Folders and Full toggles");
 			commands.clear();
-			bar->set_enabled(3, false);
-			click({34, 162});
-			bar->on_double_click({.loc = {34, 162}});
-			click({0, 34});
-			click({34, 1});
-			click({34, 500});
-			reporter.check(commands.empty(), L"disabled buttons, margins and clipped shortcuts never dispatch");
-			for (const auto point : {app::pointi{34, 363}, app::pointi{34, 427}, app::pointi{34, 34}})
-				for (const auto& command : bar->context_menu(point))
+			bar.set_enabled(3, false);
+			const auto disabledCenter = center(bar.mode_bounds()[2]);
+			click(disabledCenter);
+			bar.on_double_click({.loc = disabledCenter});
+			click({23, 1});
+			click({23, 400});
+			reporter.check(commands.empty(), L"disabled buttons and margins never dispatch");
+			// Footer buttons anchor at the bottom and dispatch enabled items only.
+			reporter.check(bar.footer_bounds().size() == 2 &&
+			                   bar.footer_bounds()[0].y > bar.mode_bounds().back().bottom(),
+			               L"footer buttons anchor at the bottom of the bar");
+			click(center(bar.footer_bounds()[0]));
+			click(center(bar.footer_bounds()[1]));
+			reporter.check(commands.size() == 1 && commands.front().id == 201,
+			               L"enabled footer buttons dispatch while disabled ones do not");
+			commands.clear();
+			// Overflow menu collects shortcuts that do not fit above the footer.
+			reporter.check(bar.has_overflow() && bar.shortcut_bounds().size() == 1 && bar.overflow_menu().size() == 2,
+			               L"shortcuts that do not fit above the footer move into the overflow menu");
+			for (const auto point :
+			     {app::pointi(center(bar.shortcut_bounds()[0]).x, center(bar.shortcut_bounds()[0]).y),
+			      app::pointi(center(bar.mode_bounds()[0]).x, center(bar.mode_bounds()[0]).y)})
+				for (const auto& command : bar.context_menu(point))
 					if (command && command->invoke) command->invoke();
 			reporter.check(removed == std::vector<int>{100}, L"only removable shortcuts offer their removal");
-			bar->on_pointer_move({.loc = {34, 34}});
-			const int invalidations = frame->invalidations;
-			bar->on_pointer_move({.loc = {35, 35}});
-			reporter.check(frame->invalidations == invalidations,
-			               L"moving inside the same button does not repaint");
-			bar->on_pointer_leave({});
-			bar->on_pointer_move({.loc = {34, 34}});
-			reporter.check(frame->invalidations > invalidations, L"leaving clears hover and reentry repaints");
+			// The pointer as the window gives it, over the bar's pane.
+			const auto pointer = [&window](const ::platform::pointer_action action, const core::pointi point)
+			{
+				::ui::post_pointer(*window, action, ::platform::pointer_button::left, point);
+			};
+			const auto firstCenter = center(bar.mode_bounds()[0]);
+			hoveredTooltips.clear();
+			pointer(::platform::pointer_action::move, firstCenter);
+			record.invalidated.clear();
+			pointer(::platform::pointer_action::move, {firstCenter.x + 1, firstCenter.y + 1});
+			reporter.check(record.invalidated.empty(), L"moving inside the same button does not repaint");
+			pointer(::platform::pointer_action::move, disabledCenter);
+			pointer(::platform::pointer_action::leave, {});
+			const auto left = record.invalidated.size();
+			pointer(::platform::pointer_action::move, firstCenter);
+			const auto whole = [](const core::recti area)
+			{
+				return area == core::recti{0, 0, 42, 354};
+			};
+			reporter.check(left == 1 && record.invalidated.size() == 2 &&
+			                   std::ranges::all_of(record.invalidated, whole),
+			               L"leaving clears hover and reentry repaints, the bar's pane alone");
+			reporter.check(hoveredTooltips.size() >= 3 && hoveredTooltips[0] == "Browse" &&
+			                   hoveredTooltips[1] == "Convert or resize" && hoveredTooltips[2].empty(),
+			               L"hovering buttons (including disabled ones) reports their tooltip and leaving clears it");
 
-			frame->scale = 2.0;
-			frame->window_bounds({0, 0, 136, 920}, true);
-			reporter.check(bar->width() == 136, L"the strip width scales with its pane at 200 percent");
-			click({68, 68});
+			// A window at 200 percent lays the bar out at twice the size, measured at twice the scale, which a headless
+			// window's scale of 1 never asks for.
+			::ui::test::fake_measure_context doubled;
+			doubled.scale_factor = 2.0;
+			bar.on_window_layout(doubled, {84, 708}, false);
+			reporter.check(bar.width() == 84, L"the icon-only strip width scales with its pane at 200 percent");
+			click(center(bar.mode_bounds()[0]));
 			reporter.check(commands.size() == 1 && commands.front().id == 1, L"hit testing uses the scaled layout");
-			bar->set_dpi(0);
-			reporter.check(bar->width() == 68, L"an unspecified DPI uses 96");
+			bar.set_dpi(0);
+			reporter.check(bar.width() == 42, L"an unspecified DPI uses 96");
 			::ui::test::fake_measure_context wideFont({.char_width = 12, .char_height = 16});
-			bar->measure(wideFont);
-			reporter.check(bar->width() == 7 * 12 + 8 + 4,
-			               L"a font too wide for the strip widens it to its longest mode caption");
-			::ui::test::fake_measure_context fittingFont;
-			bar->measure(fittingFont);
-			reporter.check(bar->width() == 68, L"a font that fits keeps the strip a square button wide");
+			bar.measure(wideFont);
+			reporter.check(bar.width() == 42, L"an icon-only bar stays narrow regardless of caption font width");
 
 			bool stableArgument = false;
-			bar->set_command_handler([&](const ModeBar::Button& button)
+			bar.set_command_handler([&](const ModeBar::Button& button)
 			{
-				bar->set_modes({{99, ModeBar::Glyph::convert, L"Replacement"}});
+				bar.set_modes({{99, ModeBar::Glyph::convert, L"Replacement"}});
 				stableArgument = button.id == 1 && button.caption == L"Browse";
 			});
-			click({68, 34});
+			click(center(bar.mode_bounds()[0]));
 			reporter.check(stableArgument,
 			               L"a callback can rebuild the modes without invalidating its selected button");
 		}
@@ -195,7 +249,7 @@ namespace iw::tests
 		class HostedTestTask final : public TaskView
 		{
 		public:
-			explicit HostedTestTask(::platform::executor executor) : TaskView(std::move(executor)) {}
+			HostedTestTask(::ui::pane& pane, ::platform::executor executor) : TaskView(pane, std::move(executor)) {}
 			std::wstring title() const override { return L"Host integration"; }
 			bool confirmClose{};
 			bool undoAvailable{};
@@ -233,14 +287,14 @@ namespace iw::tests
 		void test_main_window_host(Reporter& reporter)
 		{
 			reporter.section(L"MainWindow task switching and fullscreen host integration");
-			std::vector<std::function<void()>> background, uiQueue;
+			std::vector<core::move_only_function<void()>> background, uiQueue;
 			::platform::executor executor;
-			executor.background = [&background](std::function<void()> work)
+			executor.background = [&background](core::move_only_function<void()> work)
 			{
 				background.push_back(std::move(work));
 				return true;
 			};
-			executor.foreground = [&uiQueue](std::function<void()> work)
+			executor.foreground = [&uiQueue](core::move_only_function<void()> work)
 			{
 				uiQueue.push_back(std::move(work));
 				return true;
@@ -256,54 +310,58 @@ namespace iw::tests
 			};
 			MainWindowAccess host;
 			reporter.check(host.create(), L"the window makes its bars, panes and commands in a recording frame");
-			reporter.check(host.tree() && host.tree()->is_visible() && host.splitter_visible() &&
-			                   host.modes()->is_visible() && host.canvas()->is_visible(),
+			reporter.check(host.tree_shown() && host.splitter_visible() && host.modes_shown() && host.canvas_shown(),
 			               L"browsing initially shows the folder tree, splitter, modes and canvas");
 			reporter.check(host.title_bar()->navigation() &&
-			                   host.title_bar()->address() == ::ui::control_ptr(host.window->breadcrumbs()),
+			                   host.title_bar()->address() ==
+			                       static_cast<::ui::control*>(host.window->breadcrumbs().get()),
 			               L"browsing shows the history, the breadcrumbs and the main menu in the title bar");
 			reporter.check(host.title_bar()->logo() &&
 			                   host.title_bar()->logo()->dimensions() == ::core::sizei{128, 128},
 			               L"the title bar starts with ImageWalker's own artwork, embedded on every platform");
 			host.folders();
-			reporter.check(!host.tree()->is_visible() && !host.splitter_visible(),
+			reporter.check(!host.tree_shown() && !host.splitter_visible(),
 			               L"the Folders mode command hides both tree and splitter");
 			host.folders();
 			const auto originalBounds = host.center_bounds();
-			auto task = std::make_shared<HostedTestTask>(executor);
-			task->set_mode_id(3);
-			reporter.check(host.set_task(task), L"MainWindow accepts an idle task");
+			// The window keeps each task it is given, and lets it go as it closes: the test knows one by its pane's
+			// frame - gone once the task is - and touches it only while the window holds it.
+			auto made = make_task<HostedTestTask>(executor);
+			auto& task = made->host();
+			const auto taskFrame = made->frame().id();
+			task.set_mode_id(3);
+			reporter.check(host.set_task(std::move(made)), L"MainWindow accepts an idle task");
 			reporter.check(!host.can_undo(), L"an ordinary task cannot invoke the global file history");
-			task->undoAvailable = true;
+			task.undoAvailable = true;
 			reporter.check(host.can_undo(), L"a task can expose its reversible draft to the host");
 			host.undo();
-			reporter.check(task->undoCount == 1 && host.task() == task && !host.can_undo(),
+			reporter.check(task.undoCount == 1 && host.task() == &task && !host.can_undo(),
 			               L"host Undo routes to the task draft without closing it or changing file history");
-			const auto taskFrame = host.task_frame();
-			reporter.check(taskFrame && taskFrame->is_visible() && taskFrame->focused && !host.canvas()->is_visible() &&
-			                   !host.tree()->is_visible() && !host.splitter_visible() && !host.modes()->is_visible(),
-			               L"a task takes the body in a pane of its own, with the keyboard, and hides Items and its sidebars");
-			if (!taskFrame) return;
+			reporter.check(host.task_shown() && !host.canvas_shown() && !host.tree_shown() &&
+			                   !host.splitter_visible() && !host.modes_shown(),
+			               L"a task takes the body in a pane of its own and hides Items and its sidebars");
 			reporter.check(host.root->title() == "Host integration - ImageWalker 3.0" &&
 			                   host.center_bounds().width > originalBounds.width &&
-			                   rect_equals(taskFrame->bounds, host.center_bounds()),
+			                   rect_equals(host.task_bounds(), host.center_bounds()),
 			               L"task entry updates the title and expands into the former tree area");
 			reporter.check(!host.title_bar()->navigation() && host.title_bar()->name() == "Host integration",
 			               L"the title bar names the task in place of the history and address");
 			const auto& taskLayout = host.title_bar()->arrangement();
 			const auto close = host.window->find_command("task_close")->command();
-			const auto closeBar = std::ranges::find_if(host.title_bar()->shown(), [&](const auto& control)
+			const auto shownControls = host.title_bar()->shown();
+			const auto closeBar = std::ranges::find_if(shownControls, [&](auto* const control)
 			{
-				const auto bar = std::dynamic_pointer_cast<::ui::toolbar>(control);
+				const auto* const bar = control->traits.kind == ::ui::control_kind::toolbar
+				                            ? static_cast<const ::ui::toolbar*>(control)
+				                            : nullptr;
 				return bar && !bar->button_bounds(close).is_empty();
 			});
-			reporter.check(closeBar != host.title_bar()->shown().end() && close->icon == icon_index::close &&
+			reporter.check(closeBar != shownControls.end() && close->icon == icon_index::close &&
 			                   (*closeBar)->bounds.left > taskLayout.menu.right &&
 			                   (*closeBar)->bounds.right < taskLayout.caption.left,
 			               L"Close task is the rightmost app button, separate from the window's Close");
-			task->publish_status(L"Review status");
-			reporter.check(host.status_text() == "Review status",
-			               L"TaskView status reaches the window's status bar");
+			task.publish_status(L"Review status");
+			reporter.check(host.status_text() == "Review status", L"TaskView status reaches the window's status bar");
 			host.information_progress();
 			reporter.check(host.status_text() == "Review status",
 			               L"background Items metadata progress cannot replace task status");
@@ -311,16 +369,18 @@ namespace iw::tests
 			reporter.check(commands.size() == 3 && commands.back() && commands.back()->id() == "task_run",
 			               L"the status bar ends with the task's commands, Run last");
 			host.resize({0, 0, 780, 520});
-			reporter.check(rect_equals(taskFrame->bounds, host.center_bounds()) && taskFrame->bounds.right < 780,
+			reporter.check(rect_equals(host.task_bounds(), host.center_bounds()) && host.task_bounds().right() < 780,
 			               L"host resize resizes the active task");
 
-			task->analyze();
-			reporter.check(task->busy() && !background.empty(), L"analysis runs through the task's own executor");
-			const auto replacement = std::make_shared<HostedTestTask>(executor);
-			reporter.check(!host.set_task(replacement) && host.task() == task && !replacement->frame(),
-			               L"a close veto retains the active task without creating its replacement");
+			task.analyze();
+			reporter.check(task.busy() && !background.empty(), L"analysis runs through the task's own executor");
+			auto replacement = make_task<HostedTestTask>(executor);
+			const auto replacementFrame = replacement->frame().id();
+			reporter.check(!host.set_task(std::move(replacement)) && host.task() == &task &&
+			                   !::ui::find_frame(replacementFrame),
+			               L"a close veto retains the active task and lets its replacement go");
 			host.fullscreen();
-			reporter.check(!host.fullscreen_state() && host.task() == task && host.root->fullscreenChanges == 0,
+			reporter.check(!host.fullscreen_state() && host.task() == &task && host.root->fullscreenChanges == 0,
 			               L"the mode-bar fullscreen command honors a busy task's close veto");
 			drain(background);
 			if (!uiQueue.empty())
@@ -332,49 +392,75 @@ namespace iw::tests
 				reporter.check(shown && std::abs(*shown - 0.25) < 0.001, L"task progress reaches the status bar");
 			}
 			drain(uiQueue);
-			reporter.check(!task->busy(), L"the UI completion releases analysis ownership");
+			reporter.check(!task.busy(), L"the UI completion releases analysis ownership");
 			host.fullscreen();
-			reporter.check(!host.task() && host.fullscreen_state() && host.root->fullscreen &&
-			                   host.canvas()->is_visible() && !host.tree()->is_visible() && !host.modes()->is_visible() &&
-			                   host.task_commands().empty() && !host.bars_shown(),
+			reporter.check(!host.task() && host.fullscreen_state() && host.root->fullscreen && host.canvas_shown() &&
+			                   !host.tree_shown() && !host.modes_shown() && host.task_commands().empty() &&
+			                   !host.bars_shown(),
 			               L"entering fullscreen closes the idle task, restores Items and hides the bars and sidebars");
-			reporter.check(taskFrame->destroyed && !task->frame(), L"leaving a task destroys its pane");
+			reporter.check(!::ui::find_frame(taskFrame), L"leaving a task destroys its pane");
 			host.set_fullscreen(true);
 			reporter.check(host.root->fullscreenChanges == 1, L"reentering fullscreen is idempotent");
 			host.fullscreen();
-			reporter.check(!host.fullscreen_state() && !host.root->fullscreen && host.tree()->is_visible() &&
-			                   host.splitter_visible() && host.modes()->is_visible() && host.bars_shown() &&
+			reporter.check(!host.fullscreen_state() && !host.root->fullscreen && host.tree_shown() &&
+			                   host.splitter_visible() && host.modes_shown() && host.bars_shown() &&
 			                   host.title_bar()->navigation(),
 			               L"leaving fullscreen restores the bars and the saved browsing panes");
 
-			reporter.check(host.set_task(replacement), L"another task opens once the first has closed");
-			reporter.check(host.window->escape_active_view() && !host.task() && host.canvas()->is_visible() &&
-			                   host.modes()->is_visible() && host.root->closes == 0,
+			reporter.check(host.set_task(make_task<HostedTestTask>(executor)),
+			               L"another task opens once the first has closed");
+			reporter.check(host.window->escape_active_view() && !host.task() && host.canvas_shown() &&
+			                   host.modes_shown() && host.root->closes == 0,
 			               L"Escape closes the task and restores Items and its sidebars without exiting");
 
-			auto cancelling = std::make_shared<HostedTestTask>(executor);
-			cancelling->confirmClose = true;
-			reporter.check(host.set_task(cancelling), L"the host can reopen a task after Close");
-			cancelling->analyze();
+			auto reopened = make_task<HostedTestTask>(executor);
+			auto& cancelling = reopened->host();
+			const auto cancellingFrame = reopened->frame().id();
+			cancelling.confirmClose = true;
+			reporter.check(host.set_task(std::move(reopened)), L"the host can reopen a task after Close");
+			cancelling.analyze();
 			host.exit();
-			reporter.check(host.task() == cancelling && cancelling->closing() && host.root->closes == 0,
+			reporter.check(host.task() == &cancelling && cancelling.closing() && host.root->closes == 0,
 			               L"application exit waits for an accepted cancellation rather than destroying a busy task");
 			drain(background);
 			drain(uiQueue);
-			reporter.check(!host.task() && host.root->closes == 1 && !cancelling->frame(),
+			reporter.check(!host.task() && host.root->closes == 1 && !::ui::find_frame(cancellingFrame),
 			               L"the task's deferred closed callback completes pending application exit exactly once");
+
+			// A blocking file operation (Copy/Move/Rename/Undo) refuses window exit and folder navigation while active.
+			host.set_file_operation_active(true);
+			const int closesBefore = host.root->closes;
+			host.exit();
+			reporter.check(!host.can_exit() && host.root->closes == closesBefore &&
+			                   !host.window->open_folder(paths::module_folder()),
+			               L"an active file operation blocks window exit and re-entrant folder navigation");
+			host.set_file_operation_active(false);
+			reporter.check(host.can_exit(), L"window exit is allowed again once the file operation finishes");
+
+			// The keyboard as the frame layer gives it, in a headless window: the canvas has it to start with, a task
+			// takes it in its pane, and closing the task gives it back to the canvas.
+			MainWindowAccess shown(nullptr, MainWindowAccess::Frame::headless);
+			shown.create();
+			const auto& canvasFrame = shown.canvas_pane().frame();
+			reporter.check(canvasFrame.has_focus(), L"the canvas has the keyboard to start with");
+			reporter.check(shown.set_task(make_task<HostedTestTask>(executor)) && shown.task_pane() &&
+			                   shown.task_pane()->frame().has_focus() && !canvasFrame.has_focus(),
+			               L"a task takes the body in a pane of its own, with the keyboard");
+			reporter.check(shown.window->escape_active_view() && !shown.task() && canvasFrame.has_focus(),
+			               L"closing a task gives the keyboard back to the canvas");
 		}
 
 		void test_canvas_refresh(Reporter& reporter)
 		{
 			reporter.section(L"ImageCanvas refresh and fullscreen command targets");
 			std::error_code error;
-			const auto root = files::unique_temp_folder(L"iw30-canvas-refresh");
+			const auto root = system_fixtures::fixture_folder(L"iw30-canvas-refresh");
 			const auto gone = root / L"gone";
 			const auto kept = root / L"kept";
 			std::filesystem::create_directories(gone, error);
 			std::filesystem::create_directories(kept, error);
-			MainWindowAccess host;
+			// In a headless window, which keeps what the canvas draws again.
+			MainWindowAccess host(nullptr, MainWindowAccess::Frame::headless);
 			reporter.check(host.create(), L"the canvas host is created");
 			auto& canvas = host.image_canvas();
 			canvas.set_items({{gone, files::ItemKind::folder}, {kept, files::ItemKind::folder}}, 2);
@@ -383,7 +469,7 @@ namespace iw::tests
 			std::vector<app::pointi> contextPoints;
 			canvas.set_context_menu_handler([&contextPoints](const app::pointi point)
 			{ contextPoints.push_back(point); });
-			const auto screen = host.canvas()->client_to_screen({17, 23});
+			const auto screen = host.canvas_to_screen({17, 23});
 			host.window->menu(screen);
 			reporter.check(contextPoints == std::vector<app::pointi>{app::pointi(screen)},
 			               L"the window asks the canvas under the pointer for its menu, in screen coordinates");
@@ -391,11 +477,18 @@ namespace iw::tests
 			const auto handled = canvas.on_pinch({20, 20}, 88, false);
 			reporter.check(handled && !canvas.fit(), L"a pinch distance change leaves fit mode");
 			// A fitted picture has nowhere to pan to, so the pan follows the pinch.
-			const int panInvalidations = host.canvas()->invalidations;
+			auto& record = ::ui::test::record(host.window->frame());
+			record.invalidated.clear();
 			canvas.pan_start({10, 10});
 			canvas.pan({10, 10}, {24, 31});
 			canvas.pan_end({10, 10}, {24, 31});
-			reporter.check(host.canvas()->invalidations > panInvalidations, L"a pan invalidates the image canvas");
+			const core::recti region = host.canvas_pane().bounds;
+			const auto inside = [region](const core::recti area)
+			{
+				return region.intersection(area) == area;
+			};
+			reporter.check(!record.invalidated.empty() && std::ranges::all_of(record.invalidated, inside),
+			               L"a pan draws the image canvas again, its region of the window alone");
 			canvas.set_items({{gone, files::ItemKind::folder}, {kept, files::ItemKind::folder}}, 2);
 			reporter.check(paths::equal(canvas.path(), gone), L"a refresh keeps a displayed item that is still listed");
 			canvas.select_index(0, false, false);
@@ -430,7 +523,7 @@ namespace iw::tests
 		void test_browser_keys(Reporter& reporter)
 		{
 			reporter.section(L"Diffractor's keys: Enter, Space, Shift+Space, F11 and Escape");
-			const auto root = files::unique_temp_folder(L"iw30-browser-keys");
+			const auto root = system_fixtures::fixture_folder(L"iw30-browser-keys");
 			std::error_code error;
 			const auto folder = root / L"folder";
 			std::filesystem::create_directories(folder, error);
@@ -447,47 +540,47 @@ namespace iw::tests
 			                                           {audio, files::ItemKind::audio},
 			                                           {second, files::ItemKind::image}};
 			canvas.set_items(items, items.size());
-			namespace k = ::platform::keys;
-			const auto press = [&host](const char32_t key, const ::platform::key_state keys = {})
+			using k = ::platform::key;
+			const auto press = [&host](const ::platform::key key, const ::platform::key_state keys = {})
 			{
 				return host.window->key(key, keys);
 			};
 
 			canvas.clear_selection();
-			press(k::RETURN);
+			press(k::enter);
 			reporter.check(canvas.selected_paths() == std::vector{folder} && host.window->folder().empty(),
 			               L"Enter with nothing selected selects the next item, and a folder it reaches stays closed");
-			press(k::RETURN);
+			press(k::enter);
 			reporter.check(paths::equal(host.window->folder(), folder), L"Enter opens a folder selected alone");
 			canvas.set_items(items, items.size());
 			canvas.select_index(1, false, false);
-			press(k::SPACE);
+			press(k::space);
 			reporter.check(!canvas.slideshow() && !canvas.media_playing() && canvas.focused_index() == 1,
 			               L"Space with a photo selected neither plays nor moves on");
-			press(k::RETURN);
+			press(k::enter);
 			reporter.check(host.fullscreen_state() && paths::equal(canvas.path(), first),
 			               L"Enter shows a selection of photos full screen");
-			press(k::RETURN);
+			press(k::enter);
 			reporter.check(host.fullscreen_state() && paths::equal(canvas.path(), audio),
 			               L"Enter in full screen moves on to the next photo, video or sound");
-			press(k::ESCAPE);
+			press(k::escape);
 			reporter.check(!host.fullscreen_state() && !host.root->closes,
 			               L"Escape leaves full screen without quitting");
-			press(k::F11);
+			press(k::f11);
 			reporter.check(host.fullscreen_state(), L"F11 shows full screen");
-			press(k::SPACE, {.control = true, .shift = true});
+			press(k::space, {.control = true, .shift = true});
 			reporter.check(!host.fullscreen_state(), L"Ctrl+Shift+Space leaves full screen again");
 			canvas.select_index(1, false, false);
-			press(k::SPACE, {.shift = true});
+			press(k::space, {.shift = true});
 			reporter.check(canvas.slideshow() && paths::equal(canvas.path(), first),
 			               L"Shift+Space starts a slideshow from the photo selected");
-			press(k::SPACE);
+			press(k::space);
 			reporter.check(!canvas.slideshow(), L"Space stops a slideshow, as it pauses what plays");
-			press(k::SPACE, {.shift = true});
+			press(k::space, {.shift = true});
 			canvas.select_index(3, false, false);
 			reporter.check(!canvas.slideshow(), L"selecting another item stops a slideshow");
-			press(k::SPACE, {.shift = true});
-			press(k::ESCAPE);
+			press(k::space, {.shift = true});
+			press(k::escape);
 			reporter.check(!canvas.slideshow() && !host.fullscreen_state() && !host.root->closes,
 			               L"Escape stops a slideshow first");
 			canvas.select_index(1, false, false);
@@ -497,10 +590,10 @@ namespace iw::tests
 			canvas.select_index(2, false, true);
 			reporter.check(canvas.display_form() == display::Form::summary,
 			               L"three items selected show as a summary of the selection");
-			press(k::RETURN);
+			press(k::enter);
 			reporter.check(host.fullscreen_state() && paths::equal(canvas.path(), first),
 			               L"Enter shows a selection of photos and sounds full screen from its first");
-			press(k::ESCAPE);
+			press(k::escape);
 		}
 
 		void test_folder_scan_completion(Reporter& reporter)
@@ -523,7 +616,7 @@ namespace iw::tests
 			host.finish_folder_scan(2, folder, {}, denied);
 			reporter.check(
 				host.collection_load_state() == LoadState::failed && host.collection_size() == 1 &&
-					host.status_text().find("Could not read") != std::string::npos && !host.scanning(),
+					host.status_text().contains("Could not read") && !host.scanning(),
 				L"a failed refresh retains known contents and reports failure instead of an empty successful scan");
 			const auto unavailable = folder / L"unavailable";
 			host.begin_folder_scan(unavailable, 3);
@@ -533,7 +626,7 @@ namespace iw::tests
 			host.begin_folder_scan(folder, 4);
 			host.finish_folder_scan(4, folder, {});
 			reporter.check(host.collection_load_state() == LoadState::ready && host.collection_size() == 0 &&
-			                   host.status_text().find("Could not read") == std::string::npos,
+			                   !host.status_text().contains("Could not read"),
 			               L"a later successful scan clears the previous failure");
 			host.set_photos_only(true);
 			const auto audio = folder / L"explicit.mp3";
@@ -575,11 +668,9 @@ namespace iw::tests
 			reporter.check(colors::light_gray.pack() == 0x00eeeeee, L"light gray palette color is stable");
 			reporter.check(colors::light_gray.with_alpha(42) == color{238, 238, 238, 42},
 			               L"with_alpha preserves RGB channels");
-			reporter.check(theme::handle_color(false, false, false) ==
-			                   theme::color_of(theme::Role::face),
+			reporter.check(theme::handle_color(false, false, false) == theme::color_of(theme::Role::face),
 			               L"an idle handle uses the system face color");
-			reporter.check(theme::handle_color(true, true, true) ==
-			                   theme::color_of(theme::Role::highlight),
+			reporter.check(theme::handle_color(true, true, true) == theme::color_of(theme::Role::highlight),
 			               L"a selected handle takes precedence over hover and checked state");
 		}
 
@@ -607,8 +698,14 @@ namespace iw::tests
 				};
 				return 0.2126 * linear(value.r) + 0.7152 * linear(value.g) + 0.0722 * linear(value.b);
 			};
-			const auto dark = [](const Role role) { return theme::color_of(Look::dark, role); };
-			const auto light = [](const Role role) { return theme::color_of(Look::light, role); };
+			const auto dark = [](const Role role)
+			{
+				return theme::color_of(Look::dark, role);
+			};
+			const auto light = [](const Role role)
+			{
+				return theme::color_of(Look::light, role);
+			};
 			reporter.check(luminance(dark(Role::window)) < 0.05 && luminance(dark(Role::face)) < 0.05,
 			               L"dark mode darkens the canvas and panes without tinting photos");
 			reporter.check(luminance(light(Role::face)) > 0.8 && luminance(light(Role::buttonText)) < 0.05,
@@ -624,13 +721,11 @@ namespace iw::tests
 				               L"libdesktop's bars, menus and views draw in the look's own colours");
 			}
 			for (const auto look : {Look::light, Look::dark})
-				for (const auto& [text, background] : {std::pair{Role::windowText, Role::window},
-				                                       std::pair{Role::buttonText, Role::face},
-				                                       std::pair{Role::buttonText, Role::bar},
-				                                       std::pair{Role::grayText, Role::face},
-				                                       std::pair{Role::buttonText, Role::hover},
-				                                       std::pair{Role::highlightText, Role::highlight},
-				                                       std::pair{Role::warningText, Role::face}})
+				for (const auto& [text, background] :
+				     {std::pair{Role::windowText, Role::window}, std::pair{Role::buttonText, Role::face},
+				      std::pair{Role::buttonText, Role::bar}, std::pair{Role::grayText, Role::face},
+				      std::pair{Role::buttonText, Role::hover}, std::pair{Role::highlightText, Role::highlight},
+				      std::pair{Role::warningText, Role::face}})
 				{
 					const auto lighter = (std::max)(luminance(theme::color_of(look, text)),
 					                                luminance(theme::color_of(look, background)));
@@ -667,18 +762,18 @@ namespace iw::tests
 		void test_commands(Reporter& reporter)
 		{
 			reporter.section(L"window commands");
-			reporter.check(without_mnemonic("&Refresh") == "Refresh" && without_mnemonic("Folder &tree") == "Folder tree",
+			reporter.check(without_mnemonic("&Refresh") == "Refresh" &&
+			                   without_mnemonic("Folder &tree") == "Folder tree",
 			               L"a bubble shows a menu name without its mnemonic marker");
 			reporter.check(without_mnemonic("R&&D") == "R&D" && without_mnemonic("Fit&") == "Fit&",
 			               L"a doubled ampersand shows as one, and a trailing one stays");
 			bool on = false;
-			const auto toggle = make_command({.id = "toggle",
-			                                  .text = "&Toggle",
-			                                  .icon = icon_index::pin,
-			                                  .invoke = [&on] { on = !on; },
-			                                  .enabled = [] { return true; },
-			                                  .checked = [&on] { return on; },
-			                                  .label = [&on] { return std::string(on ? "On" : "Off"); }});
+			const auto toggle = make_command(
+				{.id = "toggle", .text = "&Toggle", .icon = icon_index::pin, .invoke = [&on] {
+				on = !on;
+			}, .enabled = [] { return true; }, .checked = [&on] { return on; }, .label = [&on] {
+				return std::string(on ? "On" : "Off");
+			}});
 			toggle->command()->invoke();
 			toggle->refresh();
 			reporter.check(on && toggle->command()->checked && toggle->command()->toolbar_text == "On" &&
@@ -686,10 +781,9 @@ namespace iw::tests
 			               L"a command's state, its label and its bubble come from its spec when it is refreshed");
 			bool allowed = false;
 			int runs = 0;
-			const auto guarded = make_command({.id = "guarded",
-			                                   .text = "&Guarded",
-			                                   .invoke = [&runs] { ++runs; },
-			                                   .enabled = [&allowed] { return allowed; }});
+			const auto guarded = make_command({.id = "guarded", .text = "&Guarded", .invoke = [&runs] {
+				++runs;
+			}, .enabled = [&allowed] { return allowed; }});
 			allowed = true;
 			const auto ranAllowed = ::ui::run_command(guarded->command());
 			allowed = false;
@@ -701,7 +795,7 @@ namespace iw::tests
 			MainWindowAccess host;
 			reporter.check(host.create(), L"the command test window is created");
 			std::set<std::string> ids;
-			std::set<std::pair<char32_t, std::uint32_t>> keys;
+			std::set<std::pair<::platform::key, std::uint32_t>> keys;
 			bool named = true, uniqueKeys = true, iconed = true;
 			for (const auto& command : host.window->commands())
 			{
@@ -713,11 +807,14 @@ namespace iw::tests
 			reporter.check(named && ids.size() == host.window->commands().size(),
 			               L"every command has a name and an id of its own, which an agent runs it by");
 			reporter.check(uniqueKeys, L"no two commands share a shortcut key");
-			for (const auto& control : host.window->bar_controls())
-				if (const auto bar = std::dynamic_pointer_cast<::ui::toolbar>(control))
+			for (auto* const control : host.window->bar_controls())
+				if (control->traits.kind == ::ui::control_kind::toolbar)
+				{
+					const auto* const bar = static_cast<const ::ui::toolbar*>(control);
 					for (const auto& button : bar->buttons())
 						iconed = iconed && button.command &&
 						         (button.command->icon != icon_index::none || !button.command->toolbar_text.empty());
+				}
 			reporter.check(iconed, L"every button on the title and status bars shows an icon or a label");
 		}
 
@@ -726,7 +823,7 @@ namespace iw::tests
 			return command ? command->id : std::string{};
 		}
 
-		// The "..." menu, as Chrome's and Diffractor's are laid out, and the same as dde's and Potato's.
+		// The "..." menu, as Chrome's and Diffractor's are laid out, and the same as Rethinkify's and Potato's.
 		void test_main_menu(Reporter& reporter)
 		{
 			reporter.section(L"The \"...\" menu");
@@ -740,10 +837,10 @@ namespace iw::tests
 				                : !row->buttons.empty() ? "[" + row->text + "]"
 				                : row->menu             ? without_mnemonic(row->text) + ">"
 				                                        : command_id(row));
-			const std::vector<std::string> expected{
-				"open_folder", "open_file", "|",           "[Edit]",    "|",     "[Zoom]", "play", "slideshow",
-				"mute",        "|",         "edit",        "convert",   "batch_rename", "Organize>", "|",
-				"Settings>",   "Help>",     "|",           "exit"};
+			const std::vector<std::string>
+				expected{"open_folder", "open_file", "|",     "[Edit]", "|",       "[Zoom]",       "play",
+			             "slideshow",   "mute",      "|",     "edit",   "convert", "batch_rename", "Organize>",
+			             "|",           "Settings>", "Help>", "|",      "exit"};
 			reporter.check(shape == expected, L"the menu opens things first, then the Edit and Zoom rows with what "
 			                                  L"plays, the tools and Organize, settings, help and Exit");
 			const auto buttons = [&menu](const std::string_view text)
@@ -786,16 +883,20 @@ namespace iw::tests
 			reporter.check(explained, L"every item the menu dims says why");
 			reporter.check(listed.contains("appearance_system") && listed.contains("appearance_light") &&
 			                   listed.contains("appearance_dark") && listed.contains("help") &&
-			                   listed.contains("about") && listed.contains("copy_to_folder") &&
-			                   listed.contains("undo"),
-			               L"Settings holds the theme, Help the guide and About, and Organize what is done to files");
+			                   listed.contains("check_for_updates") && listed.contains("about") &&
+			                   listed.contains("copy_to_folder") && listed.contains("undo"),
+			               L"Settings holds the theme, Help the guide, Check for updates and About, and Organize what "
+			               L"is done to files");
 			const auto more = host.window->find_command("menu");
+			const auto alt_menu_ok = ::platform::alt_activates_menu_bar
+			                             ? (more && more->command()->accelerators.size() == 1 &&
+			                                more->command()->accelerators.front().key == ::platform::key::f &&
+			                                (more->command()->accelerators.front().key_state &
+			                                 ::platform::keyboard_accelerator_t::alt) != 0)
+			                             : (more && more->command()->accelerators.empty());
 			reporter.check(more && more->command()->menu && more->command()->menu().size() == menu.size() &&
-			                   more->command()->accelerators.size() == 1 &&
-			                   more->command()->accelerators.front().key == U'F' &&
-			                   (more->command()->accelerators.front().key_state &
-			                    ::platform::keyboard_accelerator_t::alt),
-			               L"\"...\" drops the menu down from its button, and Alt+F drops it from there too");
+			                   alt_menu_ok,
+			               L"\"...\" drops the menu down from its button, and Alt+F drops it where Alt opens menus");
 			reporter.check(::ui::parse_mnemonic(host.window->find_command("cut")->command()->text).text == "Cut" &&
 			                   ::ui::parse_mnemonic(host.window->find_command("exit")->command()->text).text == "Exit",
 			               L"labels mark their letters as Windows' do, anywhere in a word: Cu&t is Cut");
@@ -822,20 +923,21 @@ namespace iw::tests
 			               L"a command that changes files or the clipboard needs write, and says why");
 			reporter.check(needs({"open_with", "open_with_menu", "show_in_folder", "help"}, ::ui::agent_tier::launch),
 			               L"one that opens another program or a folder on the desktop needs launch");
+			reporter.check(needs({"check_for_updates"}, ::ui::agent_tier::network),
+			               L"checking for updates needs network");
 			reporter.check(needs({"open_folder", "view_details", "fullscreen", "play", "menu", "options", "convert",
 			                      "folder_tree"},
 			                     ::ui::agent_tier::read),
 			               L"browsing, viewing, playing and opening a task need nothing more than reading");
-			Agent agent;
-			agent.attach(host.window);
+			Agent agent(host.window);
 			const auto commands = agent.agent_commands();
-			const auto refused = [&commands](const std::string_view name)
+			const auto refused = [&commands](const std::string_view name, const bool userMayRun)
 			{
-				return std::ranges::any_of(commands, [name](const ::ui::agent_command& c)
-				{ return c.name == name && c.need == ::ui::agent_tier::refused && c.user_may_run; });
+				return std::ranges::any_of(commands, [name, userMayRun](const ::ui::agent_command& c)
+				{ return c.name == name && c.need == ::ui::agent_tier::refused && c.user_may_run == userMayRun; });
 			};
-			reporter.check(refused("exit") && refused("close_window"),
-			               L"Exit and the window's own Close are not run for a session, but left to the user watching");
+			reporter.check(refused("exit", true) && refused("close_window", true) && refused("new_version", false),
+			               L"Exit and Close are left to the user watching, and installing a new version is refused");
 
 			const std::filesystem::path folder = L"agent-folder";
 			host.begin_folder_scan(folder, 1);
@@ -852,7 +954,7 @@ namespace iw::tests
 			const auto view = json.str();
 			reporter.check(view.find(R"("items":3,"shown":["one","three"])") != std::string::npos &&
 			                   view.find(R"("view":"thumbnails")") != std::string::npos &&
-			                   text.find("agent-folder - thumbnails view: 3 items") != std::string::npos,
+			                   text.contains("agent-folder - thumbnails view: 3 items"),
 			               L"ui_state names the folder's items and its view, listing no more of them than asked");
 			reporter.check(view.find(R"("playback":{"volume":100,"muted":false,"auto_play":false,"auto_advance":false,)"
 			                         R"("resume":true,"repeat":"none","audio_output":"default"})") != std::string::npos,
@@ -885,13 +987,16 @@ namespace iw::tests
 			               L"the side bar lists Pictures, Videos and Music, then the rest this machine has, each once");
 			MainWindowAccess host;
 			reporter.check(host.create(), L"the side bar's window is created");
-			const auto& shortcuts = host.window->mode_bar()->shortcuts();
-			bool matched = shortcuts.size() > host.places().size();
+			const auto& shortcuts = host.window->mode_bar().shortcuts();
+			bool matched = shortcuts.size() >= host.places().size() &&
+			               std::ranges::none_of(shortcuts,
+			                                    [](const ModeBar::Button& b) { return b.caption == L"Pin"; });
 			for (size_t index = 0; matched && index < host.places().size(); ++index)
 				matched = paths::equal(shortcuts[index].path, host.places()[index].path) &&
 				          !shortcuts[index].removable && shortcuts[index].glyph != ModeBar::Glyph::folder;
-			reporter.check(matched,
-			               L"the side bar shows the system's places first, each with its own symbol, and keeps them");
+			reporter
+				.check(matched,
+			           L"the side bar shows the system's places first, each with its own symbol, and no Pin button");
 		}
 
 		void test_display_model(Reporter& reporter)
@@ -942,8 +1047,8 @@ namespace iw::tests
 			const auto panel = display::single(photo, &facts);
 			const auto says = [&panel](const std::wstring_view text)
 			{
-				return std::ranges::any_of(panel.rows, [text](const display::Row& row)
-				{ return row.text.find(text) != std::wstring::npos; });
+				return std::ranges::any_of(panel.rows,
+				                           [text](const display::Row& row) { return row.text.contains(text); });
 			};
 			reporter.check(
 				panel.title == L"Beach" && panel.rating == 4 && says(L"beach.jpg") && says(L"4000") &&
@@ -973,8 +1078,8 @@ namespace iw::tests
 			const auto summary = display::summary(chosen, known, chosen.size());
 			const auto summarized = [&summary](const std::wstring_view text)
 			{
-				return std::ranges::any_of(summary.rows, [text](const display::Row& row)
-				{ return row.text.find(text) != std::wstring::npos; });
+				return std::ranges::any_of(summary.rows,
+				                           [text](const display::Row& row) { return row.text.contains(text); });
 			};
 			reporter.check(summary.title == L"3 items selected" && summarized(L"2 photos, 1 video") &&
 			                   summarized(L"12.9 MB") && summarized(L"Taken 2023-11-14"),
@@ -996,6 +1101,11 @@ namespace iw::tests
 			                       L"2 of 30 items selected (27 images, 3 other files)" &&
 			                   format::selection_count(1, 1, 0) == L"1 of 1 item selected (1 image)",
 			               L"a selection is counted against all items, in the singular and plural");
+			reporter.check(format::item_count(0, 0, 0, 4, 0) == L"4 videos" &&
+			                   format::item_count(1, 0, 0, 3, 0) == L"1 image, 3 videos" &&
+			                   format::item_count(0, 1, 0, 0, 17) == L"17 audio, 1 folder" &&
+			                   format::selection_count(1, 0, 0, 0, 4, 0) == L"1 of 4 items selected (4 videos)",
+			               L"videos and audio are counted under their own names rather than as other files");
 
 			// The dynamic dialog refuses a definition whose fields share an id, so a dialog
 			// with two links and default ids would never open.
@@ -1027,7 +1137,7 @@ namespace iw::tests
 			                   !files::is_supported_image(L"plan.vsd"),
 			               L"a document with only an embedded preview is not listed, selected or converted as a photo");
 			std::error_code error;
-			const auto root = files::unique_temp_folder(L"iw30-eligibility-tests");
+			const auto root = system_fixtures::fixture_folder(L"iw30-eligibility-tests");
 			std::filesystem::create_directories(root / L"folder.jpg", error);
 			const auto photo = root / L"photo.jpg";
 			std::ofstream(photo) << "photo";
@@ -1159,10 +1269,10 @@ namespace iw::tests
 			               L"deferred dimensions are recorded once per change");
 			state.resort();
 			const auto& sorted = state.visible_items();
-			reporter.check(sorted.size() == 4 && sorted[0].kind == files::ItemKind::folder &&
-			                   sorted[1].path == L"b.jpg" && sorted[2].path == L"a.jpg" && sorted[2].width == 640 &&
-			                   sorted[3].path == L"a.txt",
-			               L"a dimensions sort reorders the photos once deferred dimensions arrive, each type together");
+			reporter
+				.check(sorted.size() == 4 && sorted[0].kind == files::ItemKind::folder && sorted[1].path == L"b.jpg" &&
+			               sorted[2].path == L"a.jpg" && sorted[2].width == 640 && sorted[3].path == L"a.txt",
+			           L"a dimensions sort reorders the photos once deferred dimensions arrive, each type together");
 		}
 
 		void test_navigation_history(Reporter& reporter)
@@ -1489,6 +1599,120 @@ namespace iw::tests
 			               L"an explicitly chosen scale below Fit remains reachable");
 		}
 
+		void test_other_screen(Reporter& reporter)
+		{
+			reporter.section(L"Other screen media transitions and empty state");
+			EmptyHost host;
+			RecordingFrame owner(host);
+			OtherScreen other;
+			const core::recti monitor{1920, 0, 3840, 1080};
+			reporter.check(other.show(owner, monitor), L"the presentation opens on the other monitor");
+			const core::recti client{0, 0, 1920, 1080};
+			const auto draw = [&]
+			{
+				::ui::test::recording_draw_context dc(client);
+				other.on_window_paint(dc);
+				return dc.textures;
+			};
+			const auto empty = draw();
+			reporter.check(empty.size() == 1 && !empty.front().bounds.is_empty() &&
+			                   client.intersection(empty.front().bounds) == empty.front().bounds &&
+			                   empty.front().bounds.width() < client.width() / 2,
+			               L"an empty presentation shows a compact application icon, not a blank screen");
+
+			for (const auto& [size, still] : std::array<std::pair<core::sizei, bool>, 5>{{{{1600, 1000}, true},
+			                                                                              {{1000, 1600}, true},
+			                                                                              {{1920, 1080}, false},
+			                                                                              {{1080, 1920}, false},
+			                                                                              {{1600, 1000}, true}}})
+			{
+				auto picture = std::make_shared<core::surface>();
+				reporter.check(picture->alloc(size, core::pixel_format::bgra8) != nullptr,
+				               L"the next presentation picture is allocated");
+				other.present(picture, still);
+				const auto drawn = draw();
+				reporter.check(drawn.size() == 1 && !drawn.front().bounds.is_empty() &&
+				                   client.intersection(drawn.front().bounds) == drawn.front().bounds,
+				               L"each photo and video replaces the icon and fits the existing monitor");
+				if (drawn.empty()) continue;
+				const auto bounds = drawn.front().bounds;
+				reporter.check(bounds.width() == client.width() || bounds.height() == client.height(),
+				               L"the fitted picture fills one dimension of the screen");
+				reporter.check(std::abs(static_cast<double>(bounds.width()) * size.cy -
+				                        static_cast<double>(bounds.height()) * size.cx) <= size.cx + size.cy,
+				               L"switching media preserves the new picture's aspect ratio");
+				reporter.check(std::abs(bounds.center().x - client.center().x) <= 1 &&
+				                   std::abs(bounds.center().y - client.center().y) <= 1,
+				               L"the new picture remains centered on the other screen");
+			}
+			other.present(nullptr);
+			const auto cleared = draw();
+			reporter.check(cleared.size() == 1 && !empty.empty() && cleared.front().bounds == empty.front().bounds,
+			               L"clearing the selection restores the same application icon");
+
+			const auto makePicture = [&](const core::sizei size)
+			{
+				auto picture = std::make_shared<core::surface>();
+				reporter.check(picture->alloc(size, core::pixel_format::bgra8) != nullptr,
+				               L"the gesture's presentation picture is allocated");
+				return picture;
+			};
+			const auto landscape = makePicture({4000, 2500});
+			const auto portrait = makePicture({1000, 1600});
+			auto* frame = owner.children.empty() ? nullptr : RecordingFrame::of(owner.children.back());
+			reporter.check(frame != nullptr, L"the presentation frame records pointer capture");
+			if (!frame) return;
+			const ::platform::pointer_event pointer{.loc = {960, 540}, .button = ::platform::pointer_button::left};
+
+			other.present(landscape, true);
+			other.on_pointer_down(pointer);
+			other.present(landscape, true);
+			reporter.check(frame->captured && other.zoomed_in(),
+			               L"presenting the same photo does not interrupt held inspect zoom");
+			other.present(portrait, true);
+			reporter.check(!frame->captured && !other.zoomed_in(),
+			               L"a replacement photo ends temporary inspect zoom and releases capture");
+			other.on_pointer_up(pointer);
+			const auto replaced = draw();
+			reporter.check(replaced.size() == 1 && replaced.front().bounds == core::recti{622, 0, 1297, 1080},
+			               L"releasing inspect after a photo change cannot restore the old photo's source geometry");
+
+			other.present(landscape, true);
+			other.on_double_click(pointer);
+			other.on_pointer_down(pointer);
+			reporter.check(frame->captured && other.zoomed_in(), L"a magnified photo starts a captured pan");
+			other.present(portrait, true);
+			const auto beforeMove = draw();
+			other.on_pointer_move({.loc = {1200, 700}});
+			other.on_pointer_up(pointer);
+			const auto afterMove = draw();
+			reporter
+				.check(!frame->captured && beforeMove.size() == 1 && afterMove.size() == 1 &&
+			               beforeMove.front().bounds == afterMove.front().bounds &&
+			               afterMove.front().bounds.width() == 1000 && afterMove.front().bounds.height() == 1600,
+			           L"a replacement cancels panning without losing the durable zoom or reviving its old geometry");
+
+			for (const auto& next : std::array<::core::const_surface_ptr, 2>{portrait, nullptr})
+			{
+				other.hide();
+				reporter.check(other.show(owner, monitor), L"the presentation reopens for another transition");
+				frame = RecordingFrame::of(owner.children.back());
+				if (!frame) return;
+				other.present(landscape, true);
+				if (other.zoomed_in()) other.on_double_click(pointer);
+				other.on_pointer_down(pointer);
+				other.present(next, false);
+				reporter.check(!frame->captured, L"switching from inspect to a video or empty state releases capture");
+				other.on_pointer_up(pointer);
+				other.present(landscape, true);
+				const auto resumed = draw();
+				reporter
+					.check(!other.zoomed_in() && resumed.size() == 1 &&
+				               resumed.front().bounds == core::recti{96, 0, 1824, 1080},
+				           L"returning to a photo never carries temporary inspect zoom across video or empty states");
+			}
+		}
+
 		void test_loading_model(Reporter& reporter)
 		{
 			reporter.section(L"ui::LoadingModel");
@@ -1614,7 +1838,7 @@ namespace iw::tests
 		{
 			reporter.section(L"files::scan_folder / read_metadata");
 			std::error_code error;
-			const auto root = files::unique_temp_folder(L"iw30-tests");
+			const auto root = system_fixtures::fixture_folder(L"iw30-tests");
 			std::filesystem::remove_all(root, error);
 			std::filesystem::create_directories(root, error);
 			if (error)
@@ -1661,7 +1885,7 @@ namespace iw::tests
 		{
 			reporter.section(L"files::scan_folder_items / sort_items");
 			std::error_code error;
-			const auto root = files::unique_temp_folder(L"iw30-item-tests");
+			const auto root = system_fixtures::fixture_folder(L"iw30-item-tests");
 			std::filesystem::remove_all(root, error);
 			std::filesystem::create_directories(root / L"Folder", error);
 			const auto write = [&root](const wchar_t* name, const std::string& content)
@@ -1723,10 +1947,11 @@ namespace iw::tests
 			                   files::classify(L"notes.txt") == files::ItemKind::document,
 			               L"common non-image file types are classified for visual treatment");
 			files::sort_items(items, files::SortField::size);
-			reporter.check(items.size() == 4 && items[0].kind == files::ItemKind::folder &&
-			                   items[1].path.filename() == L"photo.bmp" && items[2].path.filename() == L"song.mp3" &&
-			                   items[3].path.filename() == L"notes.txt",
-			               L"a size sort keeps each type together - folders, photos, sounds, documents - as Diffractor groups");
+			reporter.check(
+				items.size() == 4 && items[0].kind == files::ItemKind::folder &&
+					items[1].path.filename() == L"photo.bmp" && items[2].path.filename() == L"song.mp3" &&
+					items[3].path.filename() == L"notes.txt",
+				L"a size sort keeps each type together - folders, photos, sounds, documents - as Diffractor groups");
 			files::sort_items(items, files::SortField::dimensions);
 			reporter.check(items.front().kind == files::ItemKind::folder && items.size() == 4,
 			               L"dimensions sorting remains stable while image dimensions are deferred");
@@ -1742,7 +1967,7 @@ namespace iw::tests
 		{
 			reporter.section(L"files::read_metadata camera fields");
 			std::error_code error;
-			const auto root = files::unique_temp_folder(L"iw30-metadata-tests");
+			const auto root = system_fixtures::fixture_folder(L"iw30-metadata-tests");
 			std::filesystem::create_directories(root, error);
 			const auto photo = root / L"camera.jpg";
 			const bool written = system_fixtures::write_exif_jpeg(photo);
@@ -1807,7 +2032,7 @@ namespace iw::tests
 			                   std::wstring_view(files::image_save_extension(files::ImageSaveFormat::jpeg)) == L".jpg",
 			               L"save formats expose stable filename extensions");
 			std::error_code error;
-			const auto root = files::unique_temp_folder(L"iw30-save-tests");
+			const auto root = system_fixtures::fixture_folder(L"iw30-save-tests");
 			std::filesystem::create_directories(root, error);
 			std::ofstream(root / L"New 1.png", std::ios::binary).put('x');
 			reporter.check(files::next_image_path(root, files::ImageSaveFormat::png).filename() == L"New 2.png",
@@ -1820,7 +2045,8 @@ namespace iw::tests
 			reporter.check(files::save_image(image, webp, files::ImageSaveFormat::webp, {100, true}) == offersWebp,
 			               L"WebP export is offered exactly when its encoder can save");
 			if (offersWebp)
-				reporter.check(files::load_image(webp).pixels == image.pixels, L"the offered lossless WebP decodes exactly");
+				reporter.check(files::load_image(webp).pixels == image.pixels,
+				               L"the offered lossless WebP decodes exactly");
 			for (const auto format : formats)
 			{
 				const auto output = root / (std::wstring(L"encoded") + files::image_save_extension(format));
@@ -2036,13 +2262,18 @@ namespace iw::tests
 			reporter.check(!plan.can_run() && plan.rows[1].state == tasks::RowState::blocked,
 			               L"case and dot-segment aliases cannot claim one destination twice");
 
-			const auto snapshot = std::make_shared<const std::wstring>(L"reviewed source state");
+			const auto owner = std::make_shared<int>(1);
+			const std::shared_ptr<const tasks::RenameReviewed> snapshot(owner,
+			                                                            reinterpret_cast<const tasks::RenameReviewed*>(
+																			owner.get()));
 			plan.rows[0].context = snapshot;
+			const auto refs_before_copy = snapshot.use_count();
 			const auto copiedPlan = plan;
-			reporter.check(copiedPlan.rows[0].context == snapshot &&
-			                   *std::static_pointer_cast<const std::wstring>(copiedPlan.rows[0].context) ==
-			                       L"reviewed source state",
-			               L"review and worker copies share the same immutable workflow snapshot");
+			const auto refs_after_copy = snapshot.use_count();
+			reporter.check(tasks::row_context<tasks::RenameReviewed>(copiedPlan.rows[0].context) == snapshot &&
+			                   !tasks::row_context<tasks::ConvertReviewed>(copiedPlan.rows[0].context) &&
+			                   refs_after_copy == refs_before_copy + 1,
+			               L"review and worker copies share the same typed immutable workflow snapshot");
 		}
 
 		void test_task_run_plan(Reporter& reporter)
@@ -2214,22 +2445,22 @@ namespace iw::tests
 		void test_task_runner(Reporter& reporter)
 		{
 			reporter.section(L"tasks::TaskRunner");
-			std::vector<std::function<void()>> background;
-			std::vector<std::function<void()>> ui;
+			std::vector<core::move_only_function<void()>> background;
+			std::vector<core::move_only_function<void()>> ui;
 			::platform::executor executor;
-			executor.background = [&background](std::function<void()> work)
+			executor.background = [&background](core::move_only_function<void()> work)
 			{
 				background.push_back(std::move(work));
 				return true;
 			};
-			executor.foreground = [&ui](std::function<void()> work)
+			executor.foreground = [&ui](core::move_only_function<void()> work)
 			{
 				ui.push_back(std::move(work));
 				return true;
 			};
-			const auto drain = [](std::vector<std::function<void()>>& queue)
+			const auto drain = [](std::vector<core::move_only_function<void()>>& queue)
 			{
-				std::vector<std::function<void()>> batch;
+				std::vector<core::move_only_function<void()>> batch;
 				batch.swap(queue);
 				for (auto& work : batch) work();
 			};
@@ -2387,7 +2618,7 @@ namespace iw::tests
 
 			bool rejectWork = true;
 			auto rejectingExecutor = executor;
-			rejectingExecutor.background = [&rejectWork, &background](std::function<void()> work)
+			rejectingExecutor.background = [&rejectWork, &background](core::move_only_function<void()> work)
 			{
 				if (rejectWork) return false;
 				background.push_back(std::move(work));
@@ -2457,10 +2688,11 @@ namespace iw::tests
 			class TestView final : public TaskView
 			{
 			public:
-				explicit TestView(::platform::executor value) : TaskView(std::move(value)) {}
+				TestView(::ui::pane& pane, ::platform::executor value) : TaskView(pane, std::move(value)) {}
 				std::wstring title() const override { return L"Test task"; }
 				void change() { controls_changed(); }
-				ui::TextFieldPtr text_field(const int id)
+				// A text control in the panel, and the field that edits it, which the view keeps.
+				ui::TextField& add_field(const int id)
 				{
 					ui::Control control;
 					control.id = id;
@@ -2468,6 +2700,7 @@ namespace iw::tests
 					panel_.add(std::move(control));
 					return add_text_field(id, {});
 				}
+				bool is_attached() const { return attached(); }
 				int focused_control() const { return panel_.focused_id(); }
 				void focus_control(const int id) { panel_.focus(id); }
 				void rebuild_for_test() { rebuild_controls(); }
@@ -2532,19 +2765,14 @@ namespace iw::tests
 					return confirmClose;
 				}
 			};
-			const auto testFrame = std::make_shared<RecordingFrame>();
-			struct FrameCleanup
-			{
-				std::shared_ptr<RecordingFrame> root;
-				~FrameCleanup() { root->release_tree(); }
-			} frameCleanup{testFrame};
 			const auto command_of = [](const std::vector<CommandPtr>& commands, const std::string_view id)
 			{
 				const auto found = std::ranges::find_if(commands, [id](const CommandPtr& command)
 				{ return command && command->id() == id; });
 				return found == commands.end() ? CommandPtr{} : *found;
 			};
-			auto view = std::make_shared<TestView>(executor);
+			auto viewPane = make_task<TestView>(executor);
+			auto& view = viewPane->host();
 			int closedViews = 0;
 			int completedViews = 0;
 			tasks::TaskPlan completedViewPlan;
@@ -2563,272 +2791,283 @@ namespace iw::tests
 				++completedViews;
 				completedViewPlan = plan;
 			};
-			view->create(testFrame, host);
-			const auto viewCommands = view->commands();
+			view.attach(host);
+			const auto viewCommands = view.commands();
 			const auto run = command_of(viewCommands, "task_run");
 			const auto runs = [&view, &run]
 			{
-				view->refresh_command_state();
+				view.refresh_command_state();
 				return run && run->enabled();
 			};
-			reporter.check(viewCommands.size() == 3 && viewCommands.back() == run && command_of(viewCommands, "task_analyze") &&
-			                   command_of(viewCommands, "task_cancel"),
+			reporter.check(viewCommands.size() == 3 && viewCommands.back() == run &&
+			                   command_of(viewCommands, "task_analyze") && command_of(viewCommands, "task_cancel"),
 			               L"a task's commands are Analyze, Cancel and, last, Run");
-			reporter.check(!view->plan().can_run() && !runs(), L"a newly opened task cannot run an empty, unreviewed plan");
-			view->analyze();
-			reporter.check(view->busy() && !runs(), L"Run is disabled throughout analysis, including before a worker starts");
+			reporter.check(!view.plan().can_run() && !runs(),
+			               L"a newly opened task cannot run an empty, unreviewed plan");
+			view.analyze();
+			reporter.check(view.busy() && !runs(),
+			               L"Run is disabled throughout analysis, including before a worker starts");
 			drain(background);
-			view->change();
+			view.change();
 			drain(background);
 			drain(ui);
-			reporter.check(!view->busy() && view->plan().rows.front().tag == 2 && runs(),
+			reporter.check(!view.busy() && view.plan().rows.front().tag == 2 && runs(),
 			               L"a control change replaces a queued analysis result with the new generation");
 
-			view->start_run();
-			reporter.check(!view->dispose() && view->frame(),
-			               L"a task cannot dispose its native surface while reviewed work is still active");
-			view->confirmClose = false;
-			reporter.check(view->controlsLocked && !view->request_close() && view->busy() && !view->closing(),
+			view.start_run();
+			reporter.check(!view.dispose() && view.is_attached(),
+			               L"a task cannot let go of its window while reviewed work is still active");
+			view.confirmClose = false;
+			reporter.check(view.controlsLocked && !view.request_close() && view.busy() && !view.closing(),
 			               L"Keep running vetoes close and leaves the immutable running controls locked");
-			view->confirmClose = true;
-			reporter.check(!view->request_close() && closedViews == 0 && view->busy() && view->closing(),
+			view.confirmClose = true;
+			reporter.check(!view.request_close() && closedViews == 0 && view.busy() && view.closing(),
 			               L"Cancel operation defers closing until the worker reports its partial results");
-			const int promptCount = view->prompts;
-			reporter.check(!view->request_close() && view->prompts == promptCount,
+			const int promptCount = view.prompts;
+			reporter.check(!view.request_close() && view.prompts == promptCount,
 			               L"repeated Close while cancellation is pending neither prompts again nor abandons the job");
 			drain(background);
 			drain(ui);
-			reporter.check(closedViews == 1 && !view->busy() && !view->closing() && !view->controlsLocked &&
-			                   view->plan().count(tasks::RowState::notRun) == 2 && view->actions == 0 &&
+			reporter.check(closedViews == 1 && !view.busy() && !view.closing() && !view.controlsLocked &&
+			                   view.plan().count(tasks::RowState::notRun) == 2 && view.actions == 0 &&
 			                   viewStatus.find(L"2 not run") != std::wstring::npos,
 			               L"cancel-and-close retains Not run outcomes and closes exactly once after completion");
 			reporter.check(completedViews == 1 && completedViewPlan.count(tasks::RowState::notRun) == 2,
 			               L"the host receives the complete partial outcome before cancellation closes the task");
 
-			auto outcomeView = std::make_shared<TestView>(executor);
-			outcomeView->outcomeText = L"Skipped because the destination appeared after Review";
-			outcomeView->create(testFrame, {});
-			outcomeView->analyze();
+			auto outcomeViewPane = make_task<TestView>(executor);
+			auto& outcomeView = outcomeViewPane->host();
+			outcomeView.outcomeText = L"Skipped because the destination appeared after Review";
+			outcomeView.attach({});
+			outcomeView.analyze();
 			drain(background);
 			drain(ui);
-			outcomeView->start_run();
+			outcomeView.start_run();
 			drain(background);
 			drain(ui);
-			reporter.check(outcomeView->cell(outcomeView->plan().rows.front(), 2).find(outcomeView->outcomeText) !=
+			reporter.check(outcomeView.cell(outcomeView.plan().rows.front(), 2).find(outcomeView.outcomeText) !=
 			                   std::wstring::npos,
 			               L"the result column retains each row's workflow-specific outcome after processing");
 
-			auto cancelView = std::make_shared<TestView>(executor);
+			auto cancelViewPane = make_task<TestView>(executor);
+			auto& cancelView = cancelViewPane->host();
 			int cancelClosed = 0;
 			TaskView::Host cancelHost;
 			cancelHost.closed = [&cancelClosed]
 			{
 				++cancelClosed;
 			};
-			cancelView->create(testFrame, std::move(cancelHost));
-			const auto installedCancel = command_of(cancelView->commands(), "task_cancel");
+			cancelView.attach(std::move(cancelHost));
+			const auto installedCancel = command_of(cancelView.commands(), "task_cancel");
 			const auto cancellable = [&cancelView, &installedCancel]
 			{
-				cancelView->refresh_command_state();
+				cancelView.refresh_command_state();
 				return installedCancel && installedCancel->enabled() && installedCancel->command()->visible;
 			};
 			reporter.check(installedCancel && !cancellable(),
 			               L"the idle task's Cancel command is disabled and hidden before analysis starts");
-			cancelView->analyze();
+			cancelView.analyze();
 			reporter.check(cancellable(), L"the same Cancel command enables for analysis without being made again");
 			if (installedCancel) installedCancel->command()->invoke();
 			drain(background);
 			drain(ui);
-			reporter.check(!cancelView->busy() && !cancelView->plan().can_run() && cancelClosed == 0,
+			reporter.check(!cancelView.busy() && !cancelView.plan().can_run() && cancelClosed == 0,
 			               L"toolbar cancellation stops analysis without closing the task");
-			cancelView->analyze();
+			cancelView.analyze();
 			drain(background);
 			drain(ui);
-			cancelView->start_run();
+			cancelView.start_run();
 			reporter.check(cancellable(), L"the same Cancel command enables for a reviewed run");
 			if (installedCancel) installedCancel->command()->invoke();
 			drain(background);
 			drain(ui);
 			reporter
-				.check(installedCancel && !cancellable() && cancelClosed == 0 &&
-			               cancelView->actions == 0 && cancelView->plan().count(tasks::RowState::notRun) == 2,
+				.check(installedCancel && !cancellable() && cancelClosed == 0 && cancelView.actions == 0 &&
+			               cancelView.plan().count(tasks::RowState::notRun) == 2,
 			           L"toolbar cancellation retains Not run results in the open task and disables after completion");
 
-			view->change();
+			view.change();
 			drain(background);
 			drain(ui);
-			view->start_run();
-			view->change();
+			view.start_run();
+			view.change();
 			drain(background);
 			drain(ui);
 			reporter
-				.check(!view->busy() && view->plan().count(tasks::RowState::notRun) == 2 &&
+				.check(!view.busy() && view.plan().count(tasks::RowState::notRun) == 2 &&
 			               viewStatus.find(L"Options changed") != std::wstring::npos,
 			           L"a late native control change cancels future writes without discarding their partial results");
 
 			rejectWork = true;
-			auto refusedView = std::make_shared<TestView>(rejectingExecutor);
-			refusedView->create(testFrame, {});
-			refusedView->analyze();
-			reporter.check(!refusedView->busy() && !refusedView->plan().can_run(),
+			auto refusedViewPane = make_task<TestView>(rejectingExecutor);
+			auto& refusedView = refusedViewPane->host();
+			refusedView.attach({});
+			refusedView.analyze();
+			reporter.check(!refusedView.busy() && !refusedView.plan().can_run(),
 			               L"a task view whose worker queue rejects analysis does not stay permanently busy");
 			rejectWork = false;
-			refusedView->analyze();
+			refusedView.analyze();
 			drain(background);
 			drain(ui);
-			reporter.check(!refusedView->busy() && refusedView->plan().can_run(),
+			reporter.check(!refusedView.busy() && refusedView.plan().can_run(),
 			               L"the same task view can recover by analyzing again after dispatch failure");
 
-			auto reentrantView = std::make_shared<TestView>(executor);
+			auto reentrantViewPane = make_task<TestView>(executor);
+			auto& reentrantView = reentrantViewPane->host();
 			bool changeFromStatus = true;
 			TaskView::Host reentrantHost;
 			reentrantHost.status = [&reentrantView, &changeFromStatus](const std::wstring& text)
 			{
 				if (text != L"Analyzing..." || !changeFromStatus) return;
 				changeFromStatus = false;
-				reentrantView->change();
+				reentrantView.change();
 			};
-			reentrantView->create(testFrame, std::move(reentrantHost));
-			reentrantView->analyze();
+			reentrantView.attach(std::move(reentrantHost));
+			reentrantView.analyze();
 			drain(background);
 			drain(ui);
-			reporter.check(reentrantView->analyses == 1 && !reentrantView->busy() && reentrantView->plan().can_run(),
+			reporter.check(reentrantView.analyses == 1 && !reentrantView.busy() && reentrantView.plan().can_run(),
 			               L"reentrant status callbacks cannot let an older Analyze clear or replace a newer request");
 
-			auto earlyCancelView = std::make_shared<TestView>(executor);
+			auto earlyCancelViewPane = make_task<TestView>(executor);
+			auto& earlyCancelView = earlyCancelViewPane->host();
 			TaskView::Host earlyCancelHost;
 			earlyCancelHost.status = [&earlyCancelView](const std::wstring& text)
 			{
-				if (text == L"Processing...") earlyCancelView->cancel();
+				if (text == L"Processing...") earlyCancelView.cancel();
 			};
-			earlyCancelView->create(testFrame, std::move(earlyCancelHost));
-			earlyCancelView->analyze();
+			earlyCancelView.attach(std::move(earlyCancelHost));
+			earlyCancelView.analyze();
 			drain(background);
 			drain(ui);
-			earlyCancelView->start_run();
-			reporter.check(background.empty() && !earlyCancelView->busy() && earlyCancelView->actions == 0 &&
-			                   earlyCancelView->plan().count(tasks::RowState::notRun) == 2,
+			earlyCancelView.start_run();
+			reporter.check(background.empty() && !earlyCancelView.busy() && earlyCancelView.actions == 0 &&
+			                   earlyCancelView.plan().count(tasks::RowState::notRun) == 2,
 			               L"Cancel from a reentrant start notification cannot be lost before the worker is submitted");
 
-			auto explicitView = std::make_shared<TestView>(executor);
-			explicitView->automatic = false;
-			explicitView->create(testFrame, {});
-			explicitView->initialize();
-			reporter.check(!explicitView->analyzes_automatically() && view->analyzes_automatically() &&
-			                   background.empty() && explicitView->analyses == 0 && !explicitView->busy() &&
-			                   !explicitView->plan().can_run(),
+			auto explicitViewPane = make_task<TestView>(executor);
+			auto& explicitView = explicitViewPane->host();
+			explicitView.automatic = false;
+			explicitView.attach({});
+			explicitView.initialize();
+			reporter.check(!explicitView.analyzes_automatically() && view.analyzes_automatically() &&
+			                   background.empty() && explicitView.analyses == 0 && !explicitView.busy() &&
+			                   !explicitView.plan().can_run(),
 			               L"initializing an explicit-analysis task does not scan its folder trees");
 
-			auto refreshingView = std::make_shared<TestView>(executor);
+			auto refreshingViewPane = make_task<TestView>(executor);
+			auto& refreshingView = refreshingViewPane->host();
 			bool preservedCompletion = false;
 			TaskView::Host refreshingHost;
 			refreshingHost.completed = [&refreshingView, &preservedCompletion](const tasks::TaskPlan& result)
 			{
-				refreshingView->change();
+				refreshingView.change();
 				preservedCompletion = result.count(tasks::RowState::success) == 2;
 			};
-			refreshingView->create(testFrame, std::move(refreshingHost));
-			refreshingView->initialize();
+			refreshingView.attach(std::move(refreshingHost));
+			refreshingView.initialize();
 			drain(background);
 			drain(ui);
-			refreshingView->start_run();
+			refreshingView.start_run();
 			drain(background);
 			drain(ui);
 			reporter.check(
-				preservedCompletion && refreshingView->busy(),
+				preservedCompletion && refreshingView.busy(),
 				L"host refresh can start a new analysis without invalidating the completion reference or next request");
 			drain(background);
 			drain(ui);
-			reporter.check(!refreshingView->busy() && refreshingView->plan().can_run(),
+			reporter.check(!refreshingView.busy() && refreshingView.plan().can_run(),
 			               L"a host-triggered follow-up analysis remains runnable after the preceding run completes");
 
-			auto nativeKeyView = std::make_shared<TestView>(executor);
+			auto nativeKeyViewPane = make_task<TestView>(executor);
+			auto& nativeKeyView = nativeKeyViewPane->host();
 			int escapedInputs = 0;
 			TaskView::Host nativeKeyHost;
 			nativeKeyHost.closed = [&escapedInputs]
 			{
 				++escapedInputs;
 			};
-			nativeKeyView->create(testFrame, std::move(nativeKeyHost));
-			nativeKeyView->text_field(1);
-			const auto keyField = nativeKeyView->text_field(2);
-			nativeKeyView->text_field(3);
+			nativeKeyView.attach(std::move(nativeKeyHost));
+			nativeKeyView.add_field(1);
+			auto& keyField = nativeKeyView.add_field(2);
+			nativeKeyView.add_field(3);
 			TestControlHost keyHost;
-			keyHost.tree->elements.push_back(keyField->control());
-			const auto keyInput = std::make_shared<::ui::input_manager>(&keyHost);
-			keyField->control()->layout(keyHost.measureContext, {0, 0, 200, 24});
-			keyInput->layout();
-			keyInput->keyboard_focus(true);
-			keyInput->focus(keyField->control());
-			keyInput->key_down(::platform::keys::TAB, {});
-			reporter.check(nativeKeyView->focused_control() == 3,
+			keyHost.tree.elements.push_back(keyField.control());
+			::ui::input_manager keyInput(keyHost);
+			keyField.control()->layout(keyHost.measureContext, {0, 0, 200, 24});
+			keyInput.layout();
+			keyInput.keyboard_focus(true);
+			keyInput.focus(keyField.control());
+			keyInput.key_down(::platform::key::tab, {});
+			reporter.check(nativeKeyView.focused_control() == 3,
 			               L"Tab from a text field advances from that field's actual control id");
-			keyInput->key_down(::platform::keys::TAB, {.shift = true});
-			reporter.check(nativeKeyView->focused_control() == 1,
+			keyInput.key_down(::platform::key::tab, {.shift = true});
+			reporter.check(nativeKeyView.focused_control() == 1,
 			               L"Shift-Tab from a text field reverses drawn control focus");
-			keyInput->key_down(::platform::keys::ESCAPE, {});
+			keyInput.key_down(::platform::key::escape, {});
 			reporter.check(escapedInputs == 1, L"Escape inside a text field uses the task's guarded host close");
-			nativeKeyView.reset();
-			keyInput->focus(keyField->control());
-			keyInput->key_down(::platform::keys::TAB, {});
-			keyInput->key_down(::platform::keys::ESCAPE, {});
-			reporter.check(escapedInputs == 1, L"text field callbacks cannot call a task after its lifetime has ended");
-			keyInput->detach();
+			// The field, and its edit, go with the task that keeps them.
+			keyHost.tree.elements.clear();
+			keyInput.detach();
+			nativeKeyViewPane.reset();
 
-			auto ownedView = std::make_shared<TestView>(executor);
-			ownedView->create(testFrame, {});
-			const auto ownedPane = recorded(ownedView->frame());
-			const std::weak_ptr<TaskView> weakOwnedView = ownedView;
-			reporter.check(ownedPane && ownedView->dispose() && ownedPane->destroyed && !ownedView->frame(),
-			               L"disposing an idle task destroys its pane");
-			ownedView.reset();
-			reporter.check(weakOwnedView.expired(), L"a pane holds its task weakly, so the task goes with its owner");
+			auto ownedViewPane = make_task<TestView>(executor);
+			auto& ownedView = ownedViewPane->host();
+			ownedView.attach({});
+			const auto ownedPane = ownedViewPane->frame().id();
+			reporter.check(ownedView.dispose() && !ownedView.is_attached() && ::ui::find_frame(ownedPane),
+			               L"disposing an idle task lets go of its window, though its pane lasts as long as it does");
+			ownedViewPane.reset();
+			reporter.check(!::ui::find_frame(ownedPane), L"a task goes with its pane, which its owner keeps");
 
-			auto externallyClosed = std::make_shared<TestView>(executor);
-			externallyClosed->create(testFrame, {});
-			if (const auto pane = recorded(externallyClosed->frame())) pane->destroy();
-			reporter.check(!externallyClosed->frame() && !externallyClosed->busy(),
-			               L"a pane destroyed from outside lets go of its task's frame without disposal");
+			auto externallyClosedPane = make_task<TestView>(executor);
+			auto& externallyClosed = externallyClosedPane->host();
+			externallyClosed.attach({});
+			externallyClosed.on_window_destroy();
+			reporter.check(!externallyClosed.is_attached() && !externallyClosed.busy(),
+			               L"a task whose window goes lets go of it without disposal");
 
-			auto eligibleView = std::make_shared<TestView>(executor);
-			eligibleView->analysisProblem = L"Choose both folders.";
+			auto eligibleViewPane = make_task<TestView>(executor);
+			auto& eligibleView = eligibleViewPane->host();
+			eligibleView.analysisProblem = L"Choose both folders.";
 			std::wstring eligibilityStatus;
 			TaskView::Host eligibilityHost;
 			eligibilityHost.status = [&eligibilityStatus](std::wstring text)
 			{
 				eligibilityStatus = std::move(text);
 			};
-			eligibleView->create(testFrame, std::move(eligibilityHost));
-			const auto analysisCommand = command_of(eligibleView->commands(), "task_analyze");
-			eligibleView->refresh_command_state();
+			eligibleView.attach(std::move(eligibilityHost));
+			const auto analysisCommand = command_of(eligibleView.commands(), "task_analyze");
+			eligibleView.refresh_command_state();
 			reporter.check(analysisCommand && !analysisCommand->enabled() &&
 			                   analysisCommand->command()->disabled_reason == "Choose both folders.",
 			               L"analysis eligibility disables its toolbar command with the same actionable reason");
-			eligibleView->analyze();
-			reporter.check(background.empty() && eligibleView->analyses == 0 && !eligibleView->busy() &&
-			                   eligibleView->plan().blockReason == L"Choose both folders.",
+			eligibleView.analyze();
+			reporter.check(background.empty() && eligibleView.analyses == 0 && !eligibleView.busy() &&
+			                   eligibleView.plan().blockReason == L"Choose both folders.",
 			               L"direct Analyze cannot bypass workflow eligibility or leave a previously runnable plan");
-			eligibleView->analysisProblem.clear();
-			eligibleView->customSummary = L"2 copies, 0 deletions, 0 ignored";
-			eligibleView->analyze();
+			eligibleView.analysisProblem.clear();
+			eligibleView.customSummary = L"2 copies, 0 deletions, 0 ignored";
+			eligibleView.analyze();
 			drain(background);
 			drain(ui);
-			reporter.check(eligibleView->plan().can_run() && eligibilityStatus == eligibleView->customSummary,
+			reporter.check(eligibleView.plan().can_run() && eligibilityStatus == eligibleView.customSummary,
 			               L"completed analysis presents the workflow-specific action summary");
 
-			auto rebuiltView = std::make_shared<TestView>(executor);
+			auto rebuiltViewPane = make_task<TestView>(executor);
+			auto& rebuiltView = rebuiltViewPane->host();
 			ui::Control rebuiltControl;
 			rebuiltControl.id = 42;
 			rebuiltControl.kind = ui::ControlKind::checkBox;
-			rebuiltView->controlsToBuild.push_back(rebuiltControl);
-			rebuiltView->create(testFrame, {});
-			rebuiltView->focus_control(42);
-			rebuiltView->rebuild_for_test();
-			reporter.check(rebuiltView->focused_control() == 42,
+			rebuiltView.controlsToBuild.push_back(rebuiltControl);
+			rebuiltView.attach({});
+			rebuiltView.focus_control(42);
+			rebuiltView.rebuild_for_test();
+			reporter.check(rebuiltView.focused_control() == 42,
 			               L"workflow control rebuilds preserve keyboard focus on the same still-enabled control");
-			rebuiltView->controlsToBuild.front().enabled = false;
-			rebuiltView->rebuild_for_test();
-			reporter.check(rebuiltView->focused_control() == 0,
+			rebuiltView.controlsToBuild.front().enabled = false;
+			rebuiltView.rebuild_for_test();
+			reporter.check(rebuiltView.focused_control() == 0,
 			               L"rebuilding a disabled control does not leave stale keyboard focus");
 		}
 
@@ -2836,7 +3075,7 @@ namespace iw::tests
 		{
 			reporter.section(L"files sidecars, unique names, and transfers");
 			std::error_code error;
-			const auto root = files::unique_temp_folder(L"iw30-task-tests");
+			const auto root = system_fixtures::fixture_folder(L"iw30-task-tests");
 			std::filesystem::remove_all(root, error);
 			std::filesystem::create_directories(root, error);
 			const auto write = [&root](const std::wstring& name, const std::string& content)
@@ -2989,7 +3228,7 @@ namespace iw::tests
 				skip_without_identities(L"Convert reviewed execution");
 				return;
 			}
-			const auto root = files::unique_destination(std::filesystem::current_path() / L"iw30-convert-tests");
+			const auto root = system_fixtures::fixture_folder(L"iw30-convert-tests");
 			std::error_code error;
 			const bool owned = !root.empty() && std::filesystem::create_directory(root, error);
 			reporter.check(owned && !error, L"Convert tests create an isolated owned folder");
@@ -3182,14 +3421,18 @@ namespace iw::tests
 
 			using system_fixtures::fixture_path;
 			using Arguments = std::vector<std::wstring>;
-			const auto spelled = [](const std::wstring_view windows) { return fixture_path(windows).wstring(); };
+			const auto spelled = [](const std::wstring_view windows)
+			{
+				return fixture_path(windows).wstring();
+			};
 			const tools::InstalledTool spaced{L"Spaced", fixture_path(L"C:\\Program Files\\App\\run.exe"),
 			                                  L"{exe-path} --open {item-path}"};
 			reporter.check(tools::build_arguments(spaced, fixture_path(L"C:\\my photos\\a b.jpg")) ==
 			                   Arguments{L"--open", spelled(L"C:\\my photos\\a b.jpg")},
 			               L"the template's own program token is dropped and a path with spaces is one argument");
 			const tools::InstalledTool plain{L"Plain", fixture_path(L"C:\\Apps\\run.exe"), L"{exe-path} {item-path}"};
-			reporter.check(tools::build_arguments(plain, fixture_path(L"C:\\a.jpg")) == Arguments{spelled(L"C:\\a.jpg")},
+			reporter.check(tools::build_arguments(plain, fixture_path(L"C:\\a.jpg")) ==
+			                   Arguments{spelled(L"C:\\a.jpg")},
 			               L"an item path is an argument of its own");
 			const tools::InstalledTool alreadyQuoted{L"Quoted", fixture_path(L"C:\\Apps\\run.exe"),
 			                                         L"  \"{exe-path}\" --open \"{item-path}\""};
@@ -3273,13 +3516,10 @@ namespace iw::tests
 			reporter.check(tools::tools_for(installed, L"C:\\photos\\a.jpg").size() == 3,
 			               L"duplicate declarations of the same executable and command are listed once");
 
-			const auto root = std::filesystem::current_path() /
-			                  (L"tools-test-fixture-" +
-			                   std::to_wstring(
-								   std::filesystem::file_time_type::clock::now().time_since_epoch().count()));
+			const auto root = system_fixtures::fixture_folder(L"tools-test-fixture");
 			std::error_code error;
-			const bool created = std::filesystem::create_directory(root, error);
-			reporter.check(created && !error, L"an isolated project-local discovery fixture can be created");
+			const bool created = !root.empty() && std::filesystem::create_directory(root, error);
+			reporter.check(created && !error, L"an isolated discovery fixture can be created");
 			if (created && !error)
 			{
 				struct Cleanup
@@ -3298,9 +3538,9 @@ namespace iw::tests
 					::core::set_log_observer([](const std::string_view line) { observed.emplace_back(line); });
 					diagnostics::write(L"first line\nUnicode \u00e9 \u4e2d\r\n");
 					::core::set_log_observer(nullptr);
-					reporter.check(observed.size() == 2 && observed[0].find("first line") != std::string::npos &&
-					                   observed[1].find("Unicode \xc3\xa9 \xe4\xb8\xad") != std::string::npos &&
-					                   observed[1].find('\r') == std::string::npos,
+					reporter.check(observed.size() == 2 && observed[0].contains("first line") &&
+					                   observed[1].contains("Unicode \xc3\xa9 \xe4\xb8\xad") &&
+					                   !observed[1].contains('\r'),
 					               L"each line of a diagnostic is a UTF-8 line of the run's log");
 				}
 				reporter.section(L"tools discovery and configuration diagnostics");
@@ -3316,8 +3556,9 @@ namespace iw::tests
 				                  {L"missing.exe", L"{exe-path} {item-path}", L"jpg"},
 				                  {L"paint.exe", L"undiscovered.exe {item-path}", L"jpg"}};
 				const auto found = tools::discover(discovery);
-				reporter.check(found.size() == 1 && paths::iequals(found.front().executable.filename().wstring(),
-				                                                   desktop::wide(::platform::executable_file_name("paint"))),
+				reporter.check(found.size() == 1 &&
+				                   paths::iequals(found.front().executable.filename().wstring(),
+				                                  desktop::wide(::platform::executable_file_name("paint"))),
 				               L"discovery includes depth four, ignores depth five, and matches executable base names "
 				               L"without regard to case");
 				reporter.check(tools::discover(discovery, 0).empty(),
@@ -3457,7 +3698,7 @@ namespace iw::tests
 				return;
 			}
 			std::error_code error;
-			const auto root = files::unique_destination(std::filesystem::current_path() / L"iw30-rename-tests");
+			const auto root = system_fixtures::fixture_folder(L"iw30-rename-tests");
 			const bool owned = !root.empty() && std::filesystem::create_directory(root, error);
 			reporter.check(owned && !error, L"Rename tests create an isolated owned folder");
 			if (!owned || error) return;
@@ -4202,7 +4443,7 @@ namespace iw::tests
 			                   work::run_waiting([] { return true; }),
 			               L"a worker exception fails the save without stranding completion or retiring the queue");
 			std::error_code error;
-			const auto root = files::unique_destination(std::filesystem::current_path() / L"iw30-edit-tests");
+			const auto root = system_fixtures::fixture_folder(L"iw30-edit-tests");
 			if (root.empty())
 			{
 				reporter.check(false, L"the edit fixture directory can be reserved");
@@ -4312,11 +4553,13 @@ namespace iw::tests
 						return files::matches_snapshot(source, *beforeChange);
 					}) && files::load_image(source).pixels == image.pixels,
 					               L"a source changed immediately before replacement refuses the encoded edit");
-				TaskEdit editor;
+				const auto editorPane = make_task<TaskEdit>();
+				auto& editor = editorPane->host();
 				EditAccess::prepare(editor, source, image);
 				const auto formats = files::writable_image_formats();
 				const bool webpAvailable = std::ranges::find(formats, files::ImageSaveFormat::webp) != formats.end();
-				TaskEdit optionsEditor;
+				const auto optionsEditorPane = make_task<TaskEdit>();
+				auto& optionsEditor = optionsEditorPane->host();
 				EditAccess::prepare(optionsEditor, source, image);
 				reporter.check(EditAccess::offers_webp(optionsEditor) == webpAvailable,
 				               L"WebP quality and lossless controls appear only when a runtime encoder is available");
@@ -4440,7 +4683,8 @@ namespace iw::tests
 					reporter.check(false, L"the multi-image fixture has a decodable first frame");
 					return;
 				}
-				TaskEdit editor;
+				const auto editorPane = make_task<TaskEdit>();
+				auto& editor = editorPane->host();
 				EditAccess::prepare(editor, path, preview);
 				reporter.check(!EditAccess::write(editor, path, true) && EditAccess::dirty(editor),
 				               L"in-place Save refuses to discard additional pages or frames");
@@ -4523,25 +4767,36 @@ namespace iw::tests
 			const auto& status = host.status_bar();
 			const auto body = host.center_bounds();
 			reporter.check(!title->bounds.is_empty() && title->bounds.top <= 1 && !status->bounds.is_empty() &&
-			                   status->bounds.bottom >= host.root->bounds.height() - 1 && title->bounds.bottom <= body.y &&
-			                   status->bounds.top >= body.bottom(),
+			                   status->bounds.bottom >= host.root->bounds.height() - 1 &&
+			                   title->bounds.bottom <= body.y && status->bounds.top >= body.bottom(),
 			               L"the title bar tops the window and the status bar ends it, the body between them");
 			const auto wide = title->arrangement();
-			const auto has = [](const ::ui::toolbar_ptr& bar, const std::string_view id)
+			const auto* const wideLeading = wide.leading.get();
+			const auto* const wideTrailing = wide.trailing.get();
+			const auto has = [](const ::ui::toolbar* const bar, const std::string_view id)
 			{
 				return bar && std::ranges::any_of(bar->buttons(), [id](const auto& button)
 				{ return command_id(button.command) == id; });
 			};
-			reporter.check(!wide.address.is_empty() && wide.leading && wide.leading->buttons().size() == 4 &&
-			                   wide.trailing && wide.trailing->buttons().size() == 1 && !wide.caption.is_empty(),
-			               L"a wide window shows the history, the address, Open folder and the caption buttons");
-			reporter.check(!has(wide.leading, "folder_tree") && !has(wide.trailing, "folder_tree"),
+			const auto visibleCount = [](const ::ui::toolbar* const bar) -> size_t
+			{
+				if (!bar) return 0;
+				return static_cast<size_t>(
+					std::ranges::count_if(bar->buttons(), [](const auto& button) { return button.visible; }));
+			};
+			reporter.check(!wide.address.is_empty() && wideLeading && visibleCount(wideLeading) == 4 &&
+			                   has(wideLeading, "new_version") && wideTrailing && wideTrailing->buttons().size() == 2 &&
+			                   has(wideTrailing, "favorite") && has(wideTrailing, "open_folder") &&
+			                   !wide.caption.is_empty(),
+			               L"a wide window shows the history, the address, Favorite, Open folder and the caption "
+			               L"buttons, keeping the update lightbulb hidden while up to date");
+			reporter.check(!has(wideLeading, "folder_tree") && !has(wideTrailing, "folder_tree"),
 			               L"the folder tree's button is the side bar's alone, not the title bar's");
 			const auto& captionBar = host.caption_bar();
 			const auto& mainMenuBar = host.main_menu_bar();
 			reporter.check(!wide.menu.is_empty() && wide.menu.left > wide.trailing_bounds.right &&
-			                   wide.menu.right < wide.caption.left && mainMenuBar &&
-			                   has(mainMenuBar, "menu") && !has(captionBar, "menu") &&
+			                   wide.menu.right < wide.caption.left && mainMenuBar && has(mainMenuBar.get(), "menu") &&
+			                   !has(captionBar.get(), "menu") &&
 			                   mainMenuBar->buttons().front().command->icon == icon_index::more &&
 			                   mainMenuBar->buttons().front().command->tooltip_text == "Settings and more" &&
 			                   ::ui::accelerator_text(*mainMenuBar->buttons().front().command).find('F') !=
@@ -4551,10 +4806,19 @@ namespace iw::tests
 			               L"the breadcrumbs fill the address box in place of an edit");
 			host.resize({0, 0, 600, 400});
 			const auto narrow = title->arrangement();
-			reporter.check(narrow.leading && narrow.leading->buttons().size() == 1 && narrow.trailing &&
-			                   narrow.trailing->buttons().size() == 1 && !narrow.address.is_empty() &&
-			                   !narrow.menu.is_empty() && !narrow.caption.is_empty(),
-			               L"a narrow window keeps Back, the address, Open folder and \"...\", giving up the rest");
+			const auto* const narrowLeading = narrow.leading.get();
+			const auto* const narrowTrailing = narrow.trailing.get();
+			reporter.check(
+				narrowLeading && visibleCount(narrowLeading) == 1 && has(narrowLeading, "new_version") &&
+					narrowTrailing && narrowTrailing->buttons().size() == 2 && has(narrowTrailing, "favorite") &&
+					has(narrowTrailing, "open_folder") && !narrow.address.is_empty() && !narrow.menu.is_empty() &&
+					!narrow.caption.is_empty(),
+				L"a narrow window keeps Back, the address, Favorite, Open folder and \"...\", giving up the rest");
+			host.set_update_state(true, "99.0.0.0", 0, false);
+			const auto narrowUpdate = title->arrangement();
+			reporter.check(narrowUpdate.leading && visibleCount(narrowUpdate.leading.get()) == 2,
+			               L"even a narrow window shows the update lightbulb beside Back when a new version exists");
+			host.set_update_state(true, IW30_VERSION, 0, false);
 			host.set_fullscreen(true);
 			reporter.check(!host.bars_shown() && title->bounds.is_empty() && status->bounds.is_empty() &&
 			                   host.center_bounds().y == 0,
@@ -4563,14 +4827,159 @@ namespace iw::tests
 			reporter.check(host.bars_shown() && !title->bounds.is_empty(), L"leaving full screen brings the bars back");
 		}
 
+		void test_updates(Reporter& reporter)
+		{
+			reporter.section(L"Update checks");
+			reporter.check(updates::parse_version("3.0.0.8") == updates::Version{3, 0, 0, 8} &&
+			                   updates::parse_version(" v3.0.10 ") == updates::Version{3, 0, 10, 0} &&
+			                   !updates::parse_version("") && !updates::parse_version("3.0.bad") &&
+			                   !updates::parse_version("1.2.3.4.5"),
+			               L"version parser accepts 1-4 dotted numbers and rejects malformed strings");
+			reporter.check(updates::is_newer_version("3.0.0.10", "3.0.0.9") &&
+			                   updates::is_newer_version("3.1.0.0", "3.0.9.99") &&
+			                   !updates::is_newer_version("3.0.0.8", "3.0.0.8") &&
+			                   !updates::is_newer_version("3.0.0.7", "3.0.0.8") &&
+			                   !updates::is_newer_version("bad", "3.0.0.8"),
+			               L"version comparison orders components numerically and never downgrades");
+
+			const auto daily = updates::build_version_request("3.0.0.8", "Windows 11", true, 0x104811ULL);
+			const auto findParam = [](const ::platform::web_request& req,
+			                          const std::string_view key) -> std::optional<std::string>
+			{
+				for (const auto& [name, value] : req.query)
+					if (name == key) return value;
+				return std::nullopt;
+			};
+			reporter.check(daily.path == "/ver" && findParam(daily, "v") == "3.0.0.8" && findParam(daily, "f") == "1" &&
+			                   findParam(daily, "os") == "Windows 11" && findParam(daily, "s") == "104811" &&
+			                   !findParam(daily, "ft"),
+			               L"daily /ver request carries version, first-run, OS and environment without feature flags");
+
+			const auto manual = updates::build_version_request("3.0.0.8", "Linux");
+			reporter.check(manual.path == "/ver" && findParam(manual, "v") == "3.0.0.8" &&
+			                   findParam(manual, "os") == "Linux" && !findParam(manual, "f") &&
+			                   !findParam(manual, "s") && !findParam(manual, "ft"),
+			               L"manual /ver request carries only version and OS");
+
+			const auto offered = updates::parse_version_response(200,
+			                                                     R"({"current_version":"3.0.0.9","action":"update"})",
+			                                                     "3.0.0.8");
+			const auto current = updates::parse_version_response(200,
+			                                                     R"({"current_version":"3.0.0.8","action":"none"})",
+			                                                     "3.0.0.8");
+			const auto failedStatus = updates::parse_version_response(503, R"({"current_version":"3.0.0.9"})",
+			                                                          "3.0.0.8");
+			const auto failedBody = updates::parse_version_response(200, R"({"current_version":"invalid"})", "3.0.0.8");
+			reporter.check(offered.ok && offered.currentVersion == "3.0.0.9" && offered.updateAvailable && current.ok &&
+			                   !current.updateAvailable && !failedStatus.ok && !failedBody.ok,
+			               L"/ver response parser recognises offers, up-to-date answers and errors");
+
+			MainWindowAccess host;
+			reporter.check(host.create(), L"the update test window is created");
+			const auto lightbulb = host.window->find_command("new_version");
+			reporter.check(lightbulb && lightbulb->command()->icon == icon_index::lightbulb &&
+			                   lightbulb->command()->highlight && !lightbulb->command()->visible,
+			               L"new_version uses the highlighted lightbulb icon and stays hidden while up to date");
+
+			host.set_update_state(true, "99.0.0.0", 0, false);
+			reporter
+				.check(host.new_version_available() && lightbulb->command()->visible &&
+			               lightbulb->command()->tooltip_text.contains("99.0.0.0"),
+			           L"a newer available version shows the lightbulb button with the offered version in its tooltip");
+
+			const int nextWeek = static_cast<int>(::core::utc_now().to_days()) + 7;
+			host.set_update_state(true, "99.0.0.0", nextWeek, false);
+			reporter.check(!host.new_version_available() && !lightbulb->command()->visible,
+			               L"snoozing an update hides the lightbulb until the reminder day");
+
+			host.set_update_state(false, "99.0.0.0", 0, false);
+			reporter.check(!host.new_version_available() && !lightbulb->command()->visible,
+			               L"disabling update checks in options hides the lightbulb button");
+
+			host.save_settings();
+			MainWindowAccess reloaded;
+			reloaded.load_settings();
+			reporter.check(!reloaded.check_for_updates() && reloaded.available_version() == "99.0.0.0" &&
+			                   !reloaded.first_run_ever(),
+			               L"update check preference and version state persist across restarts");
+
+			MainWindowAccess headless(nullptr, MainWindowAccess::Frame::headless);
+			reporter.check(headless.create(), L"headless window created for modal busy dialog test");
+			reporter.check(!updates::run_busy_dialog(headless.window->frame(), icon_index::lightbulb, "Updates",
+			                                         "Checking for updates...", [] {}),
+			               L"busy dialog returns false cleanly when the frame has no native dialog host");
+
+			// Exercise run_busy_dialog's full modal lifecycle (layout, paint, background web queue, completion and
+			// cancellation) against a fake dialog_frame.
+			struct FakeBusyDialog final : ::ui::null_frame
+			{
+				::ui::frame_host& host;
+				bool cancelImmediately{};
+				bool closed{};
+				bool canceled{};
+				bool destroyed{};
+				::ui::test::fake_measure_context measure;
+
+				FakeBusyDialog(::ui::frame_host& h, const bool cancel) : host(h), cancelImmediately(cancel) {}
+				void layout() override { host.on_window_layout(measure, {420, 160}, false); }
+				void position(const core::recti b) override { host.on_window_layout(measure, b.extent(), false); }
+				void close(const bool isCancel) override
+				{
+					canceled = isCancel;
+					closed = true;
+				}
+				void destroy() override { destroyed = true; }
+				::ui::close_result wait_for_close(std::chrono::milliseconds) override
+				{
+					::ui::test::fake_draw_context dc;
+					host.on_window_paint(dc);
+					if (cancelImmediately)
+					{
+						close(true);
+						return ::ui::close_result::cancel;
+					}
+					const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+					while (!closed && std::chrono::steady_clock::now() < deadline)
+						::platform::pump_ui_tasks(std::chrono::milliseconds(5));
+					return closed && !canceled ? ::ui::close_result::ok : ::ui::close_result::cancel;
+				}
+			};
+			struct FakeBusyParent final : ::ui::null_frame
+			{
+				bool cancelNext{};
+				bool enabled{true};
+				void enable(const bool on) override { enabled = on; }
+				::ui::dialog_frame_ptr create_dlg(::ui::frame_host& h) override
+				{
+					return std::make_unique<FakeBusyDialog>(h, cancelNext);
+				}
+			};
+
+			FakeBusyParent parent;
+			auto ran = std::make_shared<std::atomic_bool>(false);
+			const bool completed = updates::run_busy_dialog(parent, icon_index::lightbulb, "Updates",
+			                                                "Checking for updates...", [ran] { ran->store(true); });
+			reporter.check(completed && ran->load(),
+			               L"modal busy dialog runs background work on the web queue and closes cleanly on completion");
+
+			parent.cancelNext = true;
+			auto lateGate = std::make_shared<std::atomic_bool>(false);
+			const bool cancelled = updates::run_busy_dialog(parent, icon_index::download, "Updates",
+			                                                "Please wait while the update is downloaded...",
+			                                                [lateGate] { lateGate->store(true); });
+			reporter.check(!cancelled, L"cancelling the modal busy dialog returns false cleanly");
+		}
+
 		void test_breadcrumbs(Reporter& reporter)
 		{
 			reporter.section(L"Breadcrumbs");
 			using system_fixtures::fixture_path;
 			std::vector<std::filesystem::path> opened;
 			int edits = 0;
-			const auto crumbs = std::make_shared<Breadcrumbs>(Breadcrumbs::Events{
-				[&opened](const std::filesystem::path& path) { opened.push_back(path); }, [&edits] { ++edits; }, {}});
+			const auto crumbs = std::make_unique<Breadcrumbs>(
+				Breadcrumbs::Events{[&opened](const std::filesystem::path& path) { opened.push_back(path); }, [&edits] {
+				++edits;
+			}, {}});
 			const auto folder = fixture_path(L"C:\\test builds\\Flickr");
 			const auto parent = fixture_path(L"C:\\test builds");
 			const auto centre = [](const core::recti bounds)
@@ -4631,7 +5040,7 @@ namespace iw::tests
 			               L"full screen draws its thumbnail strip without the details' headings");
 			if (const auto* strip = fullscreen->find_text(L"Filmstrip"))
 			{
-				const int width = ui::client_rect(host.canvas()).width;
+				const int width = ui::client_rect(host.canvas_pane().frame()).width;
 				canvas.on_pointer_down({.loc = {width - 155, strip->y + 8}});
 				canvas.on_pointer_move({.loc = {width - 63, strip->y + 8}, .captured = true});
 				canvas.on_pointer_up({.loc = {width - 63, strip->y + 8}});
@@ -4719,7 +5128,8 @@ namespace iw::tests
 			                   canvas.groups().size() == 4 && canvas.groups()[1].details &&
 			                   !canvas.groups()[0].details && canvas.groups()[1].header.y == headerY,
 			               L"a group's own button turns that group alone to details, its heading staying put");
-			reporter.check(details->find_text(L"Date modified") != nullptr && row.width == canvas.groups()[1].header.width,
+			reporter.check(details->find_text(L"Date modified") != nullptr &&
+			                   row.width == canvas.groups()[1].header.width,
 			               L"a group of details has column headings and a row for each item across the list");
 			canvas.on_pointer_down({.loc = {toggle.x + toggle.width / 2, toggle.y + toggle.height / 2}});
 			canvas.on_pointer_up({.loc = {toggle.x + toggle.width / 2, toggle.y + toggle.height / 2}});
@@ -4755,11 +5165,10 @@ namespace iw::tests
 			};
 			const auto first = paint();
 			const auto headerY = canvas.groups().empty() ? 0 : canvas.groups().front().header.y;
-			const auto width = host.canvas()->client_extent().cx;
+			const auto width = host.canvas_pane().frame().client_extent().cx;
 			const auto find_map = [width](const RecordingDraw& draw)
 			{
-				return std::ranges::find_if(draw.textures, [width](const auto& entry)
-				{
+				return std::ranges::find_if(draw.textures, [width](const auto& entry) {
 					return entry.bounds.right == width && entry.bounds.width() >= 24 && entry.texture &&
 					       entry.texture->surface;
 				});
@@ -4795,7 +5204,9 @@ namespace iw::tests
 			                          ? rail.top + scroller.logical_to_scrollbar_pos(scroller.sections().front().y)
 			                          : -1;
 			const auto across = [&rail](const core::recti bounds)
-			{ return bounds.left == rail.left && bounds.right == rail.right; };
+			{
+				return bounds.left == rail.left && bounds.right == rail.right;
+			};
 			const auto divider = std::ranges::find_if(first->fills, [&](const auto& fill)
 			{ return across(fill.rect) && fill.rect.height() <= 2 && fill.rect.top == boundary; });
 			const auto heading = std::ranges::find_if(first->fills, [&](const auto& fill)
@@ -4804,19 +5215,17 @@ namespace iw::tests
 				       fill.color.r == 0.0f && fill.color.a < 0.4f;
 			});
 			const auto video = ::ui::icon_to_utf8(icon_index::video);
-			const auto label = heading == first->fills.end()
-			                       ? first->texts.end()
-			                       : std::ranges::find_if(first->texts, [&](const auto& text)
-			{
-				return text.clip == heading->rect && text.text == video;
-			});
+			const auto label = heading == first->fills.end() ? first->texts.end()
+			                                                 : std::ranges::find_if(first->texts, [&](const auto& text)
+			{ return text.clip == heading->rect && text.text == video; });
 			reporter.check(divider != first->fills.end() && label != first->texts.end(),
 			               L"a line across the map divides photos from videos, their symbol on a faint band below it");
 			ImageCanvasAccess::deliver_thumbnail(canvas, 1, 30, 20, 0xFFFF0000u);
 			const auto shown = paint();
 			const auto shownMap = find_map(*shown);
-			reporter.check(shownMap != shown->textures.end() && colours(*shownMap->texture->surface) == before,
-			               L"a thumbnail made leaves the map as it was: it shows where the items lie, not what they show");
+			reporter
+				.check(shownMap != shown->textures.end() && colours(*shownMap->texture->surface) == before,
+			           L"a thumbnail made leaves the map as it was: it shows where the items lie, not what they show");
 			if (shownMap == shown->textures.end()) return;
 			const auto focus_line = [](const RecordingDraw& draw, const core::recti bounds)
 			{
@@ -4848,22 +5257,49 @@ namespace iw::tests
 			theme::apply(choice);
 			const auto text = theme::packed(theme::color_of(theme::Look::light, theme::Role::windowText));
 			const auto litMap = find_map(*lit);
-			const auto window = litMap == lit->textures.end()
-			                        ? lit->fills.end()
-			                        : std::ranges::find_if(lit->fills, [&](const auto& fill)
+			const auto window = litMap == lit->textures.end() ? lit->fills.end()
+			                                                  : std::ranges::find_if(lit->fills, [&](const auto& fill)
 			{
 				return fill.rect.left == litMap->bounds.left && fill.rect.right == litMap->bounds.right &&
 				       fill.rect.height() > 2 && fill.color.a < 0.3f && fill.color == core::color(text, fill.color.a);
 			});
 			reporter.check(window != lit->fills.end(),
 			               L"the window over the part on screen takes the theme chosen since the window was made");
+
+			// Dragging the media/items splitter across the selection stack keeps drag focus, Escape restores it,
+			// and capture loss ends it cleanly without leaving a stuck drag.
+			const auto splitRect = ImageCanvasAccess::splitter_bounds(canvas);
+			const int startPos = canvas.splitter_position();
+			const core::pointi grab{splitRect.x + splitRect.width / 2, splitRect.y + 20};
+			const auto stackRect = ImageCanvasAccess::selection_stack_bounds(canvas);
+			const core::pointi overStack{!stackRect.is_empty() ? stackRect.x + stackRect.width / 2 : grab.x - 160,
+			                             !stackRect.is_empty() ? stackRect.y + stackRect.height / 2 : 300};
+			canvas.on_pointer_down({.loc = grab});
+			canvas.on_pointer_move({.loc = overStack, .captured = true});
+			const int draggedPos = canvas.splitter_position();
+			canvas.on_pointer_up({.loc = overStack});
+			reporter.check(draggedPos < startPos - 40,
+			               L"dragging the canvas splitter across the selection stack does not lose drag focus");
+			// Moving without a button held after release must not keep dragging the splitter.
+			canvas.on_pointer_move({.loc = grab, .captured = false});
+			reporter.check(canvas.splitter_position() == draggedPos, L"releasing the splitter ends the drag cleanly");
+			// Capture loss mid-drag restores the position and releases tracking.
+			const auto splitAfter = ImageCanvasAccess::splitter_bounds(canvas);
+			const core::pointi grab2{splitAfter.x + splitAfter.width / 2, splitAfter.y + 20};
+			canvas.on_pointer_down({.loc = grab2});
+			canvas.on_pointer_move({.loc = {grab2.x + 120, grab2.y}, .captured = true});
+			reporter.check(canvas.splitter_position() > draggedPos + 40,
+			               L"a second splitter drag moves smoothly rightward");
+			canvas.on_event(::ui::capture_lost_event{});
+			reporter.check(canvas.splitter_position() == draggedPos,
+			               L"capture loss mid-drag cancels cleanly and restores the starting splitter position");
 		}
 
 		void test_browse_playback(Reporter& reporter)
 		{
 			using media_fixtures::wait_until;
 			reporter.section(L"Playback in Browse");
-			const auto root = files::unique_temp_folder(L"iw30-browse-playback");
+			const auto root = system_fixtures::fixture_folder(L"iw30-browse-playback");
 			std::error_code error;
 			if (root.empty() || !std::filesystem::create_directory(root, error))
 			{
@@ -4887,8 +5323,7 @@ namespace iw::tests
 			}
 			auto& canvas = host.image_canvas();
 			const auto other = root / L"other";
-			const auto frame = host.canvas();
-			const auto press = [&host](const char32_t key)
+			const auto press = [&host](const ::platform::key key)
 			{
 				host.window->key(key, {});
 			};
@@ -4922,28 +5357,28 @@ namespace iw::tests
 			                   transport->play_command()->icon == icon_index::play &&
 			                   ::ui::accelerator_text(*transport->play_command()) == "Space",
 			               L"the controls show a play button, the time played and the clip's length");
-			press(::platform::keys::SPACE);
+			press(::platform::key::space);
 			const bool playing = wait_until([&] { return player()->status().state == media::PlaybackState::playing; },
 			                                std::chrono::seconds(3));
-			reporter.check(playing && !host.task() && host.canvas() == frame && canvas.focused_index() == 0 &&
-			                   canvas.media_playing(),
+			reporter.check(playing && !host.task() && canvas.focused_index() == 0 && canvas.media_playing(),
 			               L"Space plays it in the canvas without moving the selection");
 			if (!playing) return;
-			press(::platform::keys::SPACE);
+			press(::platform::key::space);
 			reporter.check(wait_until([&] { return player()->status().state == media::PlaybackState::paused; },
 			                          std::chrono::seconds(2)) &&
 			                   transport->play_command()->icon == icon_index::play,
 			               L"Space pauses it, and the button shows play again");
-			press(::platform::keys::F7);
+			press(::platform::key::f7);
 			reporter.check(player()->status().muted && canvas.muted() && transport->state().muted,
 			               L"F7 mutes the player and its controls say so");
-			press(::platform::keys::F7);
+			press(::platform::key::f7);
 			transport->scrubber()->layout(drawn, {0, 0, 400, 24});
 			const auto track = transport->scrubber()->parts().track;
-			transport->scrubber()->on_pointer_down({.loc = {track.left + track.width() / 2, 12}});
+			transport->scrubber()->send_event(::ui::pointer_down_event{{.loc = {track.left + track.width() / 2, 12}}});
 			reporter.check(transport->scrubber()->dragging() && player()->status().scrubbing,
 			               L"pressing the scrubber scrubs to where it was pressed");
-			transport->scrubber()->on_pointer_up({.loc = {track.left + track.width() * 3 / 4, 12}});
+			transport->scrubber()->send_event(
+				::ui::pointer_up_event{{.loc = {track.left + track.width() * 3 / 4, 12}}});
 			reporter.check(!transport->scrubber()->dragging() && wait_until(
 																	 [&]
 			{
@@ -4952,7 +5387,7 @@ namespace iw::tests
 				           media::ticksPerSecond / 20;
 			}, std::chrono::seconds(2)),
 			               L"letting go seeks exactly where the scrub ended");
-			canvas.key_down(::platform::keys::RIGHT, {});
+			canvas.key_down(::platform::key::right, {});
 			reporter.check(!player() && paths::equal(canvas.path(), other) && canvas.focused_index() == 1 &&
 			                   !transport->is_visible(),
 			               L"moving to another item stops and releases playback without closing Browse");
@@ -4970,7 +5405,7 @@ namespace iw::tests
 			using media_fixtures::wait_until;
 			using namespace std::chrono_literals;
 			reporter.section(L"Playback options in Browse");
-			const auto root = files::unique_temp_folder(L"iw30-playback-options");
+			const auto root = system_fixtures::fixture_folder(L"iw30-playback-options");
 			std::error_code error;
 			if (root.empty() || !std::filesystem::create_directory(root, error))
 			{
@@ -5023,7 +5458,7 @@ namespace iw::tests
 				command->refresh();
 				return command->command()->checked;
 			};
-			const auto press = [&host](const char32_t key)
+			const auto press = [&host](const ::platform::key key)
 			{
 				host.window->key(key, {});
 			};
@@ -5045,9 +5480,10 @@ namespace iw::tests
 			};
 
 			std::vector<std::string> lead;
-			for (const auto& control : host.window->bar_controls())
-				if (const auto bar = std::dynamic_pointer_cast<::ui::toolbar>(control))
+			for (auto* const control : host.window->bar_controls())
+				if (control->traits.kind == ::ui::control_kind::toolbar)
 				{
+					const auto* const bar = static_cast<const ::ui::toolbar*>(control);
 					std::vector<std::string> ids;
 					for (const auto& button : bar->buttons()) ids.push_back(command_id(button.command));
 					if (std::ranges::find(ids, "options") != ids.end()) lead = std::move(ids);
@@ -5122,16 +5558,16 @@ namespace iw::tests
 			}, 3s),
 			               L"a forced English subtitle file shows by itself, as Diffractor shows one");
 
-			press(::platform::keys::SPACE);
+			press(::platform::key::space);
 			reporter.check(ticked([&] { return state() == media::PlaybackState::playing; }, 2s) &&
 			                   checked("playback_auto_play"),
 			               L"playing is remembered as Autoplay, as Diffractor remembers it");
 			reporter.check(ticked([&]
 			{ return state() == media::PlaybackState::paused && position() == 0 && canvas.focused_index() == 1; }, 4s),
 			               L"a clip that ends with nothing to follow it rests at its start, paused");
-			press(::platform::keys::SPACE);
+			press(::platform::key::space);
 			const bool replaying = ticked([&] { return state() == media::PlaybackState::playing; }, 2s);
-			press(::platform::keys::SPACE);
+			press(::platform::key::space);
 			reporter.check(replaying && ticked([&] { return state() == media::PlaybackState::paused; }, 2s) &&
 			                   !checked("playback_auto_play"),
 			               L"and pausing turns Autoplay off");
@@ -5153,7 +5589,7 @@ namespace iw::tests
 			{ return state() == media::PlaybackState::paused && position() == 0 && canvas.focused_index() == 1; }, 4s),
 			               L"after the last, without Repeat, the clips stop");
 			run("playback_repeat_all");
-			press(::platform::keys::SPACE);
+			press(::platform::key::space);
 			reporter.check(ticked(
 							   [&]
 			{
@@ -5184,54 +5620,45 @@ namespace iw::tests
 		void test_edit_panel(Reporter& reporter)
 		{
 			reporter.section(L"Photo editor controls");
-			auto task = std::make_shared<TaskEdit>();
+			const auto taskPane = make_task<TaskEdit>();
+			auto& task = taskPane->host();
 			files::DecodedImage pixels;
 			pixels.width = pixels.originalWidth = 160;
 			pixels.height = pixels.originalHeight = 120;
 			pixels.pixels.assign(160 * 120, 0xff904062);
-			EditAccess::prepare(*task, L"edit-controls.png", pixels);
-			const auto frame = std::make_shared<RecordingFrame>();
-			struct Cleanup
-			{
-				std::shared_ptr<RecordingFrame> root;
-				~Cleanup() { root->release_tree(); }
-			} cleanup{frame};
-			const bool created = task->create(frame, {});
-			const auto pane = recorded(task->frame());
-			reporter.check(created && pane, L"Edit makes its pane in the window");
-			if (!pane) return;
-			pane->window_bounds({0, 0, 1000, 700}, true);
+			EditAccess::prepare(task, L"edit-controls.png", pixels);
+			task.attach({});
+			place_pane(*taskPane, {0, 0, 1000, 700});
 			RecordingDraw draw;
-			task->frame()->focus();
-			task->on_window_paint(draw);
-			auto& panel = EditAccess::panel(*task);
+			task.on_window_paint(draw);
+			auto& panel = EditAccess::panel(task);
 			const auto value = std::ranges::find(panel.controls(), L"Darks", &ui::Control::label);
 			const auto chart = std::ranges::find(panel.controls(), ui::ControlKind::custom, &ui::Control::kind);
 			if (value == panel.controls().end() || chart == panel.controls().end())
 			{
 				reporter.check(false, L"tools show an editable tone value and a histogram");
-				task->dispose();
+				task.dispose();
 				return;
 			}
 			reporter.check(value->hit.y == value->bounds.y && value->hit.right() < value->valueHit.x,
 			               L"wide tools lay the adjustment label, slider and numeric value on one line");
 			const auto nearDarks = app::pointi{chart->bounds.x + chart->bounds.width / 4, chart->bounds.y + 10};
 			panel.mouse_down(nearDarks);
-			reporter.check(EditAccess::darks(*task) > 0 && value->value == EditAccess::darks(*task),
+			reporter.check(EditAccess::darks(task) > 0 && value->value == EditAccess::darks(task),
 			               L"dragging a histogram handle updates the matching adjustment and draft together");
 			panel.cancel_drag();
-			reporter.check(EditAccess::darks(*task) == 0 && value->value == 0,
+			reporter.check(EditAccess::darks(task) == 0 && value->value == 0,
 			               L"cancelling the histogram gesture restores both the tone and its control");
-			const auto handle = EditAccess::comparison_handle(*task).center();
-			task->on_pointer_down({.loc = handle});
-			reporter.check(EditAccess::is_comparing(*task), L"holding the on-photo compare handle shows the split");
-			task->on_pointer_up({.loc = handle});
-			reporter.check(!EditAccess::is_comparing(*task), L"releasing the handle restores the crop workspace");
-			pane->window_bounds({0, 0, 370, 640}, true);
-			task->on_window_paint(draw);
+			const auto handle = EditAccess::comparison_handle(task).center();
+			task.on_pointer_down({.loc = handle});
+			reporter.check(EditAccess::is_comparing(task), L"holding the on-photo compare handle shows the split");
+			task.on_pointer_up({.loc = handle});
+			reporter.check(!EditAccess::is_comparing(task), L"releasing the handle restores the crop workspace");
+			place_pane(*taskPane, {0, 0, 370, 640});
+			task.on_window_paint(draw);
 			reporter.check(value->hit.y > value->bounds.y && value->value == 0,
 			               L"narrow tools stack the slider without changing its value");
-			task->dispose();
+			task.dispose();
 		}
 
 		// The task panels as Diffractor lays its out: the card they open with, the collision choice as radio
@@ -5239,14 +5666,14 @@ namespace iw::tests
 		void test_task_panels(Reporter& reporter)
 		{
 			reporter.section(L"Task panels as Diffractor's");
-			std::vector<std::function<void()>> background, uiQueue;
+			std::vector<core::move_only_function<void()>> background, uiQueue;
 			::platform::executor executor;
-			executor.background = [&background](std::function<void()> work)
+			executor.background = [&background](core::move_only_function<void()> work)
 			{
 				background.push_back(std::move(work));
 				return true;
 			};
-			executor.foreground = [&uiQueue](std::function<void()> work)
+			executor.foreground = [&uiQueue](core::move_only_function<void()> work)
 			{
 				uiQueue.push_back(std::move(work));
 				return true;
@@ -5263,38 +5690,36 @@ namespace iw::tests
 						}
 			};
 			std::error_code error;
-			const auto root = files::unique_temp_folder(L"iw30-task-panels");
+			const auto root = system_fixtures::fixture_folder(L"iw30-task-panels");
 			std::filesystem::remove_all(root, error);
 			std::filesystem::create_directories(root, error);
 			for (const auto* name : {L"a.txt", L"b.txt", L"file-001.txt"})
 				std::ofstream(root / name, std::ios::binary) << "content";
-			const auto parent = std::make_shared<RecordingFrame>();
 			struct Cleanup
 			{
-				std::shared_ptr<RecordingFrame> frame;
 				std::filesystem::path root;
 				~Cleanup()
 				{
-					frame->release_tree();
 					std::error_code ignored;
 					std::filesystem::remove_all(root, ignored);
 				}
-			} cleanup{parent, root};
+			} cleanup{root};
 			const auto named = [](const ui::ControlPanel& panel, const std::wstring_view label)
 			{
 				const auto found = std::ranges::find(panel.controls(), label, &ui::Control::label);
 				return found == panel.controls().end() ? nullptr : &*found;
 			};
 
-			const auto rename = std::make_shared<TaskRename>(executor);
-			rename->set_targets({root / L"a.txt", root / L"b.txt"});
-			const bool created = rename->create(parent, {});
-			if (const auto pane = recorded(rename->frame())) pane->window_bounds({0, 0, 1000, 700}, true);
-			rename->initialize();
+			const auto renamePane = make_task<TaskRename>(executor);
+			auto& rename = renamePane->host();
+			rename.set_targets({root / L"a.txt", root / L"b.txt"});
+			rename.attach({});
+			place_pane(*renamePane, {0, 0, 1000, 700});
+			rename.initialize();
 			drain();
-			const auto& panel = rename->panel();
+			const auto& panel = rename.panel();
 			const auto& controls = panel.controls();
-			const bool opens = created && controls.size() > 4 && controls[0].kind == ui::ControlKind::card &&
+			const bool opens = controls.size() > 4 && controls[0].kind == ui::ControlKind::card &&
 			                   controls[0].label == L"Rename files" && controls[0].icon == icon_index::rename &&
 			                   !controls[0].text.empty() && controls[1].kind == ui::ControlKind::custom &&
 			                   controls[2].label == L"2 items will be copied with new names." &&
@@ -5303,7 +5728,7 @@ namespace iw::tests
 			               L"a task's panel opens with its card, the selection's thumbnails, what will happen to "
 			               L"it and a divider");
 			RecordingDraw draw;
-			rename->on_window_paint(draw);
+			rename.on_window_paint(draw);
 			const auto* cardTitle = draw.find_text(L"Rename files");
 			reporter.check(cardTitle && cardTitle->font == render::font_face::title,
 			               L"the card names the task in the title font");
@@ -5320,13 +5745,13 @@ namespace iw::tests
 			                                   L"buttons, Auto-rename chosen, and never Replace");
 			const auto row_of = [&rename](const std::wstring_view source) -> const tasks::TaskRow*
 			{
-				const auto& rows = rename->plan().rows;
+				const auto& rows = rename.plan().rows;
 				const auto found = std::ranges::find_if(rows, [source](const tasks::TaskRow& row)
 				{ return row.source.filename() == source; });
 				return found == rows.end() ? nullptr : &*found;
 			};
 			const auto* taken = row_of(L"a.txt");
-			reporter.check(rename->plan().can_run() && taken && taken->state == tasks::RowState::ready &&
+			reporter.check(rename.plan().can_run() && taken && taken->state == tasks::RowState::ready &&
 			                   taken->destination.filename() == L"file-001 (2).txt",
 			               L"Auto-rename gives a copy whose name is taken a free one");
 			const auto* fresh = draw.find_text(L"file-002.txt");
@@ -5335,37 +5760,38 @@ namespace iw::tests
 			{ return entry.text == arrow && entry.font == render::font_face::icons; });
 			reporter.check(fresh && fresh->color == theme::to_color(ui::accent_text()) && arrowed,
 			               L"the review shows each new name in the accent, after an arrow");
-			const bool skipped = rename->set_control(L"Skip", L"true");
+			const bool skipped = rename.set_control(L"Skip", L"true");
 			drain();
 			taken = row_of(L"a.txt");
-			reporter.check(skipped && taken && taken->state == tasks::RowState::skipped && rename->plan().can_run() &&
-			                   rename->status_line().starts_with(L"2 items will be copied with new names.") &&
-			                   rename->status_line().find(L"1 item will be skipped because the destination exists.") !=
+			reporter.check(skipped && taken && taken->state == tasks::RowState::skipped && rename.plan().can_run() &&
+			                   rename.status_line().starts_with(L"2 items will be copied with new names.") &&
+			                   rename.status_line().find(L"1 item will be skipped because the destination exists.") !=
 			                       std::wstring::npos,
 			               L"choosing Skip analyses again, skips the taken name and says so on the status bar");
-			rename->set_control(L"Block run", L"true");
+			rename.set_control(L"Block run", L"true");
 			drain();
 			taken = row_of(L"a.txt");
-			reporter.check(taken && taken->state == tasks::RowState::blocked && !rename->plan().can_run() &&
+			reporter.check(taken && taken->state == tasks::RowState::blocked && !rename.plan().can_run() &&
 			                   named(panel, L"Block run")->checked && !named(panel, L"Skip")->checked,
 			               L"choosing Block run blocks the run while a name is taken");
-			const auto commands = rename->commands();
+			const auto commands = rename.commands();
 			reporter.check(commands.size() == 3 && commands.front()->command()->icon == icon_index::refresh &&
 			                   commands.back()->command()->icon == icon_index::play &&
 			                   commands.back()->command()->text == "Create copies" &&
 			                   !commands.back()->command()->highlight,
 			               L"the status bar ends with Refresh, then the run command named for the copies it makes");
-			rename->dispose();
+			rename.dispose();
 
-			const auto convert = std::make_shared<TaskConvert>(executor);
-			convert->set_targets({root / L"photo.jpg"});
-			convert->create(parent, {});
-			const auto* convertCard = convert->panel().controls().empty() ? nullptr : &convert->panel().controls()[0];
+			const auto convertPane = make_task<TaskConvert>(executor);
+			auto& convert = convertPane->host();
+			convert.set_targets({root / L"photo.jpg"});
+			convert.attach({});
+			const auto* convertCard = convert.panel().controls().empty() ? nullptr : &convert.panel().controls()[0];
 			reporter.check(convertCard && convertCard->kind == ui::ControlKind::card &&
 			                   convertCard->label == L"Convert" &&
-			                   named(convert->panel(), L"photo.jpg will be converted and copied to a folder."),
+			                   named(convert.panel(), L"photo.jpg will be converted and copied to a folder."),
 			               L"Convert's card and a single item's summary name what it does to that item");
-			convert->dispose();
+			convert.dispose();
 
 			reporter.section(L"Edit's tools and filmstrip");
 			files::DecodedImage picture;
@@ -5376,14 +5802,16 @@ namespace iw::tests
 			const auto second = root / L"second.png";
 			const bool saved = files::save_image(picture, first, files::ImageSaveFormat::png) &&
 			                   files::save_image(picture, second, files::ImageSaveFormat::png);
-			const auto edit = std::make_shared<TaskEdit>();
-			edit->set_targets({first, second});
-			edit->set_photo(first);
-			const bool editing = saved && edit->create(parent, {});
-			if (const auto pane = recorded(edit->frame())) pane->window_bounds({0, 0, 1000, 700}, true);
+			const auto editPane = make_task<TaskEdit>();
+			auto& edit = editPane->host();
+			edit.set_targets({first, second});
+			edit.set_photo(first);
+			edit.attach({});
+			const bool editing = saved;
+			place_pane(*editPane, {0, 0, 1000, 700});
 			RecordingDraw tools;
-			edit->on_window_paint(tools);
-			const auto& editPanel = edit->panel();
+			edit.on_window_paint(tools);
+			const auto& editPanel = edit.panel();
 			const auto* straighten = named(editPanel, L"Straighten");
 			const auto* colour = named(editPanel, L"Colour");
 			const auto* straightenTitle = tools.find_text(L"Straighten");
@@ -5416,7 +5844,7 @@ namespace iw::tests
 			const auto placeholders = [&edit, &placeholders_in]
 			{
 				RecordingDraw strip;
-				edit->on_window_paint(strip);
+				edit.on_window_paint(strip);
 				return placeholders_in(strip);
 			};
 			reporter.check(tools.find_text(L"first.png") && tools.find_text(L"second.png") &&
@@ -5425,7 +5853,7 @@ namespace iw::tests
 			reporter.check(media_fixtures::wait_until([&placeholders] { return placeholders() == 0; },
 			                                          std::chrono::seconds(5)),
 			               L"the filmstrip shows each photo's own picture once it is decoded");
-			edit->dispose();
+			edit.dispose();
 		}
 
 		void test_path_shortening(Reporter& reporter)
@@ -5436,8 +5864,7 @@ namespace iw::tests
 				return RecordingDraw::width(text);
 			};
 			const std::wstring longPath = L"C:\\Users\\zac\\Pictures\\Holiday\\IMG_0001.jpg";
-			reporter.check(ui::path_ellipsis(longPath, 420, measure) == longPath,
-			               L"a path that fits is drawn whole");
+			reporter.check(ui::path_ellipsis(longPath, 420, measure) == longPath, L"a path that fits is drawn whole");
 			reporter.check(ui::path_ellipsis(longPath, 300, measure) == L"C:\\Users\\zac\\P...\\IMG_0001.jpg",
 			               L"a long path loses the end of its folders rather than its file name");
 			constexpr std::wstring_view kept = L"...\\IMG_0001.jpg";
@@ -5496,19 +5923,19 @@ namespace iw::tests
 			}
 
 			reporter.section(L"Convert review keeps file names visible");
-			std::vector<std::function<void()>> background, uiQueue;
+			std::vector<core::move_only_function<void()>> background, uiQueue;
 			::platform::executor executor;
-			executor.background = [&background](std::function<void()> work)
+			executor.background = [&background](core::move_only_function<void()> work)
 			{
 				background.push_back(std::move(work));
 				return true;
 			};
-			executor.foreground = [&uiQueue](std::function<void()> work)
+			executor.foreground = [&uiQueue](core::move_only_function<void()> work)
 			{
 				uiQueue.push_back(std::move(work));
 				return true;
 			};
-			const auto drain = [](std::vector<std::function<void()>>& queue)
+			const auto drain = [](std::vector<core::move_only_function<void()>>& queue)
 			{
 				while (!queue.empty())
 				{
@@ -5523,22 +5950,17 @@ namespace iw::tests
 			                    L"a folder whose name is far too long for the Source column";
 			const std::vector<std::filesystem::path> sources{folder / L"first photo.jpg", folder / L"second photo.jpg"};
 			const auto destination = folder.parent_path() / L"a destination folder far too long for its column";
-			const auto parent = std::make_shared<RecordingFrame>();
-			struct Cleanup
-			{
-				std::shared_ptr<RecordingFrame> root;
-				~Cleanup() { root->release_tree(); }
-			} cleanup{parent};
-			const auto view = std::make_shared<TaskConvert>(executor);
-			view->set_targets(sources);
-			view->set_initial_destination(destination);
-			reporter.check(view->create(parent, {}), L"Convert creates its task surface on a recording frame");
-			if (const auto pane = recorded(view->frame())) pane->window_bounds({0, 0, 1000, 700}, true);
-			view->initialize();
+			const auto viewPane = make_task<TaskConvert>(executor);
+			auto& view = viewPane->host();
+			view.set_targets(sources);
+			view.set_initial_destination(destination);
+			view.attach({});
+			place_pane(*viewPane, {0, 0, 1000, 700});
+			view.initialize();
 			drain(background);
 			drain(uiQueue);
-			const auto& rows = view->plan().rows;
-			reporter.check(!view->busy() && rows.size() == sources.size(),
+			const auto& rows = view.plan().rows;
+			reporter.check(!view.busy() && rows.size() == sources.size(),
 			               L"the review lists one row for each selected photo");
 			// A cell's text cut at its end: what it starts with, and "...".
 			const auto ends_shortened = [](const RecordingDraw& drawn, const std::wstring& value)
@@ -5551,7 +5973,7 @@ namespace iw::tests
 				});
 			};
 			RecordingDraw draw;
-			view->on_window_paint(draw);
+			view.on_window_paint(draw);
 			bool namesShown = !rows.empty();
 			bool changesEnd = !rows.empty();
 			for (const auto& row : rows)
@@ -5598,7 +6020,7 @@ namespace iw::tests
 				++(back ? backwards : forwards);
 			};
 			// With no window to draw in, the field is driven as a frame drives it.
-			auto input = std::make_shared<ui::TextField>(std::move(options));
+			auto input = std::make_unique<ui::TextField>(1, std::move(options));
 			const auto edit = input->control();
 			reporter.check(edit && input->text() == L"photo", L"a text field starts with the text it is given");
 			if (!edit) return;
@@ -5607,30 +6029,32 @@ namespace iw::tests
 			               L"text the owner sets is its own, not a change to report");
 
 			TestControlHost host;
-			host.tree->elements.push_back(edit);
-			const auto manager = std::make_shared<::ui::input_manager>(&host);
+			host.tree.elements.push_back(edit);
+			const auto manager = std::make_unique<::ui::input_manager>(host);
 			edit->layout(host.measureContext, {0, 0, 200, 24});
 			manager->layout();
 			manager->keyboard_focus(true);
 			input->set_focus();
 			reporter.check(input->has_focus() && manager->is_typing(), L"a text field takes the keyboard for typing");
-			manager->key_down(::platform::keys::END, {});
+			manager->key_down(::platform::key::end, {});
 			manager->text_input("s");
-			manager->key_down(::platform::keys::BACK, {});
+			manager->key_down(::platform::key::backspace, {});
 			reporter.check(changes == std::vector<std::wstring>{L"names", L"name"} && input->text() == L"name",
 			               L"typing and Backspace report each change");
-			manager->key_down(::platform::keys::RETURN, {});
-			manager->key_down(::platform::keys::ESCAPE, {});
-			manager->key_down(::platform::keys::TAB, {});
-			manager->key_down(::platform::keys::TAB, {.shift = true});
+			manager->key_down(::platform::key::enter, {});
+			manager->key_down(::platform::key::escape, {});
+			manager->key_down(::platform::key::tab, {});
+			manager->key_down(::platform::key::tab, {.shift = true});
 			reporter.check(accepted == 1 && escaped == 1 && forwards == 1 && backwards == 1 && input->has_focus(),
 			               L"Return, Escape, Tab and Shift-Tab go to the field's owner, which keeps the keyboard");
 			input->show(false);
 			reporter.check(!input->has_focus(), L"a hidden text field lets go of the keyboard");
 
+			host.tree.elements.clear();
 			input.reset();
-			manager->focus(edit);
-			manager->key_down(::platform::keys::RETURN, {});
+			reporter.check(manager->focused() == nullptr,
+			               L"destroying a text field clears focus and unregisters its control");
+			manager->key_down(::platform::key::enter, {});
 			manager->text_input("x");
 			reporter.check(accepted == 1 && changes.size() == 2,
 			               L"a text field's callbacks cannot reach its owner once it has gone");
@@ -5742,19 +6166,19 @@ namespace iw::tests
 			panel.set_enabled(2, false);
 			reporter.check(panel.focus_next() && panel.focused_id() == 3, L"Tab focus skips disabled controls");
 			ui::KeyInput key;
-			key.key = ::platform::keys::HOME;
+			key.key = ::platform::key::home;
 			panel.key(key);
-			key.key = ::platform::keys::RIGHT;
+			key.key = ::platform::key::right;
 			panel.key(key);
 			reporter.check(panel.find(3)->value == 1,
 			               L"a focused slider supports Home and precise arrow-key adjustment");
-			key.key = ::platform::keys::END;
+			key.key = ::platform::key::end;
 			panel.key(key);
-			key.key = ::platform::keys::RIGHT;
+			key.key = ::platform::key::right;
 			reporter.check(panel.key(key) && panel.find(3)->value == 100,
 			               L"a slider consumes arrow keys at its bound instead of scrolling the review");
 			panel.focus(1);
-			key.key = ::platform::keys::SPACE;
+			key.key = ::platform::key::space;
 			changes = 0;
 			panel.key(key);
 			reporter.check(changes == 0, L"Space on the selected radio does not spuriously reanalyze");
@@ -5763,7 +6187,7 @@ namespace iw::tests
 			panel.key(key);
 			reporter.check(panel.find(2)->checked && !panel.find(1)->checked && changes == 1,
 			               L"keyboard activation selects a radio exclusively and notifies once");
-			key.key = ::platform::keys::LEFT;
+			key.key = ::platform::key::left;
 			panel.key(key);
 			reporter.check(panel.focused_id() == 1 && panel.find(1)->checked && !panel.find(2)->checked &&
 			                   panel.find(4)->checked,
@@ -5776,10 +6200,10 @@ namespace iw::tests
 			choice.changed = counted;
 			panel.add(std::move(choice));
 			panel.focus(5);
-			key.key = ::platform::keys::END;
+			key.key = ::platform::key::end;
 			panel.key(key);
 			reporter.check(panel.find(5)->value == 2, L"choices can be selected without opening a mouse popup");
-			key.key = ::platform::keys::UP;
+			key.key = ::platform::key::up;
 			panel.key(key);
 			reporter.check(panel.find(5)->value == 1, L"Up selects the preceding choice in display order");
 			reporter.check(!panel.focus_next() && panel.focused_id() == 0,
@@ -5833,7 +6257,8 @@ namespace iw::tests
 		reporter.section(L"Embedded help pages are written out for the browser");
 		const auto page = help::prepare_pages();
 		std::error_code error;
-		reporter.check(!page.empty() && page.filename() == "iw30.html" && std::filesystem::is_regular_file(page, error) &&
+		reporter.check(!page.empty() && page.filename() == "iw30.html" &&
+		                   std::filesystem::is_regular_file(page, error) &&
 		                   std::filesystem::is_directory(page.parent_path() / "images", error),
 		               L"the executable carries the help pages and writes them out, with their pictures");
 		if (page.empty()) return;
@@ -5850,15 +6275,53 @@ namespace iw::tests
 		reporter.check(!temporary, L"preparing help leaves no temporary files behind");
 	}
 
-	int run_all(const bool skipClipboard)
+	void test_temp_base_scope(Reporter& reporter)
 	{
-		Reporter reporter;
-		emit(L"ImageWalker 3.0 self-tests\n");
+		const auto previous = system_fixtures::TempBaseScope::active_base();
+		const auto alternate = system_fixtures::fixture_folder(L"iw30-temp-base");
+		std::error_code error;
+		const bool created = !alternate.empty() && std::filesystem::create_directory(alternate, error);
+		reporter.check(created && !error, L"TempBaseScope test reserves a scratch base folder");
+		if (!created || error) return;
+		struct Cleanup
+		{
+			std::filesystem::path path;
+			~Cleanup()
+			{
+				std::error_code ignored;
+				std::filesystem::remove_all(path, ignored);
+			}
+		} cleanup{alternate};
+
+		const auto alternateFolder = desktop::folder_path(alternate);
+		const auto scopedMatches = [&]
+		{
+			const system_fixtures::TempBaseScope scopedBase(alternateFolder);
+			::platform::test::temp_files scoped;
+			const auto parent = ::platform::to_stream_path(scoped.folder()).parent_path();
+			const bool redirected = system_fixtures::TempBaseScope::active_base() == alternateFolder &&
+			                        paths::equal(parent, alternate);
+			return redirected;
+		}();
+		reporter.check(scopedMatches, L"TempBaseScope redirects temp_files inside its scope");
+		reporter.check(system_fixtures::TempBaseScope::active_base() == previous,
+		               L"TempBaseScope restores the tracked base on scope exit");
+
+		::platform::test::temp_files restored;
+		const auto expectedBase = ::platform::to_stream_path(previous.is_empty() ? ::platform::temp_folder()
+		                                                                         : previous);
+		reporter.check(paths::equal(::platform::to_stream_path(restored.folder()).parent_path(), expectedBase),
+		               L"temp_files uses the restored previous base after TempBaseScope exits");
+	}
+
+	// The suite, with its settings and undo storage held in scopes that close before run_all removes the run's folder.
+	void run_suite(Reporter& reporter, const bool skipClipboard)
+	{
 		// Nothing the tests change reaches the settings beside the executable: theirs are kept in a folder of their
 		// own, removed once they have run.
-		const auto settingsFolder = files::unique_temp_folder(L"iw30-suite-settings");
+		const auto settingsFolder = system_fixtures::fixture_folder(L"iw30-suite-settings");
 		reporter.check(!settingsFolder.empty(), L"the test suite keeps its settings in a folder of its own");
-		if (settingsFolder.empty()) return reporter.failures();
+		if (settingsFolder.empty()) return;
 		struct SettingsScope
 		{
 			std::filesystem::path folder;
@@ -5872,11 +6335,11 @@ namespace iw::tests
 		::platform::use_settings_folder(desktop::folder_path(settingsFolder));
 		if (skipClipboard) emit(L"[ SKIP ] clipboard preferred file operation (manual validation requested)\n");
 
-		const auto root = files::unique_destination(std::filesystem::current_path() / L"iw30-suite-history");
+		const auto root = system_fixtures::fixture_folder(L"iw30-suite-history");
 		std::error_code error;
 		const bool created = !root.empty() && std::filesystem::create_directory(root, error);
 		reporter.check(created && !error, L"the test suite reserves its own undo storage");
-		if (!created || error) return reporter.failures();
+		if (!created || error) return;
 		{
 			struct Cleanup
 			{
@@ -5912,6 +6375,7 @@ namespace iw::tests
 			test_places(reporter);
 			test_display_model(reporter);
 			test_window_bars(reporter);
+			test_updates(reporter);
 			test_breadcrumbs(reporter);
 			test_item_count(reporter);
 			test_supported_images(reporter);
@@ -5925,6 +6389,7 @@ namespace iw::tests
 			test_flex_layout(reporter);
 			test_vertical_scroll(reporter);
 			test_zoom_model(reporter);
+			test_other_screen(reporter);
 			test_loading_model(reporter);
 			test_image_resampler(reporter);
 			test_pixel_blending(reporter);
@@ -5964,7 +6429,26 @@ namespace iw::tests
 			test_playback_options(reporter);
 			test_edit_panel(reporter);
 			test_task_panels(reporter);
+			test_temp_base_scope(reporter);
 			test_undo(reporter);
+		}
+	}
+
+	int run_all(const bool skipClipboard)
+	{
+		Reporter reporter;
+		emit(L"ImageWalker 3.0 self-tests\n");
+		// The run's folder is made beside the executable, where ctest runs the suite and its Undo tests have always
+		// renamed whole folders; the temp folder only where that cannot be written.
+		const auto beside = ::platform::known_path(::platform::known_folder::running_app_folder);
+		std::optional<system_fixtures::TempBaseScope> tempBase;
+		if (::platform::is_writable(beside)) tempBase.emplace(beside);
+		run_suite(reporter, skipClipboard);
+		// Every fixture is made in the run's own folder, removed here whether or not its test removed it.
+		for (const auto& failure : system_fixtures::run_files.delete_temps())
+		{
+			const auto message = L"the run's own folder is removed: " + desktop::wide(failure);
+			reporter.check(false, message.c_str());
 		}
 
 		emit(std::format(L"[ DONE ] {} checks, {} failure(s)\n", reporter.total(), reporter.failures()));

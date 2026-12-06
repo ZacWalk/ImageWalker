@@ -53,13 +53,12 @@ namespace iw
 			std::function<double()> volume;
 		};
 
-		explicit RetroView(Events events);
+		// Its pictures are presented in frame - the canvas's pane, which outlives it.
+		RetroView(::ui::frame& frame, Events events);
 		~RetroView();
 		RetroView(const RetroView&) = delete;
 		RetroView& operator=(const RetroView&) = delete;
 
-		// The canvas's pane, which the machine's pictures are presented in.
-		void attach(const ::ui::frame_ptr& frame);
 		// What the canvas shows now, of the kind the items list gives it; nothing for a photo, a video or a folder.
 		void show(const std::filesystem::path& path, files::ItemKind kind);
 		void clear();
@@ -73,7 +72,7 @@ namespace iw
 		// Where it is drawn, in the pane's client pixels, laid out again only where that changes.
 		void layout(render::measure_context& mc, app::recti bounds);
 		void render(render::draw_context& dc) const;
-		void visit(const std::function<void(const ::ui::element_ptr&, core::pointi)>& visit) const;
+		void visit(core::function_ref<void(::ui::element&, core::pointi)> visit) const;
 
 		// Where the tune shown is, in seconds, and whether it plays: what the monitors show.
 		void playback(double seconds, bool playing);
@@ -83,11 +82,11 @@ namespace iw
 
 		bool machine_running() const;
 		// A key for the running machine, ahead of the window's own: false where none runs or it is not the C64's.
-		bool machine_key(char32_t key, ::platform::key_state keys);
+		bool machine_key(::platform::key key, ::platform::key_state keys);
 		// Escape and Back: the machine is switched off and its listing shows again.
 		bool stop_machine();
 		// Copying from a document that has the keyboard takes its text, not the files.
-		bool claims_key(char32_t key, ::platform::key_state keys) const;
+		bool claims_key(::platform::key key, ::platform::key_state keys) const;
 
 		// Starts the machine on a row of the listing, as clicking it does.
 		void start_machine(size_t row);
@@ -95,12 +94,17 @@ namespace iw
 		// Plays another of a SID file's tunes, 1-based, as its chip in the panel does.
 		void choose_song(int song);
 
+		// Builds Diffractor's Sample & Instrument bank panel (sortable table with note counts, note range
+		// and channel counts) for the active tracker module; null until loaded or for non-tracker items.
+		static ::ui::element_ptr make_tracker_bank_panel(const std::filesystem::path& path);
+
 	private:
 		// What a Commodore 64 file or another file was read as, on a worker: a listing, or the head as text or bytes.
 		struct Loaded
 		{
 			lib64::media_listing listing;
 			bool disk{};
+			bool cartridge{};
 			bool listed{};
 			std::optional<std::string> text;
 			std::vector<std::uint8_t> bytes;
@@ -113,19 +117,20 @@ namespace iw
 		double position() const;
 
 		Events events_;
-		::ui::frame_ptr frame_;
+		// The canvas's pane, which owns the view and so outlives it: where the machine's pictures are presented.
+		::ui::frame& frame_;
 		std::filesystem::path path_;
 		retro::Preview preview_{retro::Preview::none};
 		std::uint64_t generation_{};
 		std::shared_ptr<const Loaded> content_;
 		::ui::element_ptr root_;
-		std::shared_ptr<class ListingControl> listing_;
-		std::shared_ptr<class SidPanel> sid_;
-		std::shared_ptr<class TrackerPanel> tracker_;
-		::ui::control_ptr document_;
-		std::shared_ptr<class MachineLayout> machineView_;
-		::ui::button_ptr portButton_;
-		std::shared_ptr<::ui::text_element> failedText_;
+		class ListingControl* listing_ = nullptr;
+		class SidPanel* sid_ = nullptr;
+		class TrackerPanel* tracker_ = nullptr;
+		::ui::control* document_ = nullptr;
+		class MachineLayout* machineView_ = nullptr;
+		::ui::button* portButton_ = nullptr;
+		::ui::text_element* failedText_ = nullptr;
 		app::recti bounds_;
 		bool laidOut_{};
 
@@ -138,7 +143,8 @@ namespace iw
 		bool playing_{};
 		std::chrono::steady_clock::time_point positionAt_{};
 
-		// Expires with the view, so work it queued can tell it has gone.
-		std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+		// What the view's workers, its machine and its buttons call back through: nothing once the view has gone.
+		// Declared last, so it goes first.
+		::platform::ui_scope scope_;
 	};
 }

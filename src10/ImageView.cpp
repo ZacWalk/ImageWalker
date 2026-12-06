@@ -69,7 +69,7 @@ namespace
 
 		ddc.Draw(r, 0x40000000);
 		ddc.SetTextColor(RGB(255, 255, 255));
-		ddc.DrawText(str, -1, r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		ddc.DrawText(str, -1, r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 	}
 
 	iw::recti ToRect(const CRect& r)
@@ -169,8 +169,8 @@ namespace
 			m_rectVisible.SetRect(
 				MulDiv(m_pointRestore.x, sizeThumb.cx, sizeAll.cx),
 				MulDiv(m_pointRestore.y, sizeThumb.cy, sizeAll.cy),
-				MulDiv(m_pointRestore.x + rectView.Width(), sizeThumb.cx, sizeAll.cx),
-				MulDiv(m_pointRestore.y + rectView.Height(), sizeThumb.cy, sizeAll.cy));
+				MulDiv(min(m_pointRestore.x + rectView.Width(), sizeAll.cx), sizeThumb.cx, sizeAll.cx),
+				MulDiv(min(m_pointRestore.y + rectView.Height(), sizeAll.cy), sizeThumb.cy, sizeAll.cy));
 
 			CRect rect(0, 0, sizeThumb.cx, sizeThumb.cy);
 			rect.OffsetRect(rectButton.CenterPoint() - rect.CenterPoint());
@@ -356,7 +356,10 @@ LRESULT CImageView::WindowMessage(UINT message, WPARAM wParam, LPARAM lParam)
 	case WM_COMMAND:
 		if (LOWORD(wParam) == kScaleEditId && HIWORD(wParam) == EN_KILLFOCUS)
 		{
-			ApplyScaleText();
+			if (m_editScale.SendMessage(EM_GETMODIFY))
+				ApplyScaleText();
+			else
+				UpdateBars();
 			return 0;
 		}
 		if (Command(LOWORD(wParam))) return 0;
@@ -784,7 +787,7 @@ void CImageView::OnScaled(CJobScale& job)
 	// The pane may have been resized while this was in flight. Tested against
 	// the size the job was given, not against the table it produced, so a scale
 	// that failed cannot start another one for the same size for ever.
-	if (!m_bPlaceholder && job.m_Size != m_sizeScaled && m_sizeScaled != m_sizeImage)
+	if (!m_bPlaceholder && !m_bTracking && job.m_Size != m_sizeScaled && m_sizeScaled != m_sizeImage)
 		StartScaleJob(m_dibPreview, m_sizeScaled, FALSE);
 
 	UpdateBars();
@@ -960,11 +963,13 @@ void CImageView::QueueCells()
 		// A materially larger cell deserves a sharper decode, and what is on
 		// screen stays there until the replacement lands. Shrinking never
 		// re-decodes, so dragging the splitter cannot oscillate.
+		::InterlockedIncrement(&m_nLoadOrder);
 		m_nCellSize = nWanted;
 
 		for (CCell& cell : m_cells)
-			if (cell.eState == cell_resident && cell.dib.IsOpen() &&
-				cell.dib.Size() != cell.sizeSource)
+			if (cell.eState == cell_queued ||
+			    (cell.eState == cell_resident && cell.dib.IsOpen() &&
+			     cell.dib.Size() != cell.sizeSource))
 				cell.eState = cell_none;
 	}
 
@@ -1061,7 +1066,7 @@ void CImageView::DrawMessage(CDibDC& ddc)
 	const CRect rectView = ViewRect();
 
 	CRect rectText(0, 0, max(rectView.Width() - kLabelPadding * 4, 0), 0);
-	ddc.DrawText(m_strCaption, -1, rectText, DT_CALCRECT | DT_CENTER | DT_SINGLELINE);
+	ddc.DrawText(m_strCaption, -1, rectText, DT_CALCRECT | DT_CENTER | DT_SINGLELINE | DT_NOPREFIX);
 
 	CRect rect(rectText);
 	rect.InflateRect(kLabelPadding * 2, kLabelPadding);
@@ -1197,6 +1202,7 @@ void CImageView::SaveScale() const
 
 void CImageView::UpdateScale()
 {
+	::InterlockedIncrement(&m_nScaleOrder);
 	delete m_pScale;
 	m_pScale = nullptr;
 
@@ -1253,14 +1259,17 @@ void CImageView::UpdateBars()
 	if (m_trackZoom.IsWindow() && !m_bTracking && m_trackZoom.GetPos() != m_nScale)
 		m_trackZoom.SetPos(m_nScale);
 
-	if (m_editScale.IsWindow() && !ScaleEditHasFocus())
+	if (m_editScale.IsWindow() && (!ScaleEditHasFocus() || !m_editScale.SendMessage(EM_GETMODIFY)))
 	{
 		const CString str = GetScaleText();
 		CString strShown;
 		m_editScale.GetWindowText(strShown);
 
 		if (strShown != str)
+		{
 			m_editScale.SetWindowText(str);
+			m_editScale.SendMessage(EM_SETMODIFY, FALSE);
+		}
 	}
 }
 
@@ -1280,6 +1289,7 @@ void CImageView::ApplyScaleText()
 {
 	CString str;
 	m_editScale.GetWindowText(str);
+	m_editScale.SendMessage(EM_SETMODIFY, FALSE);
 
 	ParseScaleText(str);
 	UpdateScale();

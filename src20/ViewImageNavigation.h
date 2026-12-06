@@ -26,7 +26,8 @@ public:
 	{
 		CImageNavigation nav(parent);
 
-		const CRect rectImage = nav.m_parent.GetDrawnImageRect();
+		CRect rectImage = nav.m_parent.GetDrawnImageRect();
+		rectImage.OffsetRect(nav.m_parent.GetScrollOffset());
 		const CRect rectView(nav.m_parent.GetScrollOffset(), nav.m_parent.GetClientSize());
 		nav._image = parent._state.Image.GetThumbnailImage();
 

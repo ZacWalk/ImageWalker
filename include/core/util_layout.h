@@ -221,7 +221,8 @@ namespace iw::ui
 
 	inline recti fit_centered(const sizei source, const recti bounds)
 	{
-		if (source.width <= 0 || source.height <= 0) return {bounds.x, bounds.y, 0, 0};
+		if (source.width <= 0 || source.height <= 0 || bounds.width <= 0 || bounds.height <= 0)
+			return {bounds.x, bounds.y, 0, 0};
 		const double scale = (std::min)(static_cast<double>(bounds.width) / source.width,
 		                                static_cast<double>(bounds.height) / source.height);
 		const int width = (std::max)(1, static_cast<int>(std::lround(source.width * scale)));

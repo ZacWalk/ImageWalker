@@ -59,7 +59,7 @@ namespace
 
 namespace iw
 {
-	class ImageWalkerApp final : public ::ui::app, public std::enable_shared_from_this<ImageWalkerApp>
+	class ImageWalkerApp final : public ::ui::app
 	{
 	public:
 		int result(const int code) const { return capture_.result(code); }
@@ -148,12 +148,15 @@ namespace iw
 				std::clamp(::platform::settings()->get("ImageWalker30", "Appearance", 0), 0, 2)));
 
 			// Undo records what the window changes; a session that may not change files has nothing to record.
+			// Background update checks reach imagewalker.com only when the session allows network access and we are
+			// not capturing a deterministic screenshot.
+			const bool allowNetwork = !screenshotMode_ && (!host_ || host_->options().allow.network);
 			if (!host_ || host_->options().allow.write)
 			{
-				undo::initialize_live_history();
-				mainWindow_ = std::make_shared<MainWindow>(&undo::history());
+				undo::initialize_live_history(profile_);
+				mainWindow_ = std::make_unique<MainWindow>(&undo::history(), allowNetwork);
 			}
-			else mainWindow_ = std::make_shared<MainWindow>();
+			else mainWindow_ = std::make_unique<MainWindow>(nullptr, allowNetwork);
 
 			// A session's window is out of sight unless the session asks to see it.
 			const bool hidden = host_ && host_->options().presence != ::ui::agent_presence::visible;
@@ -167,21 +170,19 @@ namespace iw
 			style.offscreen = hidden;
 			style.no_focus = hidden;
 			style.colors = theme::frame_colors();
-			const auto frame = ::ui::create_app_frame(shared_from_this(), ::platform::settings(), mainWindow_, style);
-			if (!frame || !mainWindow_->attach(frame, initialPath_))
+			// The window keeps its frame, which draws it; the application outlives both.
+			auto frame = ::ui::create_app_frame(*this, ::platform::settings(), *mainWindow_, style);
+			if (!frame || !mainWindow_->attach(std::move(frame), initialPath_))
 			{
 				diagnostics::write(L"ImageWalker 3.0 could not create its main window.\n");
-				if (frame) frame->destroy();
+				mainWindow_.reset();
 				return false;
 			}
-			frame->show(true);
-			if (host_)
-			{
-				agent_.attach(mainWindow_);
-				// From here on the session's tiers hold however a command is reached: a key, a button, a menu row.
-				host_->started();
-			}
-			if (!capture_.start(frame))
+			auto& window = mainWindow_->frame();
+			window.show(true);
+			// From here on the session's tiers hold however a command is reached: a key, a button, a menu row.
+			if (host_) host_->started();
+			if (!capture_.start(window))
 			{
 				capture::report(L"could not start the capture timer.");
 				return false;
@@ -203,7 +204,7 @@ namespace iw
 			}
 		}
 
-		bool key_down(const char32_t key, const ::platform::key_state keys) override
+		bool key_down(const ::platform::key key, const ::platform::key_state keys) override
 		{
 			return mainWindow_ && mainWindow_->key(key, keys);
 		}
@@ -212,10 +213,10 @@ namespace iw
 
 		::ui::focus_mode focus_mode() const override { return ::ui::focus_mode::view; }
 
-		void track_menu(const ::ui::frame_ptr& parent, const core::recti bounds,
+		void track_menu(::ui::frame& parent, const core::recti bounds,
 		                const std::vector<::ui::command_ptr>& commands) override
 		{
-			if (parent) parent->track_menu(bounds, commands);
+			parent.track_menu(bounds, commands);
 		}
 
 		void final_exit() override
@@ -225,9 +226,11 @@ namespace iw
 		}
 
 	private:
-		std::shared_ptr<MainWindow> mainWindow_;
-		// Declared before the host, which answers through it, so it outlives the host.
-		Agent agent_;
+		// The application's window: made in init, and let go of in final_exit.
+		std::unique_ptr<MainWindow> mainWindow_;
+		// Declared after the window it reads through, and before the host, which answers through it, so it outlives
+		// the host and the window outlives it.
+		Agent agent_{mainWindow_};
 		::ui::agent_host_ptr host_;
 		std::filesystem::path profile_;
 		std::filesystem::path initialPath_;
@@ -254,6 +257,6 @@ int main(int argc, char* argv[])
 		iw::capture::report_usage();
 		return 2;
 	}
-	const auto app = std::make_shared<iw::ImageWalkerApp>(screenshot);
-	return app->result(::platform::run(app, argc, argv));
+	iw::ImageWalkerApp app(screenshot);
+	return app.result(::platform::run(app, argc, argv));
 }

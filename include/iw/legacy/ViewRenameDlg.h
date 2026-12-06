@@ -30,13 +30,19 @@ public:
 
 	CRenameDlg(const CString &strFileName)
 	{
-		TCHAR szFileName[_MAX_FNAME];
-		TCHAR szExt[_MAX_EXT] = _T("");
-
-		_tsplitpath_s( strFileName, NULL, 0, NULL, 0, szFileName, _MAX_FNAME, szExt, _MAX_EXT);
-
-		_strName = szFileName;
-		_strExtension = szExt;
+		const int slash = (std::max)(strFileName.ReverseFind(_T('\\')), strFileName.ReverseFind(_T('/')));
+		const CString leaf = slash >= 0 ? strFileName.Mid(slash + 1) : strFileName;
+		const int dot = leaf.ReverseFind(_T('.'));
+		if (dot > 0)
+		{
+			_strName = leaf.Left(dot);
+			_strExtension = leaf.Mid(dot);
+		}
+		else
+		{
+			_strName = leaf;
+			_strExtension.Empty();
+		}
 	}
 
 	LRESULT OnInitDialog(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
@@ -49,9 +55,11 @@ public:
 
 	CString GetFileName() const
 	{
-		TCHAR sz[MAX_PATH];
-		_tmakepath_s( sz, MAX_PATH, 0, 0, _strName, _strExtension);
-		return sz;
+		if (_strExtension.IsEmpty())
+			return _strName;
+		if (_strExtension[0] == _T('.'))
+			return _strName + _strExtension;
+		return _strName + _T('.') + _strExtension;
 	}
 
 	LRESULT OnCloseCmd(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled)

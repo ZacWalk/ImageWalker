@@ -19,9 +19,19 @@
 namespace iw::media
 {
 	inline constexpr int trackerSampleRate = 48000;
+	inline constexpr int trackerHighestNote = 120;
 
 	// Whether a file's extension is one of the tracker formats ImageWalker plays.
 	bool is_tracker_extension(std::wstring_view extension);
+
+	// How a module's patterns play a sample or instrument bank entry: note count, pitch range and channels.
+	struct TrackerBankUse
+	{
+		int notes{};
+		int lowest{};
+		int highest{};
+		int channels{};
+	};
 
 	// The module, from its header and its patterns.
 	struct TrackerDetails
@@ -34,8 +44,11 @@ namespace iw::media
 		// One of the module's pattern cells as libopenmpt writes it, which sizes the pattern grid.
 		std::string cell;
 		std::vector<std::string> channels;
+		std::vector<bool> emptyChannels;
 		std::vector<std::string> samples;
 		std::vector<std::string> instruments;
+		std::vector<TrackerBankUse> sampleUse;
+		std::vector<TrackerBankUse> instrumentUse;
 		int orders{};
 		int patterns{};
 		double duration{};
@@ -82,6 +95,9 @@ namespace iw::media
 		double tempo{};
 		std::vector<float> levels;
 		std::shared_ptr<const TrackerPattern> pattern;
+		std::shared_ptr<const TrackerPattern> previousPattern;
+		int previousRow{};
+		std::shared_ptr<const TrackerPattern> nextPattern;
 	};
 
 	class TrackerRender final : public RenderedAudio<float>
@@ -130,6 +146,10 @@ namespace iw::media
 		std::vector<float> pcm_;
 		TrackerMix appliedMix_;
 		std::shared_ptr<const TrackerPattern> pattern_;
+		std::shared_ptr<const TrackerPattern> previousPattern_;
+		int previousRow_{};
+		std::shared_ptr<const TrackerPattern> nextPattern_;
+		int lastOrder_{-1};
 		std::map<int, std::shared_ptr<const TrackerPattern>> formatted_;
 
 		mutable std::mutex dataMutex_;

@@ -24,6 +24,17 @@ Colour = tuple[int, int, int]
 Point = tuple[float, float]
 Paint = Union[Colour, Callable[[float, float], Colour]]
 ICON_SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
+# PNG-in-ICNS OSTypes supported on macOS 10.7+ (covers 1x and 2x Retina slots through 512pt@2x).
+ICNS_TYPES = (
+    (16, b"icp4"),
+    (32, b"icp5"),
+    (64, b"icp6"),
+    (128, b"ic07"),
+    (256, b"ic08"),
+    (512, b"ic09"),
+    (1024, b"ic10"),
+)
+ICNS_SIZES = tuple(size for size, _ in ICNS_TYPES)
 
 
 class Canvas:
@@ -166,11 +177,138 @@ def ico(images: dict[int, bytes]) -> bytes:
     return struct.pack("<3H", 0, 1, len(entries)) + b"".join(entries + payloads)
 
 
+def icns(images: dict[int, bytes]) -> bytes:
+    type_for = dict(ICNS_TYPES)
+    chunks = []
+    for size, rgba in sorted(images.items()):
+        kind = type_for.get(size)
+        if kind is None:
+            raise ValueError(f"ICNS size must be one of {ICNS_SIZES}, got {size}")
+        payload = png(size, rgba)
+        chunks.append(kind + struct.pack(">I", 8 + len(payload)) + payload)
+    body = b"".join(chunks)
+    return b"icns" + struct.pack(">I", 8 + len(body)) + body
+
+
+PNG_SIG = b"\x89PNG\r\n\x1a\n"
+
+
+def _png_chunks(data: bytes) -> list[tuple[bytes, bytes]] | None:
+    if not data.startswith(PNG_SIG):
+        return None
+    pos, chunks = 8, []
+    while pos + 12 <= len(data):
+        length = struct.unpack_from(">I", data, pos)[0]
+        kind = data[pos + 4:pos + 8]
+        end = pos + 8 + length
+        if end + 4 > len(data):
+            return None
+        payload = data[pos + 8:end]
+        crc = struct.unpack_from(">I", data, end)[0]
+        if crc != (zlib.crc32(kind + payload) & 0xFFFFFFFF):
+            return None
+        chunks.append((kind, payload))
+        pos = end + 4
+        if kind == b"IEND":
+            return chunks if pos == len(data) else None
+    return None
+
+
+def _png_equal(a: bytes, b: bytes) -> bool:
+    if a == b:
+        return True
+    ca, cb = _png_chunks(a), _png_chunks(b)
+    if ca is None or cb is None:
+        return False
+    if [(k, d) for k, d in ca if k != b"IDAT"] != [(k, d) for k, d in cb if k != b"IDAT"]:
+        return False
+    try:
+        raw_a = zlib.decompress(b"".join(d for k, d in ca if k == b"IDAT"))
+        raw_b = zlib.decompress(b"".join(d for k, d in cb if k == b"IDAT"))
+    except zlib.error:
+        return False
+    return raw_a == raw_b
+
+
+def _ico_equal(a: bytes, b: bytes) -> bool:
+    if a == b:
+        return True
+    if len(a) < 6 or len(b) < 6 or a[:6] != b[:6]:
+        return False
+    count = struct.unpack_from("<H", a, 4)[0]
+    if len(a) < 6 + 16 * count or len(b) < 6 + 16 * count:
+        return False
+    for i in range(count):
+        ea = a[6 + 16 * i:6 + 16 * (i + 1)]
+        eb = b[6 + 16 * i:6 + 16 * (i + 1)]
+        if ea[:8] != eb[:8]:
+            return False
+        sa, oa = struct.unpack_from("<2I", ea, 8)
+        sb, ob = struct.unpack_from("<2I", eb, 8)
+        pa, pb = a[oa:oa + sa], b[ob:ob + sb]
+        if len(pa) != sa or len(pb) != sb:
+            return False
+        if pa.startswith(PNG_SIG) and pb.startswith(PNG_SIG):
+            if not _png_equal(pa, pb):
+                return False
+        elif pa != pb:
+            return False
+    return True
+
+
+def _icns_equal(a: bytes, b: bytes) -> bool:
+    if a == b:
+        return True
+    if len(a) < 8 or len(b) < 8 or a[:4] != b"icns" or b[:4] != b"icns":
+        return False
+    if struct.unpack_from(">I", a, 4)[0] != len(a) or struct.unpack_from(">I", b, 4)[0] != len(b):
+        return False
+
+    def parse(buf: bytes) -> list[tuple[bytes, bytes]] | None:
+        pos, out = 8, []
+        while pos + 8 <= len(buf):
+            kind = buf[pos:pos + 4]
+            length = struct.unpack_from(">I", buf, pos + 4)[0]
+            if length < 8 or pos + length > len(buf):
+                return None
+            out.append((kind, buf[pos + 8:pos + length]))
+            pos += length
+        return out if pos == len(buf) else None
+
+    ca, cb = parse(a), parse(b)
+    if ca is None or cb is None or len(ca) != len(cb):
+        return False
+    for (ka, pa), (kb, pb) in zip(ca, cb):
+        if ka != kb:
+            return False
+        if pa.startswith(PNG_SIG) and pb.startswith(PNG_SIG):
+            if not _png_equal(pa, pb):
+                return False
+        elif pa != pb:
+            return False
+    return True
+
+
+def resources_equal(suffix: str, current: bytes | None, expected: bytes) -> bool:
+    """Compare icon resources, tolerating deflate differences (e.g. zlib vs zlib-ng) for identical PNG pixels."""
+    if current is None:
+        return False
+    if current == expected:
+        return True
+    if suffix == ".png":
+        return _png_equal(current, expected)
+    if suffix == ".ico":
+        return _ico_equal(current, expected)
+    if suffix == ".icns":
+        return _icns_equal(current, expected)
+    return False
+
+
 def generate(draw: Callable[[Canvas], None], default: Path, extra: dict[Path, int] | None = None,
              variants: dict[str, Callable[[Canvas], None]] | None = None) -> int:
     parser = argparse.ArgumentParser(description=draw.__doc__)
     parser.add_argument("--check", action="store_true", help="compare regenerated bytes without writing files")
-    parser.add_argument("--output", type=Path, help="write one .ico, .png or .bmp instead of the default resources")
+    parser.add_argument("--output", type=Path, help="write one .ico, .icns, .png or .bmp instead of the default resources")
     parser.add_argument("--size", type=int, default=256, help="PNG/BMP extent, 1..2048 (default: 256)")
     parser.add_argument("--sizes", type=int, nargs="+", default=ICON_SIZES, help="ICO extents, 1..256")
     parser.add_argument("--variant", choices=("app", *(variants or {})), default="app")
@@ -178,8 +316,8 @@ def generate(draw: Callable[[Canvas], None], default: Path, extra: dict[Path, in
     if not 1 <= args.size <= 2048 or not args.sizes or any(not 1 <= n <= 256 for n in args.sizes):
         parser.error("PNG/BMP size must be 1..2048; ICO sizes must be 1..256")
     outputs = {args.output: args.size} if args.output else {default: args.size, **(extra or {})}
-    if any(path.suffix.lower() not in (".ico", ".png", ".bmp") for path in outputs):
-        parser.error("output extension must be .ico, .png or .bmp")
+    if any(path.suffix.lower() not in (".ico", ".icns", ".png", ".bmp") for path in outputs):
+        parser.error("output extension must be .ico, .icns, .png or .bmp")
     if args.variant != "app":
         if not args.output:
             parser.error("--variant requires --output so application resources are not replaced")
@@ -196,11 +334,17 @@ def generate(draw: Callable[[Canvas], None], default: Path, extra: dict[Path, in
     failures = 0
     for path, size in outputs.items():
         suffix = path.suffix.lower()
-        content = ico({n: render(n) for n in sorted(set(args.sizes))}) if suffix == ".ico" else (
-            png(size, render(size)) if suffix == ".png" else bmp(size, render(size)))
+        if suffix == ".ico":
+            content = ico({n: render(n) for n in sorted(set(args.sizes))})
+        elif suffix == ".icns":
+            content = icns({n: render(n) for n in ICNS_SIZES})
+        elif suffix == ".png":
+            content = png(size, render(size))
+        else:
+            content = bmp(size, render(size))
         current = path.read_bytes() if path.exists() else None
         if args.check:
-            if current != content:
+            if not resources_equal(suffix, current, content):
                 print(f"STALE: {path}")
                 failures += 1
         elif current != content:

@@ -106,18 +106,17 @@ namespace iw::tasks
 			std::function<bool(std::function<void()>)> foreground;
 		};
 
-		// Lets a completion posted from a worker discover that its runner has gone.
-		using Guard = std::shared_ptr<TaskRunner*>;
-
 		std::shared_ptr<Job> begin(Phase phase, std::uint64_t generation);
 		bool post_background(std::function<void()> work) const;
 		bool accepts(const std::shared_ptr<Job>& job) const;
 		void complete(const std::shared_ptr<Job>& job);
 
 		::platform::executor executor_;
-		Guard alive_;
 		std::shared_ptr<Job> job_;
 		std::atomic<std::uint64_t> generation_{1};
 		Phase phase_{Phase::idle};
+		// What a job's reports and its result come back through, on the UI thread: nothing once the runner has gone.
+		// Declared last, so it goes first.
+		::platform::ui_scope scope_;
 	};
 }

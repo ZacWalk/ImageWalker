@@ -291,12 +291,16 @@ public:
 	CString MapSaveFilter(int n) const
 	{
 		GetSaveFilter();
+		if (n < 1 || static_cast<size_t>(n) > m_listSaveFilter.size())
+			return CString();
 		return m_listSaveFilter[n - 1]->GetExtensionDefault();
 	}
 
 	LPCTSTR MapLoadFilter(int n) const
 	{
 		GetLoadFilter();
+		if (n < 1 || static_cast<size_t>(n) > m_listLoadFilter.size())
+			return _T("");
 		return m_listLoadFilter[n - 1]->GetExtensionDefault();
 	}
 

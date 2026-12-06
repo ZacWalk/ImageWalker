@@ -17,13 +17,12 @@
 | `third-party` | CMake recipes, versions and patches for the fetched dependencies |
 | `Help` | Help sources for all five applications, with separate 3.0 topics; 3.0 embeds its pages and opens them in the browser |
 | `res-extra` | Icons, bitmaps and cursors kept outside the built resource scripts |
-| `Setup` | Installer artwork and licence text, not used by the build |
-| `tools` | Help compiler, checkers and capture script, the 3.0 agent-session test, the project commands and the dd contract test |
+| `Setup` | The setup script, artwork and each product's Readme, used by packaging rather than the build |
+| `tools` | Help compiler, checkers and capture script, the 3.0 agent-session test, the packaging and publishing scripts, the project commands and the dd contract test |
 | `exe` | Windows executables, PDBs, ini files, logs, dictionaries, tool configuration and CHM output |
 | `build` | Generated build trees; a Linux build writes its executable, settings and logs in its tree's `exe` |
 | `docs` | Repository reference documents |
-| `.dd` | The vendored dd runtime; `.dd/state` holds ignored, machine-local preset records |
-| `dd.psd1` | Target metadata and project command declarations |
+| `dd.ps1`, `dd` | Thin build wrappers over `CMakePresets.json` for Windows and Linux/macOS |
 
 Git tracks only `exe/dic` and `exe/imagewalker30-tools.json` under `exe`; keep
 generated output, settings and logs out of version control.
@@ -77,6 +76,9 @@ What remains system-specific sits in files of its own: `MediaSystem.h`
 (`MediaFoundation.cpp`, `MediaLinux.cpp`), and `Win32.h`, which configures the
 Windows SDK for the files that call Windows. Files are staged and published
 through libdesktop's atomic file writer. The self-tests' fixtures are in
-`TestSystemWin32.h` and `TestSystemLinux.h`, and `TestUi.h` holds the recording
-frames the window's tests draw into. Shared code checks a capability rather than
-naming a system.
+`TestSystemWin32.h` and `TestSystemLinux.h`, and every file or folder a test
+makes is reserved with `system_fixtures::fixture_folder` (`TestSystem.h`), in a
+folder of the run's own that `tests::run_all` removes once the last test has
+run. `TestUi.h` holds the recording frames the window's tests draw into, and
+what a test needs to work the window's panes through libdesktop's headless
+window instead. Shared code checks a capability rather than naming a system.

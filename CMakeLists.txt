@@ -11,8 +11,8 @@ if(WIN32)
     if(NOT MSVC_CXX_ARCHITECTURE_ID MATCHES "^(X86|x64)$")
         message(FATAL_ERROR "ImageWalker builds for x86 or x64, not ${MSVC_CXX_ARCHITECTURE_ID}.")
     endif()
-elseif(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    message(FATAL_ERROR "ImageWalker builds with MSVC on Windows, and ImageWalker 3.0 with GCC on Linux.")
+elseif(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT APPLE)
+    message(FATAL_ERROR "ImageWalker builds with MSVC on Windows, and ImageWalker 3.0 on Linux and macOS.")
 endif()
 
 option(IW_BUILD_10_ONLY "Build just the Windows SDK edition, ImageWalker 1.0" OFF)
@@ -49,6 +49,7 @@ set(CMAKE_C_STANDARD 17)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 enable_testing()
 
@@ -56,14 +57,6 @@ if(WIN32)
 # The Store build of PowerShell lives under a version-stamped MSIX directory,
 # so a cached path stops existing as soon as pwsh updates. Drop a stale entry
 # and prefer the stable per-machine install over that alias.
-if(IW_PWSH_EXECUTABLE AND NOT EXISTS "${IW_PWSH_EXECUTABLE}")
-    unset(IW_PWSH_EXECUTABLE CACHE)
-endif()
-find_program(IW_PWSH_EXECUTABLE NAMES pwsh
-    HINTS "$ENV{ProgramFiles}/PowerShell/7" "$ENV{ProgramW6432}/PowerShell/7" REQUIRED)
-add_test(NAME dd-contract COMMAND "${IW_PWSH_EXECUTABLE}" -NoProfile -File
-    "${CMAKE_CURRENT_SOURCE_DIR}/tools/test-dd.ps1")
-set_tests_properties(dd-contract PROPERTIES TIMEOUT 120 LABELS headless)
 
 # Static CRT: these exes are meant to be dropped in a folder and run.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -100,9 +93,19 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin" CACHE PATH "" FORCE
 # shipping build use the pins.
 include(FetchContent)
 option(DD_SIBLINGS "Build a dependency from the sibling checkout its declaration names, where one exists" ON)
-include("${CMAKE_CURRENT_SOURCE_DIR}/.dd/dependencies.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/dependencies.cmake")
 set(IW_DEPENDENCIES "${CMAKE_CURRENT_SOURCE_DIR}/cmake/dd-dependencies.json")
 find_package(Git REQUIRED)
+
+if(NOT WIN32)
+    # On Linux only ImageWalker 3.0 is built: add third-party (libfiles) before libdesktop so libdesktop's
+    # JPEG loader links libfiles' static libjpeg-turbo instead of dlopen'ing a system libjpeg.so.*.
+    set(CMAKE_FOLDER "third-party")
+    add_subdirectory(third-party)
+    unset(CMAKE_FOLDER)
+    set(LIBDESKTOP_JPEG_TARGET "libfiles::jpeg" CACHE STRING
+        "Static libjpeg target supplied to libdesktop-platform" FORCE)
+endif()
 
 if(NOT IW_BUILD_10_ONLY)
 dd_dependency_arguments("${IW_DEPENDENCIES}" libdesktop IW_LIBDESKTOP_ACQUISITION)
@@ -131,6 +134,7 @@ target_compile_features(iw_flags INTERFACE cxx_std_20)
 # historical application targets.
 target_compile_options(iw_flags INTERFACE
     /EHsc
+    /bigobj
     /permissive /Zc:__cplusplus /utf-8 /W4 /MP
     /wd4996  # the 1998-era CRT calls are being ported, not rewritten
     # /W4 additions that are inherent to this codebase rather than defects:
@@ -162,11 +166,12 @@ target_link_libraries(iw_flags INTERFACE
 endif()
 endif()
 
-# Keeps the ~100 third-party targets out of the way in the VS solution tree.
-set(CMAKE_FOLDER "third-party")
-add_subdirectory(third-party)
-
-unset(CMAKE_FOLDER)
+if(WIN32)
+    # Keeps the ~100 third-party targets out of the way in the VS solution tree.
+    set(CMAKE_FOLDER "third-party")
+    add_subdirectory(third-party)
+    unset(CMAKE_FOLDER)
+endif()
 
 if(IW_BUILD_10_ONLY)
     set(IW_VERSIONS 10)
@@ -284,6 +289,10 @@ if(WIN32)
     set_tests_properties(help-compiler PROPERTIES TIMEOUT 120 LABELS headless)
 endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET imagewalker30)
+    include(cmake/DebianPackage.cmake)
+endif()
+
 set(IW_HELP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/Help")
 set(IW_HELP_PROJECT "${IW_HELP_DIR}/imagewalker.hhp")
 set(IW_HELP_OUTPUT "${IW_OUTPUT_DIR}/ImageWalker.chm")
@@ -337,6 +346,10 @@ elseif(Python3_Interpreter_FOUND AND EXISTS "${IW_HELP_PROJECT}")
                         APPEND PROPERTY COMPILE_DEFINITIONS IW_EMBED_HELP)
                     set_property(SOURCE "${iw_source}" TARGET_DIRECTORY imagewalker${ver}
                         APPEND PROPERTY OBJECT_DEPENDS "${IW_HELP_OUTPUT}")
+                    if(EXISTS "${iw_source_dir}/Res/ImageWalker.ico")
+                        set_property(SOURCE "${iw_source}" TARGET_DIRECTORY imagewalker${ver}
+                            APPEND PROPERTY OBJECT_DEPENDS "${iw_source_dir}/Res/ImageWalker.ico")
+                    endif()
                 endif()
             endforeach()
         endif()

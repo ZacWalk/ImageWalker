@@ -117,7 +117,7 @@ void CToolContactSheet::OnProcess(IStatus* pStatus)
 		int nImagePerPage = sizeGrid.cx * sizeGrid.cy;
 
 		// May need to save the last image
-		if (_nImageNumber < nImagePerPage && _nImageNumber > 0)
+		if (!pStatus->QueryCancel() && _nImageNumber < nImagePerPage && _nImageNumber > 0)
 		{
 			CDC dc;
 			dc.CreateCompatibleDC(nullptr);
@@ -154,7 +154,7 @@ bool CToolContactSheet::StartItem(IW::FolderItem* pItem, IStatus* pStatus)
 	{
 		// Set error
 		pStatus->SetError(App.LoadString(IDS_FAILEDTOLOAD));
-		return false;
+		return true;
 	}
 	// Add it to out image.
 	if (_nImageNumber == 0)
@@ -253,11 +253,20 @@ bool CToolContactSheet::EndFolder()
 
 bool CToolContactSheet::SaveContactSheet(const IW::Image& image, IStatus* pStatus)
 {
+	if (m_pLoaderFactory == nullptr || m_pLoader == nullptr)
+	{
+		CString str;
+		str.LoadString(IDS_FAILEDTOSAVEIMAGE);
+		pStatus->SetError(str);
+		return false;
+	}
+
 	// The counter starts again every run, so without this a second sheet of the
 	// same folder would be written over the first.
 	IW::CFilePath pathOut;
+	bool bFoundFree = false;
 
-	do
+	for (int nAttempt = 0; nAttempt < 10000; ++nAttempt)
 	{
 		CString strInOutName;
 		strInOutName.Format(_T("%s %d"), static_cast<LPCTSTR>(_strOutputFile), _nImageOutCount++);
@@ -265,8 +274,21 @@ bool CToolContactSheet::SaveContactSheet(const IW::Image& image, IStatus* pStatu
 		pathOut = _pathFolderOut;
 		pathOut += strInOutName;
 		pathOut.SetExtension(m_pLoaderFactory->GetExtensionDefault());
+
+		if (!IW::Path::FileExists(pathOut))
+		{
+			bFoundFree = true;
+			break;
+		}
 	}
-	while (IW::Path::FileExists(pathOut));
+
+	if (!bFoundFree)
+	{
+		CString str;
+		str.LoadString(IDS_FAILEDTOSAVEIMAGE);
+		pStatus->SetError(str);
+		return false;
+	}
 
 	IW::CFileTemp f;
 
@@ -279,7 +301,7 @@ bool CToolContactSheet::SaveContactSheet(const IW::Image& image, IStatus* pStatu
 
 		return false;
 	}
-	if (m_pLoader == nullptr || !m_pLoader->Write(g_szEmptyString, &f, image, _optionsPage.Codec, pStatus))
+	if (!m_pLoader->Write(g_szEmptyString, &f, image, _optionsPage.Codec, pStatus))
 	{
 		CString str;
 		str.LoadString(IDS_FAILEDTOSAVEIMAGE);
@@ -317,10 +339,21 @@ LRESULT CToolContactSheetOptions::OnInitDialog(UINT uMsg, WPARAM wParam, LPARAM 
 
 bool CToolContactSheetOptions::Apply()
 {
-	BOOL b;
+	BOOL bW = FALSE;
+	BOOL bH = FALSE;
 
-	_parent._sizeOutputImage.cx = GetDlgItemInt(IDC_WIDTH, &b, TRUE);
-	_parent._sizeOutputImage.cy = GetDlgItemInt(IDC_HEIGHT, &b, TRUE);
+	const int cx = static_cast<int>(GetDlgItemInt(IDC_WIDTH, &bW, TRUE));
+	const int cy = static_cast<int>(GetDlgItemInt(IDC_HEIGHT, &bH, TRUE));
+
+	if (!bW || !bH || cx <= 0 || cy <= 0)
+	{
+		IW::CMessageBoxIndirect mb;
+		mb.Show(IDS_FAILEDTO_CREATE_IMAGE);
+		return false;
+	}
+
+	_parent._sizeOutputImage.cx = cx;
+	_parent._sizeOutputImage.cy = cy;
 
 	GetDlgItemText(IDC_FILE, _parent._strOutputFile);
 

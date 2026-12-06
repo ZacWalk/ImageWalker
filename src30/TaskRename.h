@@ -98,8 +98,6 @@ namespace iw
 		// The templates the button ending the field offers, as Diffractor's list beside its template.
 		void show_templates();
 
-		ui::TextFieldPtr templateInput_;
-		ui::TextFieldPtr startInput_;
 		bool templateNeedsFocus_{true};
 	};
 }

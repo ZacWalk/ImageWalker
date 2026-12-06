@@ -710,10 +710,9 @@ namespace iw
 			const auto s = sin(theta);
 			const auto c = cos(theta);
 
-			const auto x = (X - center.X) * c - (center.Y - Y) * s;
-			const auto y = (center.Y - Y) * c - (X - center.X) * s;
-
-			return {center.X + x, center.Y + y};
+			const auto dx = X - center.X;
+			const auto dy = Y - center.Y;
+			return {center.X + dx * c - dy * s, center.Y + dx * s + dy * c};
 		}
 
 		constexpr pointd operator -() const noexcept

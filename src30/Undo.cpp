@@ -33,8 +33,7 @@ namespace iw::undo
 
 		std::wstring explain(const std::exception& error)
 		{
-			const std::string text = error.what();
-			return {text.begin(), text.end()};
+			return desktop::wide(error.what());
 		}
 
 		std::wstring unique_id()
@@ -1017,11 +1016,12 @@ namespace iw::undo
 		return text;
 	}
 
-	void initialize_live_history()
+	void initialize_live_history(const std::filesystem::path& folder)
 	{
-		std::call_once(liveHistoryInitialization, []
+		std::call_once(liveHistoryInitialization, [&folder]
 		{
-			auto value = std::make_unique<History>(paths::module_folder() / L"imagewalker30.undo");
+			const auto base = folder.empty() ? paths::module_folder() : folder;
+			auto value = std::make_unique<History>(base / L"imagewalker30.undo");
 			History* expected = nullptr;
 			if (!configuredHistory.compare_exchange_strong(expected, value.get()))
 				fail("An explicit undo history is already installed; refusing to initialize live storage.");

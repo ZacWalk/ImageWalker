@@ -127,11 +127,14 @@ void MD5::update(uint1* input, uint4 input_length)
 
 void MD5::update(FILE* file)
 {
-	unsigned char buffer[1024];
+	if (file == nullptr)
+		return;
+
+	unsigned char chunk[1024];
 	int len;
 
-	while ((len = static_cast<int>(fread(buffer, 1, 1024, file))) != 0)
-		update(buffer, len);
+	while ((len = static_cast<int>(fread(chunk, 1, sizeof(chunk), file))) != 0)
+		update(chunk, len);
 
 	fclose(file);
 }

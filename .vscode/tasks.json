@@ -1,14 +1,102 @@
 {
-    "version": "2.0.0",
-    "tasks": [
-        {
-            "label": "dd: build debug",
-            "type": "process",
-            "command": "pwsh",
-            "args": ["-NoProfile", "-File", "${workspaceFolder}/dd.ps1", "build", "debug"],
-            "options": { "cwd": "${workspaceFolder}" },
-            "problemMatcher": "$msCompile",
-            "group": { "kind": "build", "isDefault": true }
-        }
-    ]
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Build imagewalker (Debug)",
+      "type": "process",
+      "command": "${workspaceFolder}/dd",
+      "args": [
+        "debug"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [
+        "$gcc"
+      ],
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/dd.ps1",
+          "debug"
+        ],
+        "problemMatcher": [
+          "$msCompile"
+        ]
+      },
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      }
+    },
+    {
+      "label": "Build imagewalker (Release)",
+      "type": "process",
+      "command": "${workspaceFolder}/dd",
+      "args": [
+        "release"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [
+        "$gcc"
+      ],
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/dd.ps1",
+          "release"
+        ],
+        "problemMatcher": [
+          "$msCompile"
+        ]
+      },
+      "group": "build"
+    },
+    {
+      "label": "Test imagewalker",
+      "type": "process",
+      "command": "${workspaceFolder}/dd",
+      "args": [
+        "test",
+        "-L",
+        "headless"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [
+        "$gcc"
+      ],
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/dd.ps1",
+          "test",
+          "-L",
+          "headless"
+        ],
+        "problemMatcher": [
+          "$msCompile"
+        ]
+      },
+      "group": {
+        "kind": "test",
+        "isDefault": true
+      }
+    }
+  ]
 }

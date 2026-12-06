@@ -19,9 +19,15 @@ namespace Settings
 
 	inline CString GetString(LPCTSTR szSection, LPCTSTR szKey, LPCTSTR szDefault = _T(""))
 	{
-		TCHAR szValue[1024] = {0};
-		::GetPrivateProfileString(szSection, szKey, szDefault, szValue, _countof(szValue), File());
-		return CString(szValue);
+		std::vector<TCHAR> buf(1024);
+		for (;;)
+		{
+			const DWORD n = ::GetPrivateProfileString(szSection, szKey, szDefault, buf.data(),
+			                                          static_cast<DWORD>(buf.size()), File());
+			if (n + 1 < buf.size() || buf.size() >= 131072)
+				return CString(buf.data());
+			buf.resize(buf.size() * 2);
+		}
 	}
 
 	inline void SetString(LPCTSTR szSection, LPCTSTR szKey, LPCTSTR szValue)

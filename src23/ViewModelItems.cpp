@@ -117,7 +117,7 @@ int IW::FolderItem::CompareName(CShellFolder& pShellFolder, const FolderItem* a,
 
 int IW::FolderItem::CompareType(CShellFolder& pShellFolder, const FolderItem* a, const FolderItem* b)
 {
-	int i = a->_uExtension - b->_uExtension;
+	int i = (a->_uExtension < b->_uExtension) ? -1 : (a->_uExtension > b->_uExtension ? 1 : 0);
 	if ((i == 0) || (a->_ulAttribs & SFGAO_FOLDER) || (b->_ulAttribs & SFGAO_FOLDER)) i = CompareName(
 		pShellFolder, a, b);
 	return i;
@@ -125,7 +125,9 @@ int IW::FolderItem::CompareType(CShellFolder& pShellFolder, const FolderItem* a,
 
 int IW::FolderItem::CompareSize(CShellFolder& pShellFolder, const FolderItem* a, const FolderItem* b)
 {
-	int i = a->_sizeFile - b->_sizeFile;
+	const unsigned __int64 sa = a->_sizeFile.GetByteCount();
+	const unsigned __int64 sb = b->_sizeFile.GetByteCount();
+	int i = (sa < sb) ? -1 : (sa > sb ? 1 : 0);
 	if ((i == 0) || (a->_ulAttribs & SFGAO_FOLDER) || (b->_ulAttribs & SFGAO_FOLDER)) i = CompareName(
 		pShellFolder, a, b);
 	return i;
@@ -175,7 +177,8 @@ IW::FolderItem::FolderItem() : // Variable defaults.
 bool IW::FolderItem::Init(const CString& strFilePath)
 {
 	CShellItem itemFull;
-	itemFull.Open(strFilePath);
+	if (!itemFull.Open(strFilePath))
+		return false;
 
 	if (itemFull.Depth() > 1)
 	{
@@ -186,7 +189,8 @@ bool IW::FolderItem::Init(const CString& strFilePath)
 		itemTail.StripToTail();
 
 		CShellFolder pShellFolder;
-		pShellFolder.Open(itemFolder, true);
+		if (FAILED(pShellFolder.Open(itemFolder, true)) || !pShellFolder)
+			return false;
 
 		return Init(pShellFolder, itemTail.Detach());
 	}
@@ -278,6 +282,7 @@ IW::FolderItem::FolderItem(const FolderItem& other) :
 	_ftLastWriteTime(other._ftLastWriteTime),
 	_image(other._image),
 	_item(other._item),
+	_itemGap(other._itemGap),
 	_pFolder(other._pFolder),
 	_dwFileAttributes(other._dwFileAttributes),
 	_dwHashCode(other._dwHashCode),
@@ -317,6 +322,7 @@ void IW::FolderItem::operator =(const FolderItem& other)
 	_nFrame = other._nFrame;
 	_pFolder = other._pFolder;
 	_item = other._item;
+	_itemGap = other._itemGap;
 	_nSubItemCount = other._nSubItemCount;
 	_strFileName = other._strFileName;
 	_strFilePath = other._strFilePath;
@@ -332,13 +338,6 @@ bool IW::FolderItem::IsImageIcon() const { return isImageIcon(this); };
 
 IW::FolderPtr IW::FolderItem::GetFolder()
 {
-	CShellItem item = _item;
-
-	if (!_itemGap.IsNull())
-	{
-		item.Cat(_itemGap, _item);
-	}
-
 	FolderPtr pFolder = new RefObj<Folder>;
 
 	if (!IsZipFile())
@@ -347,7 +346,7 @@ IW::FolderPtr IW::FolderItem::GetFolder()
 		{
 			CShellItem itemLink;
 
-			if (SUCCEEDED(_pFolder.ResolveLink(item, itemLink)))
+			if (SUCCEEDED(_pFolder.ResolveLink(_item, itemLink)))
 			{
 				if (pFolder->Init(itemLink))
 				{
@@ -359,7 +358,7 @@ IW::FolderPtr IW::FolderItem::GetFolder()
 		{
 			CShellFolder pShellFolder;
 
-			if (SUCCEEDED(_pFolder->BindToObject(item, NULL, IID_IShellFolder, (LPVOID*)pShellFolder.GetPtr())))
+			if (SUCCEEDED(_pFolder->BindToObject(_item, NULL, IID_IShellFolder, (LPVOID*)pShellFolder.GetPtr())))
 			{
 				if (pFolder->Init(pShellFolder))
 				{
@@ -1031,7 +1030,7 @@ bool IW::Folder::Init(const CShellItem& itemFull, CShellFolder& pNewFolder)
 			FolderItemPtr pThumb = new RefObj<FolderItem>;
 
 			if (!pThumb->Init(pNewFolder, pItem, nullptr))
-				return false;
+				continue;
 
 			int nIcon = App.GetIcon(pThumb->_uExtension);
 			if (nIcon != -1) pThumb->_nImage = nIcon;
@@ -1148,12 +1147,57 @@ HRESULT IW::Folder::GetSelectedUIObjectOf(HWND hwnd, REFIID riid, UINT* prgfInOu
 {
 	CAutoLockCS lock(_cs);
 
-	int nCount = static_cast<int>(std::count_if(_thumbs.begin(), _thumbs.end(), FolderItem::isSelected));
-	if (nCount == 0) return E_FAIL;
-	IW::CBuffer<LPCITEMIDLIST> items(nCount + 1);
-	copy_ref_if(_thumbs.begin(), _thumbs.end(), items.data(), FolderItem::isSelected);
+	std::vector<FolderItem*> selected;
+	for (auto it = _thumbs.begin(); it != _thumbs.end(); ++it)
+	{
+		if ((*it)->IsSelected())
+			selected.push_back(*it);
+	}
 
-	return GetShellFolder()->GetUIObjectOf(hwnd, nCount, items, riid, prgfInOut, ppv);
+	const UINT nCount = static_cast<UINT>(selected.size());
+	if (nCount == 0) return E_FAIL;
+
+	// If every selected item belongs to one shell folder (the normal case, or a
+	// single subdirectory in Search), bind directly through that parent folder.
+	bool bSameParent = true;
+	const CShellItem itemFirstParent = selected[0]->GetShellFolder().GetShellItem();
+	for (UINT i = 1; i < nCount; ++i)
+	{
+		if (selected[i]->GetShellFolder().GetShellItem() != itemFirstParent)
+		{
+			bSameParent = false;
+			break;
+		}
+	}
+
+	if (bSameParent)
+	{
+		IW::CBuffer<LPCITEMIDLIST> items(nCount + 1);
+		for (UINT i = 0; i < nCount; ++i)
+			items[i] = selected[i]->GetShellItem();
+		return selected[0]->GetShellFolder()->GetUIObjectOf(hwnd, nCount, items, riid, prgfInOut, ppv);
+	}
+
+	// Cross-folder search selection: bind through full PIDLs so child items are
+	// never resolved against the wrong parent folder.
+	std::vector<CShellItem> fullItems;
+	fullItems.reserve(nCount);
+	IW::CBuffer<LPCITEMIDLIST> pidls(nCount);
+	for (UINT i = 0; i < nCount; ++i)
+	{
+		fullItems.push_back(selected[i]->GetFullShellItem());
+		pidls[i] = fullItems.back();
+	}
+
+	if (riid == IID_IDataObject)
+		return ::SHCreateDataObject(nullptr, nCount, pidls, nullptr, riid, ppv);
+
+	CComPtr<IShellItemArray> spArray;
+	HRESULT hr = ::SHCreateShellItemArrayFromIDLists(nCount, pidls, &spArray);
+	if (FAILED(hr))
+		return hr;
+
+	return spArray->BindToHandler(nullptr, BHID_SFUIObject, riid, ppv);
 }
 
 
@@ -1177,14 +1221,7 @@ HRESULT IW::Folder::BindToStorage(int nItem, REFIID riid, void** ppv) const
 
 HRESULT IW::FolderItem::BindToStorage(int nItem, REFIID riid, void** ppv) const
 {
-	if (_itemGap.IsNull())
-	{
-		return _pFolder->BindToObject(GetShellItem(), nullptr, riid, ppv);
-	}
-
-	CShellItem item;
-	item.Cat(_itemGap, _item);
-	return _pFolder->BindToStorage(item, nullptr, riid, ppv);
+	return _pFolder->BindToStorage(_item, nullptr, riid, ppv);
 }
 
 HRESULT IW::Folder::BindToObject(int nItem, REFIID riid, void** ppv)
@@ -1200,14 +1237,7 @@ HRESULT IW::Folder::BindToObject(int nItem, REFIID riid, void** ppv)
 
 HRESULT IW::FolderItem::BindToObject(int nItem, REFIID riid, void** ppv)
 {
-	if (_itemGap.IsNull())
-	{
-		return _pFolder->BindToObject(_item, nullptr, riid, ppv);
-	}
-
-	CShellItem item;
-	item.Cat(_itemGap, _item);
-	return _pFolder->BindToObject(item, nullptr, riid, ppv);
+	return _pFolder->BindToObject(_item, nullptr, riid, ppv);
 }
 
 HRESULT IW::Folder::GetUIObjectOf(int nItem, REFIID riid, void** ppv)
@@ -1222,14 +1252,7 @@ HRESULT IW::Folder::GetUIObjectOf(int nItem, REFIID riid, void** ppv)
 
 HRESULT IW::FolderItem::GetUIObjectOf(int nItem, REFIID riid, void** ppv)
 {
-	if (_itemGap.IsNull())
-	{
-		return _pFolder->GetUIObjectOf(GetMainWindow(), 1, _item, riid, nullptr, ppv);
-	}
-
-	CShellItem item;
-	item.Cat(_itemGap, _item);
-	return _pFolder->GetUIObjectOf(GetMainWindow(), 1, item, riid, nullptr, ppv);
+	return _pFolder->GetUIObjectOf(GetMainWindow(), 1, _item, riid, nullptr, ppv);
 }
 
 
@@ -1380,6 +1403,8 @@ HRESULT IW::Folder::Refresh(HWND hwnd)
 		IW::copy_if(_thumbs.begin(), _thumbs.end(), std::inserter(notDeleted, notDeleted.end()),
 		            FolderItem::isNotDeleted);
 		_thumbs = notDeleted;
+		_nImageCount = CalcImageCount();
+		_nLoadedCount = CalcLoadedCount();
 
 		// Reset timer
 		_timeRemaining = INT_MAX;
@@ -1395,22 +1420,27 @@ UINT IW::Folder::GetSelectionAttributes() const
 {
 	CAutoLockCS lock(_cs);
 
-	int nCount = static_cast<int>(std::count_if(_thumbs.begin(), _thumbs.end(), FolderItem::isSelected));
-	if (nCount == 0) return 0;
-
-	IW::CBuffer<LPCITEMIDLIST> items(nCount + 1);
-	copy_ref_if(_thumbs.begin(), _thumbs.end(), items.data(), FolderItem::isSelected);
-
-	ULONG ulInOut = SFGAO_CANRENAME | SFGAO_CANMOVE | SFGAO_CANDELETE | SFGAO_CANCOPY | SFGAO_HASPROPSHEET |
+	const ULONG ulMask = SFGAO_CANRENAME | SFGAO_CANMOVE | SFGAO_CANDELETE | SFGAO_CANCOPY | SFGAO_HASPROPSHEET |
 		SFGAO_READONLY;
-	ULONG nAttribs = 0;
+	ULONG nAttribs = ulMask;
+	bool bAny = false;
 
-	HRESULT hr = GetShellFolder()->GetAttributesOf(nCount, items, &ulInOut);
+	for (auto it = _thumbs.begin(); it != _thumbs.end(); ++it)
+	{
+		const FolderItem* pThumb = *it;
+		if (!pThumb->IsSelected())
+			continue;
 
-	if (SUCCEEDED(hr))
-		nAttribs = ulInOut;
+		bAny = true;
+		ULONG ulItem = ulMask;
+		LPCITEMIDLIST pidl = pThumb->GetShellItem();
+		if (FAILED(pThumb->GetShellFolder()->GetAttributesOf(1, &pidl, &ulItem)))
+			return 0;
 
-	return nAttribs;
+		nAttribs &= ulItem;
+	}
+
+	return bAny ? nAttribs : 0;
 };
 
 void IW::Folder::UpdateSelectedItems()
@@ -2274,7 +2304,7 @@ bool IW::Folder::IsItemMultiPageImage(int nItem) const
 	const FolderItem* pThumb = _thumbs[nItem];
 
 	return pThumb->IsImage() &&
-		pThumb->IsFolder() &&
+		!pThumb->IsFolder() &&
 		pThumb->_image.GetPageCount() > 1;
 }
 
@@ -2288,7 +2318,7 @@ bool IW::Folder::IsItemAnimatedImage(int nItem) const
 	const FolderItem* pThumb = _thumbs[nItem];
 
 	return pThumb->IsImage() &&
-		pThumb->IsFolder() &&
+		!pThumb->IsFolder() &&
 		pThumb->_image.CanAnimate();
 }
 
@@ -2300,6 +2330,9 @@ bool IW::Folder::AnimationStep(int nItem)
 		return false;
 
 	FolderItem* pThumb = _thumbs[nItem];
+	const int nPages = pThumb->_image.GetPageCount();
+	if (nPages <= 0)
+		return false;
 
 	bool bInvalidate = false;
 	pThumb->_nTimer -= 100;
@@ -2307,7 +2340,7 @@ bool IW::Folder::AnimationStep(int nItem)
 	if (pThumb->_nTimer <= 0)
 	{
 		// Work out page
-		int nPage = (pThumb->_nFrame + 1) % pThumb->_image.GetPageCount();
+		int nPage = (pThumb->_nFrame + 1) % nPages;
 		Page page = pThumb->_image.GetPage(nPage);
 
 		pThumb->_nTimer = page.GetTimeDelay();
@@ -2479,22 +2512,26 @@ int IW::Folder::GetPercentComplete() const
 int IW::Folder::GetTimeRemaining() const
 {
 	CAutoLockCS lock(_cs);
-	int timeTaken = (_timeLast - _timeFirst) / 100;
+	const long nFilesOrFolders = GetSize();
+	if (nFilesOrFolders <= 0)
+		return 0;
 
-	long nFilesOrFolders = GetSize();
+	const long nPercentComplete = MulDiv(_nLoadedCount, 100, nFilesOrFolders);
+	if (nPercentComplete <= 0)
+		return 0;
 
-	// If wParam is set then all
-	// thumbs are loaded
-	long nPercentComplete = MulDiv(_nLoadedCount, 100, nFilesOrFolders);
-	long nSecondsTimesTen = timeTaken;
-
-	int nPercentRemaining = 100 - nPercentComplete;
+	const DWORD elapsedMs = static_cast<DWORD>(_timeLast) - static_cast<DWORD>(_timeFirst);
+	const long nSecondsTimesTen = static_cast<long>(elapsedMs / 100);
+	const int nPercentRemaining = IW::Max(0, 100 - static_cast<int>(nPercentComplete));
 	int timeRemaining = MulDiv(nSecondsTimesTen, nPercentRemaining, nPercentComplete);
 
 	if (timeRemaining < 1)
 		timeRemaining = 1;
 
-	return _timeRemaining = (timeRemaining + _timeRemaining) / 2;
+	_timeRemaining = (_timeRemaining == INT_MAX)
+		? timeRemaining
+		: static_cast<int>((static_cast<long long>(timeRemaining) + _timeRemaining) / 2);
+	return _timeRemaining;
 }
 
 int IW::Folder::GetTimeTaken() const
@@ -2698,7 +2735,7 @@ void SortThumbs(int nSortOrder, IW::CShellFolder& pShellFolder, IW::ITEMLIST& th
 	case IW::ePropertyModifiedDate:
 	case IW::ePropertyModifiedTime:
 		{
-			CCompareCreationTime<bReverse> t(pShellFolder);
+			CCompareLastWriteTime<bReverse> t(pShellFolder);
 			std::sort(thumbs.begin(), thumbs.end(), t);
 		}
 		break;
@@ -2713,7 +2750,7 @@ void SortThumbs(int nSortOrder, IW::CShellFolder& pShellFolder, IW::ITEMLIST& th
 	case IW::ePropertyCreatedDate:
 	case IW::ePropertyCreatedTime:
 		{
-			CCompareLastWriteTime<bReverse> t(pShellFolder);
+			CCompareCreationTime<bReverse> t(pShellFolder);
 			std::sort(thumbs.begin(), thumbs.end(), t);
 		}
 		break;

@@ -44,6 +44,11 @@ public:
 
 	~CShellMenu()
 	{
+		for (int i = 0; i < _items.GetSize(); i++)
+		{
+			delete _items[i];
+		}
+		_items.RemoveAll();
 	}
 
 	operator HMENU()
@@ -54,13 +59,7 @@ public:
 
 	bool LoadMenu(UINT nId)
 	{
-		if (!_menu.m_hMenu)
-			if (!_menu.CreatePopupMenu())
-				return false;
-
-		_menu.LoadMenu(nId);
-
-		return true;
+		return _menu.LoadMenu(nId) != FALSE;
 	}
 
 	bool AddSeparator()

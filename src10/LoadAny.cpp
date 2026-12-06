@@ -128,8 +128,11 @@ namespace
 				std::memcpy(dst, bytes.data(), dib.m_nStorageWidth);
 				return;
 			}
-			const libfiles::pixel_rows pixels{source_.width, 1, source_.storage, bytes.size(), false,
-			                                  bytes, source_.palette, source_.transparent};
+			const auto rowStride = libfiles::document_row_bytes(source_.width, source_.storage);
+			if (bytes.size() < rowStride)
+				throw std::invalid_argument("Short decoded image row");
+			const libfiles::pixel_rows pixels{source_.width, 1, source_.storage, rowStride, false,
+			                                  bytes.first(rowStride), source_.palette, source_.transparent};
 			if (row_.empty())
 				CopyBgra(pixels, {reinterpret_cast<std::uint32_t*>(dst), dib.Width()}, dib.Width());
 			else

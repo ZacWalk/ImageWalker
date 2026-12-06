@@ -379,14 +379,6 @@ namespace iw::folders
 		return {left, top, _view_extent.cx, top + rowHeight_};
 	}
 
-	void FolderTreeView::on_placed(render::measure_context& mc)
-	{
-		update_metrics(mc);
-		view_base::on_placed(mc);
-		rows_changed();
-		if (const auto row = model_.selected_row(); row && !model_.revealing()) ensure_visible(*row);
-	}
-
 	void FolderTreeView::paint(render::draw_context& dc, const bool focused) const
 	{
 		const auto client = client_rect();
@@ -399,7 +391,7 @@ namespace iw::folders
 		const auto& rows = model_.rows();
 		if (rowHeight_ <= 0 || rows.empty())
 		{
-			draw_scrollbars(dc);
+			if (!externalScrollbar_) draw_scrollbars(dc);
 			return;
 		}
 		const auto selected = model_.selected_row();
@@ -408,7 +400,9 @@ namespace iw::folders
 		const auto expander = to_core(theme::color_of(theme::Role::grayText));
 		const int lineHeight = dc.text_line_height(font_);
 		const int textRight = client.right - padding_ -
-		                      (_vscroll.can_scroll() ? _vscroll.thumb_thickness() + _vscroll.edge_margin() * 2 : 0);
+		                      (!externalScrollbar_ && _vscroll.can_scroll()
+		                           ? _vscroll.thumb_thickness() + _vscroll.edge_margin() * 2
+		                           : 0);
 		const auto first = static_cast<size_t>((std::max)(0, _scroll_offset.y - padding_) / rowHeight_);
 		for (size_t index = first; index < rows.size(); ++index)
 		{
@@ -419,9 +413,9 @@ namespace iw::folders
 			const bool isSelected = selected && *selected == index;
 			const bool emphasised = isSelected && focused;
 			if (isSelected)
-				dc.draw_rect(line, to_core(theme::color_of(emphasised ? theme::Role::highlight : theme::Role::checked)));
-			else if (static_cast<int>(index) == hot_)
-				dc.draw_rect(line, to_core(theme::color_of(theme::Role::hover)));
+				dc.draw_rect(line,
+				             to_core(theme::color_of(emphasised ? theme::Role::highlight : theme::Role::checked)));
+			else if (static_cast<int>(index) == hot_) dc.draw_rect(line, to_core(theme::color_of(theme::Role::hover)));
 
 			const int x = padding_ + row.depth * indent_;
 			const int middle = top + rowHeight_ / 2;
@@ -459,102 +453,108 @@ namespace iw::folders
 			dc.draw_text(desktop::utf8(label), {left, textTop, textRight, textTop + lineHeight}, font_,
 			             render::text_style::single_line, emphasised ? highlightText : text, core::color(0, 0, 0, 0));
 		}
-		draw_scrollbars(dc);
+		if (!externalScrollbar_) draw_scrollbars(dc);
 	}
 
-	bool FolderTreeView::on_key(const char32_t key, const ::platform::key_state keys)
+	bool FolderTreeView::on_event(const ::ui::control_event& event)
 	{
-		if (keys.control || keys.alt) return false;
-		using Move = FolderTreeModel::Move;
-		namespace keys_ = ::platform::keys;
-		const auto before = model_.selected_path();
-		const auto page = static_cast<size_t>((std::max)(1, _view_extent.cy / (std::max)(1, rowHeight_)));
-		const auto selected = model_.selected_row();
-		// clang-format off
-		if (key == keys_::UP) model_.move(Move::up);
-		else if (key == keys_::DOWN) model_.move(Move::down);
-		else if (key == keys_::LEFT) model_.move(Move::left);
-		else if (key == keys_::RIGHT) model_.move(Move::right);
-		else if (key == keys_::HOME) model_.move(Move::home);
-		else if (key == keys_::END) model_.move(Move::end);
-		else if (key == keys_::PRIOR) model_.move(Move::pageUp, page);
-		else if (key == keys_::NEXT) model_.move(Move::pageDown, page);
-		else if (key == keys_::RETURN) { if (selected) model_.toggle(*selected); }
-		else if (key == keys_::ADD) { if (selected) model_.expand(*selected); }
-		else if (key == keys_::SUBTRACT) { if (selected) model_.collapse(*selected); }
-		else return false;
-		// clang-format on
-		rows_changed();
-		if (const auto row = model_.selected_row()) ensure_visible(*row);
-		report_if_changed(before);
-		return true;
-	}
-
-	void FolderTreeView::on_pointer_down(const ::platform::pointer_event& e)
-	{
-		if (_vscroll.can_scroll() &&
-		    e.loc.x >= _view_extent.cx - _vscroll.thumb_thickness() - _vscroll.edge_margin() * 2)
+		return ::ui::dispatch_or(event, [this](const ::ui::control_event& e) { return view_base::on_event(e); },
+		                         [this](const ::ui::placed_event& e)
 		{
-			view_base::on_pointer_down(e);
-			return;
-		}
-		const auto hit = hit_test(e.loc);
-		if (hit.part == Part::none) return;
-		const auto before = model_.selected_path();
-		if (hit.part == Part::expander) model_.toggle(hit.row);
-		else model_.select(hit.row);
-		rows_changed();
-		report_if_changed(before);
-	}
-
-	void FolderTreeView::on_pointer_move(const ::platform::pointer_event& e)
-	{
-		view_base::on_pointer_move(e);
-		if (_vscroll.tracking) return;
-		const auto hit = hit_test(e.loc);
-		const int hot = hit.part == Part::none ? -1 : static_cast<int>(hit.row);
-		if (hot == hot_) return;
-		hot_ = hot;
-		invalidate();
-	}
-
-	void FolderTreeView::on_double_click(const ::platform::pointer_event& e)
-	{
-		const auto hit = hit_test(e.loc);
-		if (hit.part != Part::folder)
+			update_metrics(e.mc());
+			view_base::on_event(e);
+			rows_changed();
+			if (const auto row = model_.selected_row(); row && !model_.revealing()) ensure_visible(*row);
+		},
+		                         [this](const ::ui::key_event& e) -> bool
 		{
-			on_pointer_down(e);
-			return;
-		}
-		const auto before = model_.selected_path();
-		model_.select(hit.row);
-		model_.toggle(hit.row);
-		rows_changed();
-		report_if_changed(before);
-	}
-
-	void FolderTreeView::on_pointer_leave(const ::platform::pointer_event& e)
-	{
-		view_base::on_pointer_leave(e);
-		if (hot_ < 0) return;
-		hot_ = -1;
-		invalidate();
-	}
-
-	bool FolderTreeView::on_wheel(const ::platform::wheel_event& e)
-	{
-		if (e.delta == 0 || !_vscroll.can_scroll()) return false;
-		const auto before = _scroll_offset;
-		// Three rows a notch, as a native tree scrolls.
-		scroll_to({0, _scroll_offset.y - e.delta * 3 * rowHeight_ / 120});
-		return _scroll_offset != before;
-	}
-
-	void FolderTreeView::scale_changed()
-	{
-		view_base::scale_changed();
-		if (auto* const mc = metrics()) update_metrics(*mc);
-		rows_changed();
+			if (e.keys.has_command_modifier()) return false;
+			using Move = FolderTreeModel::Move;
+			using key = ::platform::key;
+			const auto before = model_.selected_path();
+			const auto page = static_cast<size_t>((std::max)(1, _view_extent.cy / (std::max)(1, rowHeight_)));
+			const auto selected = model_.selected_row();
+			// clang-format off
+			if (e.key == key::up) model_.move(Move::up);
+			else if (e.key == key::down) model_.move(Move::down);
+			else if (e.key == key::left) model_.move(Move::left);
+			else if (e.key == key::right) model_.move(Move::right);
+			else if (e.key == key::home) model_.move(Move::home);
+			else if (e.key == key::end) model_.move(Move::end);
+			else if (e.key == key::page_up) model_.move(Move::pageUp, page);
+			else if (e.key == key::page_down) model_.move(Move::pageDown, page);
+			else if (e.key == key::enter) { if (selected) model_.toggle(*selected); }
+			else if (e.key == key::numpad_add) { if (selected) model_.expand(*selected); }
+			else if (e.key == key::numpad_subtract) { if (selected) model_.collapse(*selected); }
+			else return false;
+			// clang-format on
+			rows_changed();
+			if (const auto row = model_.selected_row()) ensure_visible(*row);
+			report_if_changed(before);
+			return true;
+		},
+		                         [this](const ::ui::pointer_down_event& e)
+		{
+			if (!externalScrollbar_ && _vscroll.can_scroll() &&
+			    e.loc.x >= _view_extent.cx - _vscroll.thumb_thickness() - _vscroll.edge_margin() * 2)
+			{
+				view_base::on_event(e);
+				return;
+			}
+			const auto hit = hit_test(e.loc);
+			if (hit.part == Part::none) return;
+			const auto before = model_.selected_path();
+			if (hit.part == Part::expander) model_.toggle(hit.row);
+			else model_.select(hit.row);
+			rows_changed();
+			report_if_changed(before);
+		},
+		                         [this](const ::ui::pointer_move_event& e)
+		{
+			if (!externalScrollbar_) view_base::on_event(e);
+			if (_vscroll.tracking) return;
+			const auto hit = hit_test(e.loc);
+			const int hot = hit.part == Part::none ? -1 : static_cast<int>(hit.row);
+			if (hot == hot_) return;
+			hot_ = hot;
+			invalidate();
+		},
+		                         [this](const ::ui::double_click_event& e)
+		{
+			const auto hit = hit_test(e.loc);
+			if (hit.part != Part::folder)
+			{
+				on_event(::ui::pointer_down_event{e});
+				return;
+			}
+			const auto before = model_.selected_path();
+			model_.select(hit.row);
+			model_.toggle(hit.row);
+			rows_changed();
+			report_if_changed(before);
+		},
+		                         [this](const ::ui::pointer_leave_event& e)
+		{
+			if (!externalScrollbar_) view_base::on_event(e);
+			if (hot_ < 0) return;
+			hot_ = -1;
+			invalidate();
+		},
+		                         [this](const ::ui::wheel_event& e) -> bool
+		{
+			if (e.delta == 0 || !_vscroll.can_scroll()) return false;
+			const auto before = _scroll_offset;
+			// Three rows a notch, as a native tree scrolls.
+			scroll_to({0, _scroll_offset.y - e.delta * 3 * rowHeight_ / 120});
+			if (_scroll_offset == before) return false;
+			notify_scroll_changed();
+			return true;
+		}, [this](const ::ui::scale_changed_event& e)
+		{
+			view_base::on_event(e);
+			if (auto* const mc = metrics()) update_metrics(*mc);
+			rows_changed();
+		});
 	}
 
 	void FolderTreeView::update_metrics(render::measure_context& mc)
@@ -578,6 +578,7 @@ namespace iw::folders
 		_content_extent = {_view_extent.cx, count * rowHeight_ + padding_ * 2};
 		clamp_scroll_offset();
 		invalidate();
+		notify_scroll_changed();
 	}
 
 	void FolderTreeView::ensure_visible(const size_t row)
@@ -588,7 +589,28 @@ namespace iw::folders
 		if (top - padding_ < offset.y) offset.y = top - padding_;
 		else if (top + rowHeight_ + padding_ > offset.y + _view_extent.cy)
 			offset.y = top + rowHeight_ + padding_ - _view_extent.cy;
+		const auto before = _scroll_offset;
 		scroll_to(offset);
+		if (_scroll_offset != before) notify_scroll_changed();
+	}
+
+	void FolderTreeView::set_scroll_y(const int y)
+	{
+		const auto before = _scroll_offset;
+		scroll_to({0, y});
+		if (_scroll_offset != before) notify_scroll_changed();
+	}
+
+	std::vector<int> FolderTreeView::selection_marks() const
+	{
+		if (const auto selected = model_.selected_row(); selected && rowHeight_ > 0)
+			return {padding_ + static_cast<int>(*selected) * rowHeight_ + rowHeight_ / 2};
+		return {};
+	}
+
+	void FolderTreeView::notify_scroll_changed() const
+	{
+		if (scrollChanged_) scrollChanged_();
 	}
 
 	FolderTreeView::Hit FolderTreeView::hit_test(const core::pointi loc) const
@@ -636,7 +658,8 @@ namespace iw::folders
 			if constexpr (driveLetters)
 			{
 				const auto letter = path.root_name().wstring();
-				label = drive.vol_name.empty() ? letter : std::format(L"{} ({})", desktop::wide(drive.vol_name), letter);
+				label = drive.vol_name.empty() ? letter
+				                               : std::format(L"{} ({})", desktop::wide(drive.vol_name), letter);
 			}
 			else label = desktop::wide(drive.vol_name.empty() ? drive.name : drive.vol_name);
 			result.push_back({std::move(path), std::move(label), true});
@@ -662,119 +685,113 @@ namespace iw::folders
 		return result;
 	}
 
-	FolderPane::FolderPane(Events events) : events_(std::move(events)) {}
-
-	FolderPane::~FolderPane()
+	FolderTree::FolderTree(::ui::pane& /*pane*/, Events events) : events_(std::move(events)), view_(tree_events())
 	{
-		if (frame_) frame_->destroy();
 	}
 
-	bool FolderPane::create(const ::ui::frame_ptr& parent)
+	::ui::frame_style FolderTree::pane_style()
 	{
-		if (!parent) return false;
-		const auto weak = weak_from_this();
-		view_ = std::make_shared<FolderTreeView>(FolderTreeView::Events{[weak](const std::filesystem::path& folder)
-		{
-			const auto self = weak.lock();
-			if (const auto selected = self ? self->events_.selected : nullptr) selected(folder);
-		}, [weak](const std::filesystem::path& folder)
-		{
-			if (const auto self = weak.lock()) self->list(folder);
-		}});
 		auto style = theme::pane_style();
 		style.can_focus = false;
-		frame_ = parent->create_frame(weak, style);
-		if (!frame_ || frame_ == ::ui::no_frame())
+		return style;
+	}
+
+	FolderTreeView::Events FolderTree::tree_events()
+	{
+		// The view is the tree's, so what it calls back may reach the tree.
+		FolderTreeView::Events events;
+		events.selected = [this](const std::filesystem::path& folder)
 		{
-			frame_.reset();
-			return false;
-		}
-		refresh();
-		return true;
+			if (const auto selected = events_.selected) selected(folder);
+		};
+		events.list = [this](const std::filesystem::path& folder)
+		{
+			list(folder);
+		};
+		return events;
 	}
 
-	void FolderPane::reveal(const std::filesystem::path& path)
+	FolderTree::~FolderTree() = default;
+
+	void FolderTree::reveal(const std::filesystem::path& path)
 	{
-		if (view_ && !path.empty()) view_->reveal(path);
+		if (!path.empty()) view_.reveal(path);
 	}
 
-	void FolderPane::refresh()
+	void FolderTree::refresh()
 	{
-		const auto weak = weak_from_this();
 		const auto generation = ++rootsGeneration_;
-		work::queue(work::Queue::shell, [weak, generation]
+		// Made here, on the UI thread, and called there with the drives the worker lists: nothing once the tree has
+		// gone, or has listed them again since.
+		auto listed = scope_.guard([this, generation](std::vector<Folder> drives)
+		{
+			if (generation == rootsGeneration_) view_.set_roots(std::move(drives));
+		});
+		work::queue(work::Queue::shell, [listed]
 		{
 			auto drives = folder_roots();
-			::platform::run_ui([weak, generation, drives = std::move(drives)]() mutable
-			{
-				const auto self = weak.lock();
-				if (self && self->view_ && generation == self->rootsGeneration_) self->view_->set_roots(std::move(drives));
-			});
+			::platform::run_ui([listed, drives = std::move(drives)]() mutable { listed(std::move(drives)); });
 		});
 	}
 
-	bool FolderPane::has_focus() const
+	bool FolderTree::has_focus() const
 	{
-		return view_ && view_->has_focus();
+		return view_.has_focus();
 	}
 
-	void FolderPane::focus()
+	void FolderTree::focus()
 	{
-		if (view_) view_->focus();
+		view_.focus();
 	}
 
-	void FolderPane::list(const std::filesystem::path& folder)
+	void FolderTree::list(const std::filesystem::path& folder)
 	{
-		const auto weak = weak_from_this();
-		work::queue(work::Queue::shell, [weak, folder]
+		auto listed = scope_.guard([this, folder](std::vector<Folder> subfolders)
+		{ view_.listed(folder, std::move(subfolders)); });
+		work::queue(work::Queue::shell, [listed, folder]
 		{
 			const auto exiting = work::exit_token();
 			auto subfolders = list_subfolders(folder, exiting);
 			if (exiting.stop_requested()) return;
 			if (!subfolders) diagnostics::write(std::format(L"The folder tree could not list {}.\n", folder.wstring()));
-			::platform::run_ui(
-				[weak, folder, subfolders = std::move(subfolders).value_or(std::vector<Folder>{})]() mutable
-			{
-				if (const auto self = weak.lock(); self && self->view_) self->view_->listed(folder, std::move(subfolders));
-			});
+			::platform::run_ui([listed, subfolders = std::move(subfolders).value_or(std::vector<Folder>{})]() mutable
+			{ listed(std::move(subfolders)); });
 		});
 	}
 
-	void FolderPane::on_window_layout(render::measure_context& mc, const core::sizei extent, const bool is_minimized)
+	void FolderTree::on_window_layout(render::measure_context& mc, const core::sizei extent, const bool is_minimized)
 	{
-		if (is_minimized || !view_) return;
-		view_->layout(mc, core::recti(extent));
+		if (is_minimized) return;
+		view_.layout(mc, core::recti(extent));
 	}
 
-	void FolderPane::on_window_paint(render::draw_context& dc)
+	void FolderTree::on_window_paint(render::draw_context& dc)
 	{
-		if (!frame_) return;
 		dc.clear(to_core(theme::color_of(theme::Role::window)));
-		if (view_) view_->render(dc, {});
+		view_.render(dc, {});
 	}
 
-	void FolderPane::visit_elements(const std::function<void(const ::ui::element_ptr&, core::pointi)>& visit)
+	void FolderTree::visit_elements(core::function_ref<void(::ui::element&, core::pointi)> visit)
 	{
-		if (view_) visit(view_, {});
+		visit(view_, {});
 	}
 
-	std::optional<std::filesystem::path> FolderPane::drop_target(const core::pointi loc) const
+	std::optional<std::filesystem::path> FolderTree::drop_target(const core::pointi loc) const
 	{
-		if (!view_) return std::nullopt;
 		// The selected folder takes a drop below the last one.
-		auto target = view_->folder_at(loc);
-		if (!target) target = view_->model().selected_path();
+		auto target = view_.folder_at(loc);
+		if (!target) target = view_.model().selected_path();
 		return target;
 	}
 
-	::platform::drop_effect FolderPane::drag_over(const ::platform::clipboard_data& data, const ::platform::key_state keys,
-	                                              const core::pointi loc)
+	::platform::drop_effect FolderTree::drag_over(const ::platform::clipboard_data& data,
+	                                              const ::platform::key_state keys, const core::pointi loc)
 	{
 		if (!data.has_drop_files() || !drop_target(loc)) return ::platform::drop_effect::none;
 		return keys.shift ? ::platform::drop_effect::move : ::platform::drop_effect::copy;
 	}
 
-	::platform::drop_effect FolderPane::drag_drop(::platform::clipboard_data& data, const ::platform::key_state keys,
+	::platform::drop_effect FolderTree::drag_drop(::platform::clipboard_data& data, const ::platform::key_state keys,
 	                                              const core::pointi loc)
 	{
 		const auto target = drop_target(loc);

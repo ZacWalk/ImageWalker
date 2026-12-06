@@ -3097,3 +3097,140 @@ IW_TEST(StopThreadWakesAndJoinsABlockedWorker)
 }
 
 #endif
+
+IW_TEST(InterlacedThumbnailAvoidsMultiPassOverflowAndFlushesAllRows)
+{
+	IW::Image thumb;
+	{
+		IW::ImageStreamThumbnailCore<IW::IImageStream, true> stream(thumb, CSize(20, 20), false);
+		stream.CreatePage(CRect(0, 0, 40, 41), IW::PixelFormat::PF32, false);
+		std::vector<COLORREF> passZero(40, IW::RGBA(0, 0, 0, 255));
+		std::vector<COLORREF> finalRow(40, IW::RGBA(80, 160, 240, 255));
+		// Simulate multi-pass interlaced decoding where every row arrives multiple times.
+		for (int pass = 0; pass < 7; ++pass)
+		{
+			const auto& row = pass == 6 ? finalRow : passZero;
+			for (int y = 0; y < 41; ++y)
+				stream.SetBitmap(y, row.data());
+		}
+		stream.Flush();
+	}
+	IW_CHECK(!thumb.IsEmpty());
+	if (thumb.IsEmpty()) return;
+	const IW::Page page = thumb.GetFirstPage();
+	IW_CHECK_EQ(page.GetWidth(), 20);
+	IW_CHECK_EQ(page.GetHeight(), 20);
+	const COLORREF bottomPixel = PixelAt(thumb, 10, page.GetHeight() - 1);
+	IW_CHECK_EQ(IW::GetR(bottomPixel), 80u);
+	IW_CHECK_EQ(IW::GetG(bottomPixel), 160u);
+	IW_CHECK_EQ(IW::GetB(bottomPixel), 240u);
+}
+
+IW_TEST(CropConvertPreviewAndGifWritePreserveMetadataAndCallerState)
+{
+	IW::Image alpha = MakeAlphaImage(32, 24, 0x80);
+	const BYTE tagBytes[] = { 'I', 'W', 'T', 'A', 'G' };
+	alpha.SetMetaData(IW::MetaData(IW::MetaDataTypes::PROFILE_ICC, tagBytes, sizeof(tagBytes)));
+
+	IW::Image cropped;
+	IW_CHECK(IW::Crop(alpha, cropped, CRect(4, 4, 20, 20), IW::CNullStatus::Instance));
+	IW_CHECK(cropped.HasMetaData(IW::MetaDataTypes::PROFILE_ICC));
+
+	IW::Image converted = alpha.Clone();
+	converted.ConvertTo(IW::PixelFormat::PF32Alpha);
+	IW_CHECK(converted.HasMetaData(IW::MetaDataTypes::PROFILE_ICC));
+	IW_CHECK_EQ(IW::GetA(converted.GetFirstPage().GetSurfaceLock()->GetPixel(5, 5)), 0x80u);
+
+	// Narrow panorama must clamp preview extent to >= 1 instead of throwing.
+	IW::Image pano = MakeTrueColourImage(500, 1, IW::PixelFormat::PF24);
+	IW::Image preview = IW::CreatePreview(pano, CSize(64, 64), true);
+	IW_CHECK(!preview.IsEmpty());
+	if (!preview.IsEmpty())
+		IW_CHECK_EQ(preview.GetFirstPage().GetHeight(), 1);
+
+	// Writing a paletted GIF must not mutate the caller's const image palette.
+	IW::Image pal = MakePalettedImage(16, 16);
+	pal.GetFirstPage().GetPalette()[0] = IW::RGBA(12, 34, 56, 0);
+	CLoadGif gif;
+	IW::SimpleBlob encoded;
+	IW::StreamBlob<IW::SimpleBlob> out(encoded);
+	IW_CHECK(gif.Write(_T("GIF"), &out, pal, IW::CodecSettings(), IW::CNullStatus::Instance));
+	IW_CHECK_EQ(IW::GetA(pal.GetFirstPage().GetPalette()[0]), 0u);
+	IW_CHECK((pal.GetFirstPage().GetFlags() & IW::PageFlags::HasTransparent) == 0u);
+}
+
+IW_TEST(AnimatedRenderAppliesDisposalAfterDisplayingFrame)
+{
+	IW::Image anim;
+	IW::Page& frame0 = anim.CreatePage(CRect(0, 0, 8, 8), IW::PixelFormat::PF32);
+	frame0.SetDisposalMethod(2);
+	frame0.GetSurfaceLock()->SetPixel(2, 2, IW::RGBA(200, 10, 20, 255));
+	IW::Page& frame1 = anim.CreatePage(CRect(4, 4, 8, 8), IW::PixelFormat::PF32);
+	frame1.SetDisposalMethod(1);
+	frame1.GetSurfaceLock()->SetPixel(1, 1, IW::RGBA(10, 220, 30, 255));
+
+	IW::Image rendered;
+	IW_CHECK(anim.Render(rendered));
+	IW_CHECK_EQ(rendered.GetPageCount(), 2u);
+	if (rendered.GetPageCount() != 2u) return;
+
+	// Frame 0 must still carry its pixel; frame 1 must see the cleared canvas at (2, 2).
+	const COLORREF p0 = rendered.GetPage(0).GetSurfaceLock()->GetPixel(2, 2);
+	const COLORREF p1Cleared = rendered.GetPage(1).GetSurfaceLock()->GetPixel(2, 2);
+	const COLORREF p1Drawn = rendered.GetPage(1).GetSurfaceLock()->GetPixel(5, 5);
+	IW_CHECK_EQ(IW::GetR(p0), 200u);
+	IW_CHECK_EQ(IW::GetR(p1Cleared), 0u);
+	IW_CHECK_EQ(IW::GetG(p1Drawn), 220u);
+}
+
+IW_TEST(HtmlFriendlyLongPathsArchiveUtf8AndExposureEdgeCases)
+{
+	IW_CHECK(IW::HtmlFriendlyToText(_T("a&"), -1) == CString(_T("a&")));
+	IW_CHECK(IW::HtmlFriendlyToText(_T("a&#x"), -1) == CString(_T("a")));
+	IW_CHECK(IW::HtmlFriendlyToText(_T("A &amp; &#8217; B"), -1) == CString(_T("A & \x2019 B")));
+
+	IW::CameraSettings cam;
+	cam.ExposureTime.numerator = 0;
+	cam.ExposureTime.denominator = 100;
+	IW_CHECK(cam.FormatExposureTime().IsEmpty());
+
+	CString longDir(_T("C:\\"));
+	for (int i = 0; i < 40; ++i)
+		longDir += _T("subdir_123\\");
+	IW::CFilePath longPath(longDir + _T("photo.jpeg"));
+	IW_CHECK(longPath.GetFileName() == CString(_T("photo")));
+	longPath.SetExtension(_T(".png"));
+	IW_CHECK(longPath.ToString() == longDir + _T("photo.png"));
+
+	// Archive UTF-8 string round-trip and malformed NodeEnd rejection.
+	const CString unicodeValue(_T("Caf\u00e9 \u65e5\u672c"));
+	IW::SimpleBlob archived;
+	{
+		IW::Serialize::ArchiveStore store;
+		store(IW::Serialize::NamedType::Title, unicodeValue);
+		IW::StreamBlob<IW::SimpleBlob> out(archived);
+		store.Store(out);
+	}
+	{
+		IW::StreamConstBlob in(archived);
+		IW::Serialize::ArchiveLoad load(in);
+		CString roundTripped;
+		load(IW::Serialize::NamedType::Title, roundTripped);
+		IW_CHECK(roundTripped == unicodeValue);
+	}
+	{
+		const DWORD badType = IW::Serialize::NamedType::NodeEnd | IW::Serialize::NamedType::Title;
+		IW::StreamConstBlob badIn(reinterpret_cast<LPCBYTE>(&badType), sizeof(badType));
+		bool threw = false;
+		try
+		{
+			IW::Serialize::ArchiveLoad badLoad(badIn);
+		}
+		catch (const IW::invalid_file&)
+		{
+			threw = true;
+		}
+		IW_CHECK(threw);
+	}
+}
+

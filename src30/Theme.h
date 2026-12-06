@@ -68,8 +68,8 @@ namespace iw::theme
 	::ui::style::theme palette(Look look);
 	// What a frame clears to and draws text and a selection in.
 	render::color_style frame_colors();
-	// How each of ImageWalker's panes is made: a child of the window, ticking twenty times a second, taking drops,
-	// in the frame colours. A pane takes the keyboard when its view asks for it.
+	// How each of ImageWalker's panes is made: a region of the window ticking twenty times a second, taking drops, in
+	// the frame colours. A pane takes the keyboard when its view asks for it.
 	::ui::frame_style pane_style();
 
 	constexpr core::color32 packed(const iw::color value)

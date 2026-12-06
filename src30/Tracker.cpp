@@ -13,6 +13,7 @@
 #include <array>
 #include <cmath>
 #include <format>
+#include <set>
 #include <sstream>
 
 namespace iw::media
@@ -25,6 +26,90 @@ namespace iw::media
 		// The most a seek plays unheard to reach the moment it asked for from the row libopenmpt placed it at: a row of
 		// the slowest tempo lasts a few seconds.
 		constexpr double maximumPlaceSeconds = 30.0;
+		constexpr std::int64_t maximumUseCells = 4'000'000;
+
+		std::vector<TrackerBankUse> read_bank_use(const openmpt::module& module, const int bankSize)
+		{
+			const int channels = (std::max)(0, module.get_num_channels());
+			std::vector<TrackerBankUse> use(static_cast<size_t>((std::max)(0, bankSize)));
+			std::vector<std::uint8_t> heard(use.size() * static_cast<size_t>(channels));
+			std::vector<int> last(static_cast<size_t>(channels));
+			std::int64_t cells = 0;
+
+			for (int o = 0; o < module.get_num_orders(); ++o)
+			{
+				const int pattern = module.get_order_pattern(o);
+				const int rows = module.get_pattern_num_rows(pattern);
+				cells += static_cast<std::int64_t>(rows) * channels;
+				if (cells > maximumUseCells) return {};
+
+				for (int r = 0; r < rows; ++r)
+				{
+					for (int c = 0; c < channels; ++c)
+					{
+						const int instrument = module.get_pattern_row_channel_command(
+							pattern, r, c, openmpt::module::command_instrument);
+						if (instrument > 0) last[static_cast<size_t>(c)] = instrument;
+
+						const int note = module.get_pattern_row_channel_command(pattern, r, c,
+						                                                        openmpt::module::command_note);
+						const int entry = last[static_cast<size_t>(c)] - 1;
+						if (note < 1 || note > trackerHighestNote || entry < 0 ||
+						    entry >= static_cast<int>(use.size()))
+							continue;
+
+						auto& u = use[static_cast<size_t>(entry)];
+						u.lowest = u.notes == 0 ? note : (std::min)(u.lowest, note);
+						u.highest = (std::max)(u.highest, note);
+						++u.notes;
+						heard[static_cast<size_t>(entry) * static_cast<size_t>(channels) + static_cast<size_t>(c)] = 1;
+					}
+				}
+			}
+
+			for (size_t i = 0; i < use.size(); ++i)
+			{
+				const auto first = heard.begin() + static_cast<std::ptrdiff_t>(i * static_cast<size_t>(channels));
+				use[i].channels = static_cast<int>(std::count(first, first + channels, std::uint8_t{1}));
+			}
+			return use;
+		}
+
+		std::vector<bool> read_empty_channels(const openmpt::module& module)
+		{
+			const int channels = (std::max)(0, module.get_num_channels());
+			std::vector<bool> empty(static_cast<size_t>(channels), true);
+			std::set<int> patterns;
+			std::int64_t cells = 0;
+
+			for (int o = 0; o < module.get_num_orders(); ++o)
+			{
+				const int pattern = module.get_order_pattern(o);
+				if (!patterns.insert(pattern).second) continue;
+				const int rows = module.get_pattern_num_rows(pattern);
+				cells += static_cast<std::int64_t>(rows) * channels;
+				if (cells > maximumUseCells) return {};
+
+				for (int r = 0; r < rows; ++r)
+				{
+					for (int c = 0; c < channels; ++c)
+					{
+						if (!empty[static_cast<size_t>(c)]) continue;
+						for (const auto command : {openmpt::module::command_note, openmpt::module::command_instrument,
+						                           openmpt::module::command_volumeffect,
+						                           openmpt::module::command_effect})
+						{
+							if (module.get_pattern_row_channel_command(pattern, r, c, command) != 0)
+							{
+								empty[static_cast<size_t>(c)] = false;
+								break;
+							}
+						}
+					}
+				}
+			}
+			return empty;
+		}
 
 		// The formats Diffractor plays as tracker modules, which libopenmpt reads.
 		constexpr std::array trackerExtensions{L"669",  L"amf", L"ams", L"dbm",   L"digi", L"dmf",  L"dsm",
@@ -95,8 +180,12 @@ namespace iw::media
 			details->message = module.get_metadata("message_raw");
 			details->duration = module.get_duration_seconds();
 			details->channels = module.get_channel_names();
+			details->emptyChannels = read_empty_channels(module);
 			details->samples = module.get_sample_names();
 			details->instruments = module.get_instrument_names();
+			if (module.get_num_instruments() > 0)
+				details->instrumentUse = read_bank_use(module, module.get_num_instruments());
+			else details->sampleUse = read_bank_use(module, module.get_num_samples());
 			details->patterns = module.get_num_patterns();
 			details->orders = module.get_num_orders();
 			for (int p = 0; p < details->patterns && details->cell.empty(); ++p)
@@ -180,6 +269,9 @@ namespace iw::media
 				place(first);
 				cacheStart_ = nextSample_ = first;
 				pattern_.reset();
+				previousPattern_.reset();
+				nextPattern_.reset();
+				lastOrder_ = -1;
 				std::scoped_lock dataLock(dataMutex_);
 				frames_.clear();
 				++revision_;
@@ -275,20 +367,40 @@ namespace iw::media
 	void TrackerRender::publish(const std::uint64_t first, const std::uint64_t end)
 	{
 		auto& module = decoder_->module;
+		const auto order = module.get_current_order();
 		const auto index = module.get_current_pattern();
-		if (!pattern_ || pattern_->index != index)
+		if (!pattern_ || pattern_->index != index || order != lastOrder_)
 		{
+			if (pattern_ && lastOrder_ >= 0 && order == lastOrder_ + 1)
+			{
+				previousPattern_ = pattern_;
+				previousRow_ = pattern_->rows - 1;
+			}
+			else
+			{
+				const int before = order - 1;
+				previousPattern_ = before >= 0 ? formatted(module.get_order_pattern(before)) : nullptr;
+				previousRow_ = previousPattern_ ? previousPattern_->rows - 1 : 0;
+			}
 			pattern_ = formatted(index);
-			// Only the pattern playing stays formatted.
-			std::erase_if(formatted_, [this](const auto& entry) { return entry.second != pattern_; });
+			const int after = order + 1;
+			nextPattern_ = after < module.get_num_orders() ? formatted(module.get_order_pattern(after)) : nullptr;
+			lastOrder_ = order;
+			std::erase_if(formatted_, [this](const auto& entry)
+			{
+				return entry.second != pattern_ && entry.second != previousPattern_ && entry.second != nextPattern_;
+			});
 		}
 
 		TrackerFrame frame;
-		frame.order = module.get_current_order();
+		frame.order = order;
 		frame.row = module.get_current_row();
 		frame.speed = module.get_current_speed();
 		frame.tempo = module.get_current_tempo2();
 		frame.pattern = pattern_;
+		frame.previousPattern = previousPattern_;
+		frame.previousRow = previousRow_;
+		frame.nextPattern = nextPattern_;
 		frame.levels.reserve(static_cast<size_t>(module.get_num_channels()));
 		for (int c = 0; c < module.get_num_channels(); ++c)
 			frame.levels.push_back(module.get_current_channel_vu_mono(c));

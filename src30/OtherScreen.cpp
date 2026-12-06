@@ -53,7 +53,8 @@ namespace iw
 		::ui::surface_element::style style;
 		style.background = core::color(0.0f, 0.0f, 0.0f, 1.0f);
 		style.sampler = render::texture_sampler::bilinear;
-		surface_ = std::make_shared<::ui::surface_element>(style);
+		surface_ = std::make_unique<::ui::surface_element>(style);
+		emptyIcon_.present(::platform::load_app_icon(), ::ui::no_frame());
 		zoom_.set_enlarge(true);
 	}
 
@@ -63,26 +64,18 @@ namespace iw
 		::ui::stop_animation(this);
 	}
 
-	bool OtherScreen::show(const ::ui::frame_ptr& owner, const core::recti monitor)
+	bool OtherScreen::show(::ui::frame& owner, const core::recti monitor)
 	{
 		if (!frame_)
 		{
-			if (!owner) return false;
 			::ui::frame_style style;
 			style.hardware_accelerated = true;
-			style.child = false;
 			style.presentation = true;
 			// Ticked, so Close fades out once the pointer rests.
 			style.timer = std::chrono::milliseconds(200);
 			style.colors = {core::rgba(0, 0, 0), core::rgba(255, 255, 255), core::rgba(0, 120, 215)};
-			binding_ = std::shared_ptr<::ui::frame_host>(this, [](::ui::frame_host*) {});
-			frame_ = owner->create_frame(binding_, style);
-			if (!frame_ || frame_ == ::ui::no_frame())
-			{
-				frame_.reset();
-				binding_.reset();
-				return false;
-			}
+			frame_ = owner.create_frame(*this, style);
+			if (!frame_) return false;
 			monitor_ = {};
 		}
 		if (monitor_ != monitor)
@@ -96,8 +89,7 @@ namespace iw
 
 	void OtherScreen::hide()
 	{
-		if (const auto frame = std::exchange(frame_, nullptr)) frame->destroy();
-		binding_.reset();
+		frame_.reset();
 		monitor_ = {};
 		drag_ = Drag::none;
 		closeHover_ = closePressed_ = false;
@@ -136,9 +128,16 @@ namespace iw
 		return ::core::pointd(centre.x / static_cast<double>(extent.cx), centre.y / static_cast<double>(extent.cy));
 	}
 
-	void OtherScreen::present(::core::const_surface_ptr picture, const bool still)
+	void OtherScreen::present(const ::core::const_surface_ptr& picture, const bool still)
 	{
 		if (picture == surface_->picture() && (still && picture) == still_) return;
+		if (drag_ != Drag::none)
+		{
+			// A gesture's saved zoom belongs to the old source, not the photo or decode replacing it.
+			if (drag_ == Drag::inspect) zoom_ = dragFrom_;
+			drag_ = Drag::none;
+			if (frame_) frame_->capture_pointer(false);
+		}
 		const bool same = picture && surface_->picture() && picture->dimensions() == surface_->picture()->dimensions();
 		if (!picture) subtitle_.clear();
 		still_ = still && picture;
@@ -146,8 +145,7 @@ namespace iw
 		// as the window carries its zoom from one to the next.
 		if (still_ && (!same || zoom_.source() != app::sizei(picture->dimensions())))
 			zoom_.carry_to_source(picture->dimensions(), viewport());
-		if (drag_ != Drag::none && !still_) drag_ = Drag::none;
-		surface_->present(picture, frame_);
+		surface_->present(picture, frame_ ? *frame_ : ::ui::no_frame());
 		zoom_changed();
 		// A picture of another size, or none, lays the screen out again around it.
 		if (frame_ && !same) frame_->invalidate();
@@ -256,6 +254,12 @@ namespace iw
 		surface_->bounds = client;
 		place();
 		surface_->render(dc, {});
+		if (!surface_->picture() || surface_->picture()->empty())
+		{
+			const auto size = (std::max)(0, (std::min)({core::round(128 * dc.scale_factor), extent.cx, extent.cy}));
+			emptyIcon_.bounds = core::center_rect(core::sizei{size, size}, client);
+			emptyIcon_.render(dc, {});
+		}
 
 		const auto picture = surface_->picture_bounds();
 		if (still_ && windowShown_ && !picture.is_empty())
@@ -396,6 +400,18 @@ namespace iw
 		show_close(false);
 	}
 
+	bool OtherScreen::on_event(const ::ui::frame_event& event)
+	{
+		return ::ui::dispatch(event, [this](const ::ui::destroy_event&) { on_window_destroy(); },
+		                      [this](const ::ui::pointer_move_event& e) { on_pointer_move(e); },
+		                      [this](const ::ui::pointer_down_event& e) { on_pointer_down(e); },
+		                      [this](const ::ui::pointer_up_event& e) { on_pointer_up(e); },
+		                      [this](const ::ui::double_click_event& e) { on_double_click(e); },
+		                      [this](const ::ui::pointer_leave_event& e) { on_pointer_leave(e); },
+		                      [this](const ::ui::wheel_event& e) -> bool { return on_wheel(e); },
+		                      [this](const ::ui::tick_event&) { tick(); });
+	}
+
 	bool OtherScreen::on_wheel(const ::platform::wheel_event& e)
 	{
 		if (!zooms()) return false;
@@ -453,11 +469,13 @@ namespace iw
 
 	void OtherScreen::on_window_destroy()
 	{
+		// Its window went with its owner's: the frame, which goes once the event has returned, is let go.
 		frame_.reset();
 	}
 
-	void OtherScreen::visit_elements(const std::function<void(const ::ui::element_ptr&, core::pointi)>& visit)
+	void OtherScreen::visit_elements(core::function_ref<void(::ui::element&, core::pointi)> visit)
 	{
-		visit(surface_, {});
+		if (surface_) visit(*surface_, {});
+		visit(emptyIcon_, {});
 	}
 }

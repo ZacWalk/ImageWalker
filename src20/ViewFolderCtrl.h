@@ -115,7 +115,6 @@ public:
 		SetScrollSizeList(true);
 		UpdateBars();
 		ResetCounters();
-		UpdateScrollSize();
 		Invalidate();
 	}
 
@@ -602,9 +601,10 @@ public:
 		return ::SendMessage(IW::GetMainWindow(), uMsg, wParam, lParam);
 	}
 
-	LRESULT OnDestroy(UINT /*uMsg*/, WPARAM wParam, LPARAM lParam, BOOL& /*bHandled*/)
+	LRESULT OnDestroy(UINT /*uMsg*/, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 	{
 		ATLTRACE(_T("Destroy CFolderCtrl\n")); 		
+		bHandled = FALSE;
 		return 0;
 	}
 
@@ -666,6 +666,12 @@ public:
 
 		if (hdwp != nullptr)
 			::EndDeferWindowPos(hdwp);
+
+		if (_header.m_hWnd != nullptr && !_bFilmStrip && _displayMode == eViewDetail)
+		{
+			_header.SetWindowPos(nullptr, rect.left, rect.top, IW::Max(0, rect.right - cx - rect.left),
+			                     _pointScreenOrigin.y, SWP_NOZORDER | SWP_NOACTIVATE);
+		}
 
 		if (IW::HasVisibleStyle(_scrollV) != (cx > 0))
 		{
@@ -757,19 +763,21 @@ public:
 		if (!::IsClipboardFormatAvailable(CF_HDROP) &&
 			::IsClipboardFormatAvailable(CF_DIB))
 		{
-			OpenClipboard();
+			IW::Image dib;
+			if (OpenClipboard())
+			{
+				HGLOBAL hglb = ::GetClipboardData(CF_DIB); 
 
-			HGLOBAL hglb = ::GetClipboardData(CF_DIB); 
+				if (hglb)
+				{			  
+					dib.Copy(hglb);
+				}
 
-			if (hglb)
-			{			  
-				IW::Image dib;
-				dib.Copy(hglb);
-
-				SaveNewImage(dib);
+				::CloseClipboard();
 			}
 
-			::CloseClipboard();
+			if (!dib.IsEmpty())
+				SaveNewImage(dib);
 		}
 		else
 		{

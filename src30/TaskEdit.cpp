@@ -6,7 +6,10 @@
 #include "ImageResampler.h"
 #include "Paths.h"
 #include "Undo.h"
+#include <iw/imaging/detail/FileStream.h>
 #include <libdesktop/ui/dialogs.h>
+#include <libfiles/reader.h>
+#include <libfiles/scan.h>
 #include "Work.h"
 #include "Theme.h"
 #include "DesktopServices.h"
@@ -44,10 +47,15 @@ namespace iw
 			idAutoColor,
 			idResetColor,
 			idSaveHeading,
+			idHdrNotice,
 			idBackup,
 			idQuality,
 			idWebpQuality,
 			idWebpLossless,
+			idJxlQuality,
+			idJxlLossless,
+			idAvifQuality,
+			idAvifLossless,
 			idPerspective,
 			idAutoDocument,
 			idCrop,
@@ -72,11 +80,10 @@ namespace iw
 			const auto extension = paths::lowercase_extension(path);
 			if (paths::iequals(extension, L".jpg") || paths::iequals(extension, L".jpeg"))
 				return files::ImageSaveFormat::jpeg;
-			if (paths::iequals(extension, L".bmp")) return files::ImageSaveFormat::bmp;
-			if (paths::iequals(extension, L".tif") || paths::iequals(extension, L".tiff"))
-				return files::ImageSaveFormat::tiff;
 			if (paths::iequals(extension, L".png")) return files::ImageSaveFormat::png;
 			if (paths::iequals(extension, L".webp")) return files::ImageSaveFormat::webp;
+			if (paths::iequals(extension, L".jxl")) return files::ImageSaveFormat::jxl;
+			if (paths::iequals(extension, L".avif")) return files::ImageSaveFormat::avif;
 			return {};
 		}
 
@@ -253,6 +260,11 @@ namespace iw
 
 		divider(idSaveDivider);
 		heading(idSaveHeading, L"Save options", icon_index::save);
+		ui::Control hdrNotice;
+		hdrNotice.id = idHdrNotice;
+		hdrNotice.kind = ui::ControlKind::label;
+		hdrNotice.visible = false;
+		panel_.add(std::move(hdrNotice));
 		ui::Control backup;
 		backup.id = idBackup;
 		backup.kind = ui::ControlKind::label;
@@ -269,12 +281,16 @@ namespace iw
 				persist_options();
 			};
 		}
-		if (format_keeps_edits(L"photo.webp"))
+		const auto addModernFormat = [&](const wchar_t* sampleName, const int qualityId, const wchar_t* qualityLabel,
+		                                 const int losslessId, const wchar_t* losslessLabel, const char* qualityKey,
+		                                 const char* losslessKey, int& qualityVar, bool& losslessVar,
+		                                 const int defaultQuality)
 		{
-			webpQuality_ = std::clamp(store->get("Edit", "WebpQuality", 90), 1, 100);
-			webpLossless_ = store->get("Edit", "WebpLossless", false);
-			slider(idWebpQuality, L"WebP save quality", 1, 100, webpQuality_);
-			if (auto* quality = panel_.find(idWebpQuality))
+			if (!format_keeps_edits(sampleName)) return;
+			qualityVar = std::clamp(store->get("Edit", qualityKey, defaultQuality), 1, 100);
+			losslessVar = store->get("Edit", losslessKey, false);
+			slider(qualityId, qualityLabel, 1, 100, qualityVar);
+			if (auto* quality = panel_.find(qualityId))
 			{
 				quality->suffix = L"%";
 				quality->changed = [this]
@@ -283,17 +299,23 @@ namespace iw
 				};
 			}
 			ui::Control lossless;
-			lossless.id = idWebpLossless;
+			lossless.id = losslessId;
 			lossless.kind = ui::ControlKind::checkBox;
-			lossless.label = L"WebP lossless compression";
-			lossless.checked = webpLossless_;
+			lossless.label = losslessLabel;
+			lossless.checked = losslessVar;
 			lossless.changed = [this]
 			{
 				persist_options();
 			};
 			panel_.add(std::move(lossless));
-			panel_.set_enabled(idWebpQuality, !webpLossless_);
-		}
+			panel_.set_enabled(qualityId, !losslessVar);
+		};
+		addModernFormat(L"photo.webp", idWebpQuality, L"WebP save quality", idWebpLossless,
+		                L"WebP lossless compression", "WebpQuality", "WebpLossless", webpQuality_, webpLossless_, 90);
+		addModernFormat(L"photo.jxl", idJxlQuality, L"JPEG XL save quality", idJxlLossless,
+		                L"JPEG XL lossless compression", "JxlQuality", "JxlLossless", jxlQuality_, jxlLossless_, 90);
+		addModernFormat(L"photo.avif", idAvifQuality, L"AVIF save quality", idAvifLossless,
+		                L"AVIF lossless compression", "AvifQuality", "AvifLossless", avifQuality_, avifLossless_, 80);
 		if (auto* straighten = panel_.find(idStraighten))
 		{
 			straighten->readout = [](const int value)
@@ -384,6 +406,10 @@ namespace iw
 		source_ = {};
 		sourceSnapshot_.reset();
 		sourceDigest_.reset();
+		sourceHdr_ = false;
+		sourceGainMap_ = false;
+		sourceBitDepth_ = 8;
+		update_hdr_notice();
 		previewSource_.reset();
 		renderedPreview_ = {};
 		renderedSourceSize_ = {};
@@ -402,18 +428,59 @@ namespace iw
 		panel_.set_interactive(false);
 		set_status(std::format(L"Loading {}...", path_.filename().wstring()));
 		refresh_commands();
-		const auto weak = weak_from_this();
 		const auto path = path_;
-		if (!work::queue(work::Queue::image, [weak, path, generation]
+		// Made here, on the UI thread, and called there once the worker has read the photo: nothing once the task has
+		// gone, or loads another.
+		auto loaded = scope().guard(
+			[this, path, generation](files::DecodedImage decoded, std::optional<files::FileSnapshot> snapshot,
+		                             std::optional<std::array<unsigned char, 32>> digest, const bool hdr,
+		                             const bool gainMap, const int bitDepth)
+		{
+			if (loadGeneration_ != generation || !paths::equal(path_, path)) return;
+			loading_ = false;
+			panel_.set_interactive(valid_image(decoded));
+			source_ = std::move(decoded);
+			sourceSnapshot_ = snapshot;
+			sourceDigest_ = digest;
+			sourceHdr_ = hdr;
+			sourceGainMap_ = gainMap;
+			sourceBitDepth_ = bitDepth;
+			update_hdr_notice();
+			previewSource_.reset();
+			set_status_for_photo();
+			refresh_commands();
+			invalidate();
+		});
+		if (!work::queue(work::Queue::image, [loaded, path]
 		{
 			files::DecodedImage decoded;
 			std::optional<files::FileSnapshot> snapshot;
 			std::optional<std::array<unsigned char, 32>> digest;
+			bool hdr = false;
+			bool gainMap = false;
+			int bitDepth = 8;
 			try
 			{
 				snapshot = files::snapshot_file(path);
 				if (snapshot && snapshot->exists && !snapshot->directory && !snapshot->readOnly)
 				{
+					if (const auto input = imaging::open_file_stream(path))
+					{
+						try
+						{
+							libfiles::reader reader(*input);
+							const auto scanned = libfiles::scan(reader);
+							if (scanned.success)
+							{
+								hdr = scanned.hdr;
+								gainMap = scanned.gain_map;
+								if (scanned.picture.bit_depth > 0) bitDepth = static_cast<int>(scanned.picture.bit_depth);
+							}
+						}
+						catch (...)
+						{
+						}
+					}
 					decoded = files::load_image_for_area(path, previewLimit, previewLimit);
 					if (valid_image(decoded)) digest = files::file_digest(path);
 				}
@@ -423,20 +490,8 @@ namespace iw
 			{
 				decoded = {};
 			}
-			::platform::run_ui([weak, path, generation, snapshot, digest, decoded = std::move(decoded)]() mutable
-			{
-				const auto self = std::static_pointer_cast<TaskEdit>(weak.lock());
-				if (!self || self->loadGeneration_ != generation || !paths::equal(self->path_, path)) return;
-				self->loading_ = false;
-				self->panel_.set_interactive(valid_image(decoded));
-				self->source_ = std::move(decoded);
-				self->sourceSnapshot_ = snapshot;
-				self->sourceDigest_ = digest;
-				self->previewSource_.reset();
-				self->set_status_for_photo();
-				self->refresh_commands();
-				self->invalidate();
-			});
+			::platform::run_ui([loaded, snapshot, digest, hdr, gainMap, bitDepth, decoded = std::move(decoded)]() mutable
+			{ loaded(std::move(decoded), snapshot, digest, hdr, gainMap, bitDepth); });
 		}))
 		{
 			loading_ = false;
@@ -618,87 +673,75 @@ namespace iw
 	std::vector<CommandPtr> TaskEdit::commands()
 	{
 		if (!commands_.empty()) return commands_;
-		const auto weak = std::weak_ptr<TaskEdit>(std::static_pointer_cast<TaskEdit>(shared_from_this()));
-		const auto run = [weak](void (TaskEdit::*action)())
+		// The window's bars hold these, and may run or ask them after the task has gone: through the task's scope, they
+		// do nothing then.
+		const auto run = [this](void (TaskEdit::*action)())
 		{
-			return [weak, action]
-			{
-				if (const auto self = weak.lock()) (self.get()->*action)();
-			};
+			return scope().guard([this, action] { (this->*action)(); });
 		};
-		const auto when = [weak](bool (TaskEdit::*test)() const)
+		const auto when = [this](bool (TaskEdit::*test)() const)
 		{
-			return [weak, test]
-			{
-				const auto self = weak.lock();
-				return self && (self.get()->*test)();
-			};
+			return scope().guard([this, test] { return (this->*test)(); });
 		};
 		// Undo, Redo and Compare, then Diffractor's: Preview, the saves that move on, Save as and Save.
 		commands_ = {
 			make_command({.id = "edit_undo",
-			              .text = "&Undo",
-			              .icon = icon_index::undo,
-			              .keys = {accelerator(U'Z', true)},
-			              .invoke = run(&TaskEdit::undo_step),
-			              .enabled = when(&TaskEdit::can_undo_step)}),
+		                  .text = "&Undo",
+		                  .icon = icon_index::undo,
+		                  .keys = {accelerator(::platform::key::z, true)},
+		                  .invoke = run(&TaskEdit::undo_step),
+		                  .enabled = when(&TaskEdit::can_undo_step)}),
 			make_command({.id = "edit_redo",
-			              .text = "&Redo",
-			              .icon = icon_index::redo,
-			              .keys = {accelerator(U'Y', true)},
-			              .invoke = run(&TaskEdit::redo_step),
-			              .enabled = when(&TaskEdit::can_redo_step)}),
+		                  .text = "&Redo",
+		                  .icon = icon_index::redo,
+		                  .keys = {accelerator(::platform::key::y, true)},
+		                  .invoke = run(&TaskEdit::redo_step),
+		                  .enabled = when(&TaskEdit::can_redo_step)}),
 			make_command({.id = "edit_compare",
-			              .text = "&Compare",
-			              .icon = icon_index::compare,
-			              .tooltip = "Compare: the original and the result either side of a divider",
-			              .invoke = run(&TaskEdit::toggle_compare),
-			              .enabled = when(&TaskEdit::can_view),
-			              .checked = when(&TaskEdit::comparing)}),
+		                  .text = "&Compare",
+		                  .icon = icon_index::compare,
+		                  .tooltip = "Compare: the original and the result either side of a divider",
+		                  .invoke = run(&TaskEdit::toggle_compare),
+		                  .enabled = when(&TaskEdit::can_view),
+		                  .checked = when(&TaskEdit::comparing)}),
 			make_command({.id = "edit_preview",
-			              .text = "&Preview",
-			              .icon = icon_index::preview,
-			              .tooltip = "Preview: the result beside the original",
-			              .barText = "Preview",
-			              .invoke = run(&TaskEdit::toggle_preview),
-			              .enabled = when(&TaskEdit::can_view),
-			              .checked = when(&TaskEdit::previewing)}),
+		                  .text = "&Preview",
+		                  .icon = icon_index::preview,
+		                  .tooltip = "Preview: the result beside the original",
+		                  .barText = "Preview",
+		                  .invoke = run(&TaskEdit::toggle_preview),
+		                  .enabled = when(&TaskEdit::can_view),
+		                  .checked = when(&TaskEdit::previewing)}),
 			make_command({.id = "edit_save_previous",
-			              .text = "Save and open previous",
-			              .icon = icon_index::back_image,
-			              .tooltip = "Save the photo if it has changed, and open the previous one",
-			              .barText = "Save and open previous",
-			              .keys = {accelerator(::platform::keys::LEFT, false, false, true)},
-			              .invoke = run(&TaskEdit::previous_photo),
-			              .enabled = when(&TaskEdit::can_step)}),
+		                  .text = "Save and open previous",
+		                  .icon = icon_index::back_image,
+		                  .tooltip = "Save the photo if it has changed, and open the previous one",
+		                  .barText = "Save and open previous",
+		                  .keys = {accelerator(::platform::key::left, false, false, true)},
+		                  .invoke = run(&TaskEdit::previous_photo),
+		                  .enabled = when(&TaskEdit::can_step)}),
 			make_command({.id = "edit_save_next",
-			              .text = "Save and open next",
-			              .icon = icon_index::next_image,
-			              .tooltip = "Save the photo if it has changed, and open the next one",
-			              .barText = "Save and open next",
-			              .keys = {accelerator(::platform::keys::RIGHT, false, false, true)},
-			              .invoke = run(&TaskEdit::next_photo),
-			              .enabled = when(&TaskEdit::can_step)}),
+		                  .text = "Save and open next",
+		                  .icon = icon_index::next_image,
+		                  .tooltip = "Save the photo if it has changed, and open the next one",
+		                  .barText = "Save and open next",
+		                  .keys = {accelerator(::platform::key::right, false, false, true)},
+		                  .invoke = run(&TaskEdit::next_photo),
+		                  .enabled = when(&TaskEdit::can_step)}),
 			make_command({.id = "edit_save_as",
-			              .text = "Save &as...",
-			              .icon = icon_index::save_copy,
-			              .barText = "Save as",
-			              .keys = {accelerator(U'S', true, true)},
-			              .invoke = [weak]
-			              {
-				              if (const auto self = weak.lock()) self->save_as();
-			              },
-			              .enabled = when(&TaskEdit::can_save_as)}),
+		                  .text = "Save &as...",
+		                  .icon = icon_index::save_copy,
+		                  .barText = "Save as",
+		                  .keys = {accelerator(::platform::key::s, true, true)},
+		                  .invoke = scope().guard([this] { save_as(); }),
+		                  .enabled = when(&TaskEdit::can_save_as)}),
 			make_command({.id = "edit_save",
-			              .text = "&Save",
-			              .icon = icon_index::save,
-			              .barText = "Save",
-			              .keys = {accelerator(U'S', true)},
-			              .invoke = [weak]
-			              {
-				              if (const auto self = weak.lock()) self->save();
-			              },
-			              .enabled = when(&TaskEdit::can_save)}),
+		                  .text = "&Save",
+		                  .icon = icon_index::save,
+		                  .barText = "Save",
+		                  .keys = {accelerator(::platform::key::s, true)},
+		                  .invoke = scope().guard([this] { save(); }),
+		                  .enabled = when(&TaskEdit::can_save)}),
 		};
 		return commands_;
 	}
@@ -801,8 +844,7 @@ namespace iw
 		if (source_.width <= 0)
 		{
 			renderer.text(loading_ ? L"Loading..." : L"No photo to edit.", photoBounds_, gray,
-			              ui::TextFormat::center | ui::TextFormat::verticalCenter |
-			                  ui::TextFormat::singleLine);
+			              ui::TextFormat::center | ui::TextFormat::verticalCenter | ui::TextFormat::singleLine);
 			return;
 		}
 
@@ -979,21 +1021,22 @@ namespace iw
 	{
 		if (item >= stripPictures_.size() || item >= targets_.size() || stripPictures_[item].requested) return;
 		stripPictures_[item].requested = true;
-		const auto weak = weak_from_this();
-		work::queue(work::Queue::thumbnail, [weak, generation = stripGeneration_, item, path = targets_[item]]
+		// Made here, on the UI thread, and called there once the worker has read it: nothing once the task has gone, or
+		// its strip lists other photos.
+		auto shown = scope().guard([this, generation = stripGeneration_, item](files::DecodedImage decoded)
+		{
+			if (stripGeneration_ != generation || item >= stripPictures_.size()) return;
+			auto& picture = stripPictures_[item];
+			picture.width = decoded.width;
+			picture.height = decoded.height;
+			picture.pixels = std::move(decoded.pixels);
+			invalidate();
+		});
+		work::queue(work::Queue::thumbnail, [shown, path = targets_[item]]
 		{
 			auto decoded = files::load_thumbnail(path, stripPicture, stripPicture);
 			if (!valid_image(decoded)) decoded = {};
-			::platform::run_ui([weak, generation, item, decoded = std::move(decoded)]() mutable
-			{
-				const auto self = std::static_pointer_cast<TaskEdit>(weak.lock());
-				if (!self || self->stripGeneration_ != generation || item >= self->stripPictures_.size()) return;
-				auto& picture = self->stripPictures_[item];
-				picture.width = decoded.width;
-				picture.height = decoded.height;
-				picture.pixels = std::move(decoded.pixels);
-				self->invalidate();
-			});
+			::platform::run_ui([shown, decoded = std::move(decoded)]() mutable { shown(std::move(decoded)); });
 		});
 	}
 
@@ -1070,7 +1113,7 @@ namespace iw
 			draggingCompare_ = false;
 			if (holdingCompare_ || cancel) comparisonPosition_ = beforeComparisonDrag_;
 			holdingCompare_ = false;
-			if (frame_) frame_->capture_pointer(false);
+			pane_.frame().capture_pointer(false);
 			invalidate();
 			return;
 		}
@@ -1080,7 +1123,7 @@ namespace iw
 		if (cancel) write_controls();
 		cropDrag_ = edits::CropHandle::none;
 		cornerDrag_ = -1;
-		if (frame_) frame_->capture_pointer(false);
+		pane_.frame().capture_pointer(false);
 		set_status_for_photo();
 		refresh_commands();
 		invalidate();
@@ -1130,7 +1173,7 @@ namespace iw
 				beforeComparisonDrag_ = comparisonPosition_;
 				draggingCompare_ = true;
 				holdingCompare_ = !comparing_;
-				if (frame_) frame_->capture_pointer(true);
+				pane_.frame().capture_pointer(true);
 			}
 			if (draggingCompare_ && photoBounds_.width > 0)
 			{
@@ -1140,7 +1183,7 @@ namespace iw
 				if (message == ui::MouseMessage::leftButtonUp) finish_drag();
 				invalidate();
 			}
-			if (frame_) frame_->set_cursor(::platform::cursor::left_right);
+			pane_.frame().set_cursor(::platform::cursor::left_right);
 			return true;
 		}
 		if (content_dragging())
@@ -1227,7 +1270,7 @@ namespace iw
 				beforeDrag_ = edits_;
 				dragStart_ = input.point;
 				dragCrop_ = edits::effective_crop(original_size(), edits_);
-				if (frame_) frame_->capture_pointer(true);
+				pane_.frame().capture_pointer(true);
 				return true;
 			}
 		}
@@ -1241,18 +1284,18 @@ namespace iw
 	bool TaskEdit::content_key(const ui::KeyInput& input)
 	{
 		// clang-format off
-		if (input.key == ::platform::keys::ESCAPE && content_dragging()) { finish_drag(true); return true; }
+		if (input.key == ::platform::key::escape && content_dragging()) { finish_drag(true); return true; }
 		if (input.alt && !input.control && !input.shift)
 		{
-			if (input.key == ::platform::keys::RETURN) { save(); return true; }
-			if (input.key == ::platform::keys::LEFT) { step_photo(-1, true); return true; }
-			if (input.key == ::platform::keys::RIGHT) { step_photo(1, true); return true; }
+			if (input.key == ::platform::key::enter) { save(); return true; }
+			if (input.key == ::platform::key::left) { step_photo(-1, true); return true; }
+			if (input.key == ::platform::key::right) { step_photo(1, true); return true; }
 		}
-		if (input.control && input.key == U'Z') { undo(input.shift); return true; }
-		if (input.control && input.key == U'Y') { undo(true); return true; }
-		if (input.control && input.key == U'S') { if (input.shift) save_as(); else save(); return true; }
-		if (input.key == ::platform::keys::LEFT) return step_photo(-1, false);
-		if (input.key == ::platform::keys::RIGHT) return step_photo(1, false);
+		if (input.control && input.key == ::platform::key::z) { undo(input.shift); return true; }
+		if (input.control && input.key == ::platform::key::y) { undo(true); return true; }
+		if (input.control && input.key == ::platform::key::s) { if (input.shift) save_as(); else save(); return true; }
+		if (input.key == ::platform::key::left) return step_photo(-1, false);
+		if (input.key == ::platform::key::right) return step_photo(1, false);
 		// clang-format on
 		return false;
 	}
@@ -1358,46 +1401,43 @@ namespace iw
 
 	void TaskEdit::open_adjustment(ui::Control& control)
 	{
-		if (!frame_ || !control.showValue) return;
+		if (!control.showValue) return;
 		if (adjustmentId_ != control.id)
 		{
 			dismiss_adjustment(true);
-			const auto weak = weak_from_this();
+			// The field is the task's, and calls these while both are there.
 			ui::TextField::Options options;
 			options.text = control.readout ? control.readout(control.value) : std::to_wstring(control.value);
-			options.accepted = [weak]
+			options.accepted = [this]
 			{
-				if (const auto self = std::static_pointer_cast<TaskEdit>(weak.lock())) self->dismiss_adjustment(true);
+				dismiss_adjustment(true);
 			};
-			options.escaped = [weak]
+			options.escaped = [this]
 			{
-				if (const auto self = std::static_pointer_cast<TaskEdit>(weak.lock())) self->dismiss_adjustment(false);
+				dismiss_adjustment(false);
 			};
-			options.tabbed = [weak](const bool reverse)
+			options.tabbed = [this](const bool reverse)
 			{
-				if (const auto self = std::static_pointer_cast<TaskEdit>(weak.lock()))
-				{
-					self->dismiss_adjustment(true);
-					self->control_key({.key = ::platform::keys::TAB, .shift = reverse});
-				}
+				dismiss_adjustment(true);
+				control_key({.key = ::platform::key::tab, .shift = reverse});
 			};
-			adjustmentInput_ = add_text_field(control.id, std::move(options));
+			add_text_field(control.id, std::move(options));
 			adjustmentId_ = control.id;
 		}
 		layout_hosted_controls();
-		if (adjustmentInput_) adjustmentInput_->set_focus();
+		if (auto* const field = text_field(adjustmentId_)) field->set_focus();
 	}
 
 	void TaskEdit::dismiss_adjustment(const bool accept)
 	{
-		if (!adjustmentInput_) return;
-		const auto field = std::exchange(adjustmentInput_, {});
-		remove_text_field(field);
+		const auto* const field = adjustmentId_ ? text_field(adjustmentId_) : nullptr;
+		if (!field) return;
+		const auto text = field->text();
 		const int id = std::exchange(adjustmentId_, 0);
-		if (frame_ && accept) frame_->focus();
+		remove_text_field(id);
+		if (accept) pane_.frame().focus();
 		if (auto* control = panel_.find(id); control && accept)
 		{
-			const auto text = field->text();
 			wchar_t* end{};
 			const auto parsed = std::wcstod(text.c_str(), &end);
 			if (text.empty() || !end || *end != L'\0' || end == text.c_str() || !std::isfinite(parsed))
@@ -1416,14 +1456,15 @@ namespace iw
 
 	void TaskEdit::layout_hosted_controls()
 	{
-		if (!adjustmentInput_) return;
+		auto* const field = adjustmentId_ ? text_field(adjustmentId_) : nullptr;
+		if (!field) return;
 		if (const auto* control = panel_.find(adjustmentId_))
 		{
 			const auto bounds = control->valueHit;
-			const auto extent = ui::client_rect(frame_);
+			const auto extent = ui::client_rect(pane_.frame());
 			const bool visible = bounds.y >= metric(8) && bounds.bottom() <= extent.height - metric(8);
-			adjustmentInput_->show(visible);
-			if (visible) adjustmentInput_->set_bounds(bounds);
+			field->show(visible);
+			if (visible) field->set_bounds(bounds);
 		}
 	}
 
@@ -1436,10 +1477,38 @@ namespace iw
 	{
 		if (!dirty()) return Leaving::discard;
 		const int chosen = ask(std::format(L"{} has modifications.", path_.filename().wstring()),
-		                       L"Save them before leaving this photo?", {{1, L"Save"}, {2, L"Don't Save"}, {3, L"Cancel"}}, 1,
-		                       false);
+		                       L"Save them before leaving this photo?",
+		                       {{1, L"Save"}, {2, L"Don't Save"}, {3, L"Cancel"}}, 1, false);
 		if (chosen == 1) return Leaving::save;
 		return chosen == 2 ? Leaving::discard : Leaving::cancel;
+	}
+
+	void TaskEdit::update_hdr_notice()
+	{
+		auto* const notice = panel_.find(idHdrNotice);
+		if (!notice) return;
+		if (sourceHdr_)
+		{
+			notice->label = L"This photo is HDR. It is shown here in standard range; use Save as to keep the HDR "
+			                L"original intact.";
+			notice->visible = true;
+		}
+		else if (sourceGainMap_)
+		{
+			notice->label = L"This photo carries an HDR gain map. Use Save as to keep the original gain map intact.";
+			notice->visible = true;
+		}
+		else if (sourceBitDepth_ > 8)
+		{
+			notice->label = std::format(L"This photo is {}-bit. Use Save as to keep the original bit depth intact.",
+			                            sourceBitDepth_);
+			notice->visible = true;
+		}
+		else
+		{
+			notice->label.clear();
+			notice->visible = false;
+		}
 	}
 
 	void TaskEdit::persist_options()
@@ -1447,23 +1516,30 @@ namespace iw
 		const auto store = ::platform::settings();
 		if (const auto* quality = panel_.find(idQuality)) jpegQuality_ = std::clamp(quality->value, 10, 100);
 		store->write("Edit", "JpegQuality", jpegQuality_);
-		if (const auto* quality = panel_.find(idWebpQuality))
+		const auto savePair = [&](const int qualityId, const int losslessId, const char* qualityKey,
+		                          const char* losslessKey, int& qualityVar, bool& losslessVar)
 		{
-			webpQuality_ = std::clamp(quality->value, 1, 100);
-			store->write("Edit", "WebpQuality", webpQuality_);
-		}
-		if (const auto* lossless = panel_.find(idWebpLossless))
-		{
-			webpLossless_ = lossless->checked;
-			store->write("Edit", "WebpLossless", webpLossless_);
-			panel_.set_enabled(idWebpQuality, !webpLossless_);
-		}
+			if (const auto* quality = panel_.find(qualityId))
+			{
+				qualityVar = std::clamp(quality->value, 1, 100);
+				store->write("Edit", qualityKey, qualityVar);
+			}
+			if (const auto* lossless = panel_.find(losslessId))
+			{
+				losslessVar = lossless->checked;
+				store->write("Edit", losslessKey, losslessVar);
+				panel_.set_enabled(qualityId, !losslessVar);
+			}
+		};
+		savePair(idWebpQuality, idWebpLossless, "WebpQuality", "WebpLossless", webpQuality_, webpLossless_);
+		savePair(idJxlQuality, idJxlLossless, "JxlQuality", "JxlLossless", jxlQuality_, jxlLossless_);
+		savePair(idAvifQuality, idAvifLossless, "AvifQuality", "AvifLossless", avifQuality_, avifLossless_);
 	}
 
 	bool TaskEdit::save_to(const std::filesystem::path& destination, const bool inPlace)
 	{
 		finish_drag();
-		const auto keepAlive = weak_from_this().lock();
+		const ::platform::dispatch_scope dispatching;
 		saveError_.clear();
 		if (loading_ || saving_ || !valid_image(source_))
 		{
@@ -1509,15 +1585,29 @@ namespace iw
 		try
 		{
 			files::SaveOptions options;
-			options.quality = *format == files::ImageSaveFormat::webp ? webpQuality_ : jpegQuality_;
-			options.lossless = *format == files::ImageSaveFormat::webp && webpLossless_;
+			switch (*format)
+			{
+			case files::ImageSaveFormat::webp:
+				options.quality = webpQuality_;
+				options.lossless = webpLossless_;
+				break;
+			case files::ImageSaveFormat::jxl:
+				options.quality = jxlQuality_;
+				options.lossless = jxlLossless_;
+				break;
+			case files::ImageSaveFormat::avif:
+				options.quality = avifQuality_;
+				options.lossless = avifLossless_;
+				break;
+			default: options.quality = jpegQuality_; break;
+			}
 			options.metadataSource = path_;
 			options.carry = files::CarryMetadata::all;
 			const auto workerError = std::make_shared<std::wstring>();
-			const bool saved = work::run_waiting([source = path_, sourceSnapshot = *sourceSnapshot_,
-			                                              digest = sourceDigest_, destination,
-			                                              destinationSnapshot = *destinationSnapshot, inPlace,
-			                                              value = edits_, options, format = *format, workerError]
+			const bool saved = work::run_waiting(
+				[source = path_, sourceSnapshot = *sourceSnapshot_, digest = sourceDigest_, destination,
+			     destinationSnapshot = *destinationSnapshot, inPlace, value = edits_, options, format = *format,
+			     workerError]
 			{
 				const auto unchanged = [&]
 				{
@@ -1587,9 +1677,8 @@ namespace iw
 			if (!workerError->empty())
 			{
 				diagnostics::write(*workerError);
-				if (frame_)
-					::ui::show_message_box(frame_, desktop::utf8(*workerError), "Photo Edit recovery",
-					                       {::platform::message_box_buttons::ok, ::platform::message_box_icon::error});
+				::ui::show_message_box(pane_.frame(), desktop::utf8(*workerError), "Photo Edit recovery",
+				                       {::platform::message_box_buttons::ok, ::platform::message_box_icon::error});
 			}
 			return saved;
 		}
@@ -1615,7 +1704,7 @@ namespace iw
 		{
 			closingAfterSave_ = true;
 			++loadGeneration_;
-			::platform::run_ui([saved = host_.saved, destination] { saved(destination, true); });
+			scope().run_ui([this, destination] { host_.saved(destination, true); });
 		}
 		else
 		{
@@ -1625,25 +1714,34 @@ namespace iw
 		}
 	}
 
-	bool TaskEdit::save_as_jpeg()
+	bool TaskEdit::save_as_fallback()
 	{
+		const bool asAvif = (sourceHdr_ || sourceGainMap_ || sourceBitDepth_ > 8) && format_keeps_edits(L"photo.avif");
+		const wchar_t* formatName = asAvif ? L"AVIF" : L"JPEG";
+		const wchar_t* buttonText = asAvif ? L"As AVIF" : L"As JPEG";
+		const wchar_t* extension = asAvif ? L".avif" : L".jpg";
+		const wchar_t* filter = asAvif ? L"*.avif" : L"*.jpg;*.jpeg";
+		const wchar_t* description = asAvif ? L"AVIF image" : L"JPEG image";
+		const auto expectedFormat = asAvif ? files::ImageSaveFormat::avif : files::ImageSaveFormat::jpeg;
+
 		if (ask(std::format(L"{} cannot store these changes.", path_.extension().wstring()),
-		        L"The photo must be saved as a JPEG file instead. Choose a new filename.",
-		        {{1, L"As JPEG"}, {2, L"Cancel"}}, 1, false) != 1)
+		        std::format(L"The photo must be saved as a {} file instead. Choose a new filename.", formatName),
+		        {{1, buttonText}, {2, L"Cancel"}}, 1, false) != 1)
 			return false;
-		auto jpeg = path_;
-		jpeg.replace_extension(L".jpg");
-		const auto proposed = proposed_edit_path(jpeg);
+		auto candidate = path_;
+		candidate.replace_extension(extension);
+		const auto proposed = proposed_edit_path(candidate);
 		if (proposed.empty())
 		{
-			show_error(L"A free JPEG filename could not be found.");
+			show_error(std::format(L"A free {} filename could not be found.", formatName));
 			return false;
 		}
-		const auto chosen = choose_save_path(L"JPEG image", L"*.jpg;*.jpeg", proposed);
+		const auto chosen = choose_save_path(description, filter, proposed);
 		if (!chosen) return false;
-		if (format_for(*chosen) != files::ImageSaveFormat::jpeg)
+		if (format_for(*chosen) != expectedFormat)
 		{
-			show_error(L"Choose a .jpg or .jpeg filename for a JPEG image.");
+			show_error(asAvif ? L"Choose an .avif filename for an AVIF image."
+			                  : L"Choose a .jpg or .jpeg filename for a JPEG image.");
 			return false;
 		}
 		if (!save_to(*chosen, false))
@@ -1662,7 +1760,7 @@ namespace iw
 		finish_drag();
 		if (!dirty()) return true;
 		if (loading_ || !valid_image(source_)) return false;
-		if (!format_keeps_edits(path_)) return save_as_jpeg();
+		if (!format_keeps_edits(path_)) return save_as_fallback();
 		if (!save_to(path_, true))
 		{
 			report_save_error();
@@ -1671,7 +1769,7 @@ namespace iw
 		edits_ = {};
 		write_controls();
 		persist_options();
-		if (host_.saved) ::platform::run_ui([saved = host_.saved, path = path_] { saved(path, false); });
+		if (host_.saved) scope().run_ui([this, path = path_] { host_.saved(path, false); });
 		load_photo();
 		return true;
 	}
@@ -1680,17 +1778,31 @@ namespace iw
 	{
 		if (saving_ || loading_ || !valid_image(source_)) return false;
 		dismiss_adjustment(true);
-		if (!format_keeps_edits(path_)) return save_as_jpeg();
+		if (!format_keeps_edits(path_)) return save_as_fallback();
 		const auto proposed = proposed_edit_path(path_);
 		if (proposed.empty())
 		{
 			show_error(L"A free Save as filename could not be found.");
 			return false;
 		}
-		std::wstring filter = L"*.jpg;*.jpeg;*.png;*.bmp;*.tif;*.tiff";
+		std::wstring filter = L"*.jpg;*.jpeg;*.png";
 		if (format_keeps_edits(L"photo.webp")) filter += L";*.webp";
+		if (format_keeps_edits(L"photo.jxl")) filter += L";*.jxl";
+		if (format_keeps_edits(L"photo.avif")) filter += L";*.avif";
 		const auto chosen = choose_save_path(L"Image", filter, proposed);
 		if (!chosen) return false;
+		if (sourceHdr_ || sourceGainMap_)
+		{
+			const auto ext = chosen->extension().wstring();
+			const std::wstring warning =
+				sourceHdr_
+					? std::format(L"{} files saved here will be standard range (SDR), discarding HDR. Save it anyway?",
+			                      ext)
+					: std::format(
+						  L"{} files saved here will not keep the HDR gain map. Save it anyway?", ext);
+			if (ask(L"HDR information will not be kept", warning, {{1, L"Save"}, {2, L"Cancel"}}, 1, false) != 1)
+				return false;
+		}
 		if (!save_to(*chosen, false))
 		{
 			report_save_error();

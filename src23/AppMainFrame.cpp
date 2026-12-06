@@ -579,7 +579,11 @@ void CMainFrame::SaveToRegistry()
 	IW::MemZero(&wp, sizeof(WINDOWPLACEMENT));
 	wp.length = sizeof(WINDOWPLACEMENT);
 
-	if (GetWindowPlacement(&wp))
+	if (IsFullScreen() && _wpBeforeFullScreen.length == sizeof(WINDOWPLACEMENT))
+	{
+		App.Settings.Placement = _wpBeforeFullScreen;
+	}
+	else if (GetWindowPlacement(&wp))
 	{
 		App.Settings.Placement = wp;
 	}

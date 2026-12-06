@@ -331,17 +331,15 @@ private:
 			{
 				x -= nWidthIn;
 
-				int strength1 = MulDiv(nWidthOut - x, 255, nWidthOut);
-				int strength2 = 255 - strength1;
+				const int strength1 = std::clamp(MulDiv(nWidthOut - x, 255, nWidthOut), 0, 255);
+				const int strength2 = 255 - strength1;
 
-				const int alphaWeight = std::clamp(strength1, 0, 255);
-				pLookupXDiff[xx] = bNeedBlend ? MAKELONG(alphaWeight, 255 - alphaWeight) :
-					MAKELONG(strength1, strength2);
+				pLookupXDiff[xx] = MAKELONG(strength1, strength2);
 				pLookupX[xx] = MAKELONG(xSrcLine, xSrcLineLast);
 
 				assert(nWidthIn > xSrcLine); // Check source overflow
 
-				if (x < nWidthIn)
+				while (x < nWidthIn)
 				{
 					xSrcLineLast = xSrcLine;
 					x += nWidthOut;
@@ -369,7 +367,7 @@ private:
 			{
 				y -= nHeightIn;
 
-				if (y < nHeightIn)
+				while (y < nHeightIn)
 				{
 					ySrcLineLast = ySrcLine;
 					y += nHeightOut;
@@ -401,15 +399,15 @@ private:
 			{
 				y -= nHeightIn;
 
-				int strength1 = MulDiv(nHeightOut - y, 0xff, nHeightOut);
-				int strength2 = 255 - strength1;
+				const int strength1 = std::clamp(MulDiv(nHeightOut - y, 0xff, nHeightOut), 0, 255);
+				const int strength2 = 255 - strength1;
 
 				// Draw Line
 				COLORREF *pLineOut = pLineBuffer;
 
 				if (bNeedBlend)
 				{
-					const auto weight = static_cast<unsigned>(std::clamp(strength1, 0, 255));
+					const auto weight = static_cast<unsigned>(strength1);
 					for (int outputX = 0; outputX < nIntersectWidth; ++outputX)
 						pLineIn[outputX] = IW::UnpremultiplyStraight(
 							InterpolateAlpha(pLineInScaled1[outputX], pLineInScaled2[outputX], weight));
@@ -423,10 +421,23 @@ private:
 
 				if (y < nHeightIn)
 				{
-					y += nHeightOut;
-					if (nHeightIn-1 > ySrcLine) ySrcLine++;
-					IW::Swap(pLineInScaled1, pLineInScaled2);
-					readRow(pLineInScaled1, ySrcLine);
+					const int prevSrcLine = ySrcLine;
+					while (y < nHeightIn)
+					{
+						ySrcLineLast = ySrcLine;
+						y += nHeightOut;
+						if (nHeightIn-1 > ySrcLine) ySrcLine++;
+					}
+					if (ySrcLineLast == prevSrcLine)
+					{
+						IW::Swap(pLineInScaled1, pLineInScaled2);
+						readRow(pLineInScaled1, ySrcLine);
+					}
+					else
+					{
+						readRow(pLineInScaled1, ySrcLine);
+						readRow(pLineInScaled2, ySrcLineLast);
+					}
 				}
 
 				_canvas.SetLine(pLineBuffer, yy + rIntersect.top, rIntersect.left, nIntersectWidth);

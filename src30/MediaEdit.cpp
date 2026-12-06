@@ -104,17 +104,47 @@ namespace iw::media::edit
 			return ffmpeg::error_text(code);
 		}
 
-		bool can_mux(const AVFormatContext& input, const Container* container)
+		bool stream_kept(const AVOutputFormat* const muxer, const AVStream& stream)
+		{
+			const auto& par = *stream.codecpar;
+			if (par.codec_type == AVMEDIA_TYPE_ATTACHMENT)
+				return muxer && muxer->name && std::string_view(muxer->name).find("matroska") != std::string_view::npos &&
+				       (par.codec_id != AV_CODEC_ID_NONE || av_dict_get(stream.metadata, "mimetype", nullptr, 0));
+			if (par.codec_id == AV_CODEC_ID_NONE) return false;
+			return avformat_query_codec(muxer, par.codec_id, FF_COMPLIANCE_NORMAL) != 0;
+		}
+
+		std::wstring stream_kind_name(const AVMediaType type)
+		{
+			switch (type)
+			{
+			case AVMEDIA_TYPE_VIDEO: return L"video";
+			case AVMEDIA_TYPE_AUDIO: return L"audio";
+			case AVMEDIA_TYPE_SUBTITLE: return L"subtitle";
+			case AVMEDIA_TYPE_ATTACHMENT: return L"attachment";
+			default: return L"data";
+			}
+		}
+
+		bool can_mux(const AVFormatContext& input, const Container* container,
+		             std::vector<std::wstring>* droppedOut = nullptr)
 		{
 			const auto* muxer = container ? av_guess_format(container->muxer, nullptr, nullptr) : nullptr;
 			if (!muxer || input.nb_programs > 1) return false;
+			std::vector<std::wstring> dropped;
 			for (unsigned i = 0; i < input.nb_streams; ++i)
 			{
-				const auto& stream = *input.streams[i]->codecpar;
-				if (stream.codec_id == AV_CODEC_ID_NONE ||
-				    avformat_query_codec(muxer, stream.codec_id, FF_COMPLIANCE_NORMAL) == 0)
-					return false;
+				const auto& st = *input.streams[i];
+				const auto type = st.codecpar->codec_type;
+				const bool essential = picture(st) || type == AVMEDIA_TYPE_AUDIO;
+				if (stream_kept(muxer, st)) continue;
+				if (essential) return false;
+				// Non-AV auxiliary tracks (telemetry, timecode, data, unsupported subtitles/attachments) are
+				// dropped cleanly like Diffractor instead of blocking the entire recording.
+				const auto name = stream_kind_name(type);
+				if (std::ranges::find(dropped, name) == dropped.end()) dropped.push_back(name);
 			}
+			if (droppedOut) *droppedOut = std::move(dropped);
 			return true;
 		}
 
@@ -211,16 +241,22 @@ namespace iw::media::edit
 		}
 		if (format.duration > 0) info.duration = av_rescale_q(format.duration, microTime, tickTime);
 		const auto* same = container_for(extension);
-		info.sameFormat = same && av_match_name(same->demuxer, format.iformat->name) && can_mux(format, same);
-		info.mp4 = can_mux(format, container_for(L".mp4"));
+		std::vector<std::wstring> sameDropped;
+		std::vector<std::wstring> mp4Dropped;
+		info.sameFormat = same && av_match_name(same->demuxer, format.iformat->name) &&
+		                  can_mux(format, same, &sameDropped);
+		info.mp4 = can_mux(format, container_for(L".mp4"), &mp4Dropped);
+		info.droppedStreams = info.sameFormat ? std::move(sameDropped) : std::move(mp4Dropped);
 		info.turn = info.video && ((info.sameFormat && same->quickTime) || info.mp4);
+		info.exactStart = (info.sameFormat && same->quickTime) || (!info.sameFormat && info.mp4);
 		if ((!info.video && !info.audio) || (!info.sameFormat && !info.mp4))
 			info.error = L"No supported output container can keep this file's streams.";
 		return info;
 	}
 
 	Result copy(const std::filesystem::path& localFile, const std::wstring_view extension, const Draft& draft,
-	            const bool indexFirst, const files::StagedStream& stream, const std::stop_token& stop)
+	            const bool indexFirst, const files::StagedStream& stream, const std::stop_token& stop,
+	            const bool repair)
 	{
 		const auto fail = [](std::wstring message)
 		{
@@ -293,9 +329,12 @@ namespace iw::media::edit
 		{
 			const auto& from = *in.streams[i];
 			if (draft.silent && from.codecpar->codec_type == AVMEDIA_TYPE_AUDIO) continue;
-			if (from.codecpar->codec_id == AV_CODEC_ID_NONE ||
-			    avformat_query_codec(out.oformat, from.codecpar->codec_id, FF_COMPLIANCE_NORMAL) == 0)
-				return fail(L"The output cannot retain every stream. No file was published.");
+			if (!stream_kept(out.oformat, from))
+			{
+				const bool essential = picture(from) || from.codecpar->codec_type == AVMEDIA_TYPE_AUDIO;
+				if (essential) return fail(L"The output cannot retain every audio or video stream. No file was published.");
+				continue;
+			}
 			auto* dest = avformat_new_stream(&out, nullptr);
 			if (!dest || avcodec_parameters_copy(dest->codecpar, from.codecpar) < 0 ||
 			    av_dict_copy(&dest->metadata, from.metadata, 0) < 0)
@@ -322,14 +361,42 @@ namespace iw::media::edit
 
 		int code;
 		bool wroteMedia = false;
+		int repairSkipped = 0;
+		int refusedInARow = 0;
+		constexpr int mostRefusedInARow = 64;
+		std::int64_t copiedTo = AV_NOPTS_VALUE;
+		bool readIncomplete = false;
 		while ((code = av_read_frame(&in, packet.get())) >= 0)
 		{
 			const auto i = static_cast<unsigned>(packet->stream_index);
-			if (i >= map.size()) return fail(L"A new stream appeared while reading the file.");
-			if (packet->flags & AV_PKT_FLAG_CORRUPT) return fail(L"The input contains damaged packets.");
+			if (i >= map.size())
+			{
+				av_packet_unref(packet.get());
+				if (repair)
+				{
+					++repairSkipped;
+					continue;
+				}
+				return fail(L"A new stream appeared while reading the file.");
+			}
+			if (packet->flags & AV_PKT_FLAG_CORRUPT)
+			{
+				av_packet_unref(packet.get());
+				if (repair)
+				{
+					++repairSkipped;
+					continue;
+				}
+				return fail(L"The input contains damaged packets.");
+			}
 			if (auto* dest = map[i])
 			{
 				const auto& from = *in.streams[i];
+				if (repair && packet->dts != AV_NOPTS_VALUE && packet->pts != AV_NOPTS_VALUE &&
+				    packet->dts > packet->pts)
+				{
+					packet->dts = packet->pts;
+				}
 				const auto dts = decode_time(*packet, from);
 				const bool attached = (from.disposition & AV_DISPOSITION_ATTACHED_PIC) != 0;
 				const auto start = i == static_cast<unsigned>(video) ? firstVideoDts : first;
@@ -338,26 +405,53 @@ namespace iw::media::edit
 				const bool canStart = !wantsStart || started[i] || !picture(from) || (packet->flags & AV_PKT_FLAG_KEY);
 				if (inRange && canStart)
 				{
-					started[i] = true;
 					if (dts != AV_NOPTS_VALUE && previous[i] != AV_NOPTS_VALUE && dts < previous[i])
+					{
+						av_packet_unref(packet.get());
+						if (repair)
+						{
+							++repairSkipped;
+							continue;
+						}
 						return fail(L"The input timestamps restart mid-file. No file was published.");
+					}
+					started[i] = true;
+					const auto prevDts = previous[i];
 					if (dts != AV_NOPTS_VALUE) previous[i] = dts;
-					const auto offset = av_rescale_q(first, microTime, from.time_base);
-					if (packet->pts != AV_NOPTS_VALUE) packet->pts = av_sat_sub64(packet->pts, offset);
-					if (packet->dts != AV_NOPTS_VALUE) packet->dts = av_sat_sub64(packet->dts, offset);
+					const auto offset = attached ? std::int64_t{0} : av_rescale_q(first, microTime, from.time_base);
+					if (offset != 0)
+					{
+						if (packet->pts != AV_NOPTS_VALUE) packet->pts = av_sat_sub64(packet->pts, offset);
+						if (packet->dts != AV_NOPTS_VALUE) packet->dts = av_sat_sub64(packet->dts, offset);
+					}
 					av_packet_rescale_ts(packet.get(), from.time_base, dest->time_base);
 					packet->stream_index = dest->index;
 					packet->pos = -1;
 					if (const int written = av_interleaved_write_frame(&out, packet.get()); written < 0)
+					{
+						if (repair && out.pb->error >= 0 && ++refusedInARow <= mostRefusedInARow)
+						{
+							previous[i] = prevDts;
+							++repairSkipped;
+							av_packet_unref(packet.get());
+							continue;
+						}
 						return fail(L"Cannot copy a media packet: " + error_text(written));
+					}
+					refusedInARow = 0;
+					if (dts != AV_NOPTS_VALUE && !attached) copiedTo = (std::max)(copiedTo, dts);
 					wroteMedia |= picture(from) || from.codecpar->codec_type == AVMEDIA_TYPE_AUDIO;
 				}
 			}
 			av_packet_unref(packet.get());
 		}
 		if (code != AVERROR_EOF || in.pb->error < 0)
-			return fail(L"The source could not be read completely: " +
-			            error_text(code != AVERROR_EOF ? code : in.pb->error));
+		{
+			if (!repair || stop.stop_requested())
+				return fail(L"The source could not be read completely: " +
+				            error_text(code != AVERROR_EOF ? code : in.pb->error));
+			readIncomplete = true;
+		}
 		if (!wroteMedia) return fail(L"The chosen range contains no complete media packets.");
 		if (stop.stop_requested()) return fail(error_text(AVERROR_EXIT));
 		if (const int trailer = av_write_trailer(&out); trailer < 0)
@@ -368,6 +462,11 @@ namespace iw::media::edit
 			return fail(stop.stop_requested()
 			                ? error_text(AVERROR_EXIT)
 			                : L"The staged copy is unreadable or did not retain the expected tracks.");
-		return {av_rescale_q(av_sat_sub64(first, origin), microTime, tickTime), {}};
+		Result result;
+		result.actualFirst = av_rescale_q(av_sat_sub64(first, origin), microTime, tickTime);
+		result.repairSkipped = repairSkipped;
+		if (repair && readIncomplete && copiedTo != AV_NOPTS_VALUE)
+			result.repairEndedAt = static_cast<double>(av_sat_sub64(copiedTo, first)) / 1'000'000.0;
+		return result;
 	}
 }

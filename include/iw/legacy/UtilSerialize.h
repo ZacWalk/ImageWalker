@@ -176,7 +176,7 @@ namespace IW
 
 				void Add(const NamedType &type, LPCTSTR szValue)
 				{
-					Add(type, std::string(CT2A(szValue)));
+					Add(type, std::string(CT2A(szValue, CP_UTF8)));
 				}
 
 				void Add(const NamedType &type, std::string &strValue)
@@ -202,7 +202,32 @@ namespace IW
 				void Get(const NamedType &type, CString &strValue)
 				{
 					STRINGMAP::iterator it = _strings.find(type);
-					if (it != _strings.end()) strValue = it->second.c_str();
+					if (it != _strings.end())
+					{
+						const std::string& raw = it->second;
+						if (raw.empty())
+						{
+							strValue.Empty();
+						}
+						else
+						{
+							const int wideLen = ::MultiByteToWideChar(
+								CP_UTF8, MB_ERR_INVALID_CHARS, raw.data(), static_cast<int>(raw.size()), nullptr, 0);
+							if (wideLen > 0)
+							{
+								CStringW wide;
+								::MultiByteToWideChar(
+									CP_UTF8, MB_ERR_INVALID_CHARS, raw.data(), static_cast<int>(raw.size()),
+									wide.GetBuffer(wideLen), wideLen);
+								wide.ReleaseBuffer(wideLen);
+								strValue = wide;
+							}
+							else
+							{
+								strValue = CString(raw.c_str());
+							}
+						}
+					}
 				}
 
 				void Get(const NamedType &type, int &nValue)
@@ -360,16 +385,36 @@ namespace IW
 				}
 
 
+				void WriteBytes(LPCVOID lpBuf, DWORD nCount)
+				{
+					if (nCount == 0)
+						return;
+					DWORD dwWritten = 0;
+					if constexpr (std::is_void_v<decltype(_stream.Write(lpBuf, nCount, &dwWritten))>)
+					{
+						_stream.Write(lpBuf, nCount, &dwWritten);
+						if (dwWritten != nCount)
+							throw IW::invalid_file();
+					}
+					else
+					{
+						if (!_stream.Write(lpBuf, nCount, &dwWritten) || dwWritten != nCount)
+							throw IW::invalid_file();
+					}
+				}
+
 				void WriteString(const std::string &str)
 				{
-					int nLength = str.size();
-					_stream.Write(&nLength, sizeof(int));
-					if (nLength!=0) _stream.Write(str.c_str(), nLength);
+					if (str.size() > static_cast<size_t>(INT_MAX))
+						throw IW::invalid_file();
+					int nLength = static_cast<int>(str.size());
+					WriteBytes(&nLength, sizeof(int));
+					if (nLength != 0) WriteBytes(str.c_str(), static_cast<DWORD>(nLength));
 				}
 
 				void WriteType(int type)
 				{
-					_stream.Write(&type, sizeof(int));
+					WriteBytes(&type, sizeof(int));
 				}
 
 				void WriteString(const NamedType &type, const std::string &str)
@@ -381,22 +426,25 @@ namespace IW
 				void WriteInteger(const NamedType &type, const int &n)
 				{
 					WriteType(type | NamedType::Integer);
-					_stream.Write(&n, sizeof(int));
+					WriteBytes(&n, sizeof(int));
 				}
 
 				void WriteDate(const NamedType &type, const FileTime &date)
 				{
 					WriteType(type | NamedType::Date);
-					_stream.Write(&date, sizeof(date));
+					WriteBytes(&date, sizeof(date));
 				}
 
 				void WriteBlob(const NamedType &type, IW::SimpleBlob &blob)
 				{
 					WriteType(type | NamedType::Blob);
 
-					int nLength = blob.GetDataSize();
-					_stream.Write(&nLength, sizeof(int));
-					if (nLength != 0) _stream.Write(blob.GetData(), nLength);
+					const DWORD nLength = blob.GetDataSize();
+					if (nLength > static_cast<DWORD>(INT_MAX))
+						throw IW::invalid_file();
+					const int serializedLength = static_cast<int>(nLength);
+					WriteBytes(&serializedLength, sizeof(int));
+					if (nLength != 0) WriteBytes(blob.GetData(), nLength);
 				}
 			};
 
@@ -482,6 +530,8 @@ namespace IW
 							_pNode = pNewNode;
 							break;
 						case NamedType::NodeEnd:
+							if (_pNode == nullptr || _pNode->_pParent == nullptr)
+								throw IW::invalid_file();
 							_pNode = _pNode->_pParent;
 							break;
 						case NamedType::String:
@@ -521,11 +571,11 @@ namespace IW
 				void ReadString(const NamedType &type)
 				{
 					int nLength = ReadLength();
-					if (nLength < 0) throw IW::invalid_file();
+					if (nLength < 0 || static_cast<size_t>(nLength) > IW::kMaxPageBytes) throw IW::invalid_file();
 					IW::CBuffer<char> sz(static_cast<size_t>(nLength) + 1);
 					sz[nLength] = 0;
 					if (nLength!=0) Read(sz, nLength);
-					_pNode->Add(type, std::string(sz));
+					_pNode->Add(type, std::string(static_cast<const char*>(sz), static_cast<size_t>(nLength)));
 				}
 
 				void ReadInteger(const NamedType &type)
@@ -545,7 +595,7 @@ namespace IW
 				void ReadBlob(const NamedType &type)
 				{
 					int nLength = ReadLength();
-					if (nLength < 0) throw IW::invalid_file();
+					if (nLength < 0 || static_cast<size_t>(nLength) > IW::kMaxPageBytes) throw IW::invalid_file();
 
 					if (nLength != 0)
 					{

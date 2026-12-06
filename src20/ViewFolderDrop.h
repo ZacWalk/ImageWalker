@@ -192,6 +192,10 @@ public:
 			DragLeave();
 			_pWindow->Invalidate();			
 		}
+		else
+		{
+			DragLeave();
+		}
 
 		return S_OK;
 	}

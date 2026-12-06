@@ -653,9 +653,12 @@ public:
 
 		if (m_bFolder)
 		{
-			GetDlgItemText(IDC_FOLDER, _pathFolderOut);
+			CString strFolder;
+			GetDlgItemText(IDC_FOLDER, strFolder);
+			strFolder.Trim();
+			_pathFolderOut = strFolder;
 
-			if (!_pathFolderOut.CreateAllDirectories())
+			if (strFolder.IsEmpty() || !_pathFolderOut.CreateAllDirectories() || !IW::Path::IsDirectory(_pathFolderOut))
 			{
 				IW::CMessageBoxIndirect mb;
 				mb.ShowOsErrorWithFile(_pathFolderOut, IDS_FAILEDTO_CREATE_FOLDER);

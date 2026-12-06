@@ -42,7 +42,7 @@ namespace iw::tests
 		static void cancel(TaskEdit& task)
 		{
 			ui::KeyInput input;
-			input.key = ::platform::keys::ESCAPE;
+			input.key = ::platform::key::escape;
 			task.content_key(input);
 		}
 	};
@@ -182,7 +182,8 @@ namespace iw::tests
 		uiImage.originalWidth = 2000;
 		uiImage.originalHeight = 1600;
 		uiImage.pixels.assign(200 * 160, 0xffeeeeeeu);
-		TaskEdit task;
+		const auto taskPane = make_task<TaskEdit>();
+		auto& task = taskPane->host();
 		PhotoGeometryAccess::prepare(task, uiImage);
 		PhotoGeometryAccess::mouse(task, ui::MouseMessage::leftButtonDown, {210, 170});
 		PhotoGeometryAccess::mouse(task, ui::MouseMessage::leftButtonUp, {210, 170});
@@ -371,7 +372,7 @@ namespace iw::tests
 		reporter.check(webp::encode(invalid).empty() && webp::decode({}).pixels.empty(),
 		               L"invalid pixel buffers and empty WebP inputs are rejected");
 
-		const auto root = files::unique_destination(std::filesystem::current_path() / L"iw30-webp-tests");
+		const auto root = system_fixtures::fixture_folder(L"iw30-webp-tests");
 		std::error_code error;
 		if (root.empty() || !std::filesystem::create_directory(root, error))
 		{

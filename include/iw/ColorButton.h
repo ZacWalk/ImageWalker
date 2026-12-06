@@ -849,6 +849,7 @@ inline CColorButton::CColorButton () : m_wndPicker (this, 1)
 	m_fPopupActive = FALSE;
 	m_fTrackSelection = FALSE;
 	m_fMouseOver = FALSE;
+	m_fOked = FALSE;
 }
 
 //-----------------------------------------------------------------------------
@@ -1345,6 +1346,7 @@ BOOL inline CColorButton::Picker ()
 	m_nCurrentSel       = INVALID_COLOR;
 	m_nChosenColorSel	= INVALID_COLOR;
 	m_clrPicker			= m_clrCurrent;
+	m_fOked				= FALSE;
 
 	//
 	// Create the font
@@ -1562,24 +1564,27 @@ BOOL inline CColorButton::Picker ()
 				else
 					fOked = FALSE;
 			}
-			else
-				m_clrCurrent = m_clrPicker;
+		else
+			m_clrCurrent = m_clrPicker;
 		}
-
-		//
-		// Clean up GDI objects
-		//
-
-		m_font .DeleteObject ();
-		m_palette .DeleteObject ();
 	}
+
+	//
+	// Clean up GDI objects (also when CreateWindowEx failed)
+	//
+
+	if (m_font.m_hFont != NULL)
+		m_font .DeleteObject ();
+	if (m_palette.m_hPalette != NULL)
+		m_palette .DeleteObject ();
 
 	//
 	// Unregister our class
 	//
 
-	::UnregisterClass (MAKEINTATOM (atom),
-		_AtlBaseModule .GetModuleInstance());
+	if (atom != 0)
+		::UnregisterClass (MAKEINTATOM (atom),
+			_AtlBaseModule .GetModuleInstance());
 	return fOked;
 }
 

@@ -250,7 +250,6 @@ public:
 			return true;
 
 		case ID_MOVECOPY_CLEARLOCATIONS:
-		case ID_MOVETO_NEWLOCATION:
 			return true;
 
 		case ID_FILE_COPYTO:
@@ -261,6 +260,7 @@ public:
 
 		case ID_FILE_MOVETO:
 		case ID_FILE_MOVETO_POPUP:
+		case ID_MOVETO_NEWLOCATION:
 			bEnabled = pT->CanMove();
 			return true;
 		}
@@ -364,6 +364,7 @@ public:
 		  MESSAGE_HANDLER(WM_LBUTTONUP, OnLButtonUp)	
 		  MESSAGE_HANDLER(WM_LBUTTONDBLCLK, OnLButtonDblClk)
 		  MESSAGE_HANDLER(WM_MOUSELEAVE, OnMouseLeave)
+		  MESSAGE_HANDLER(WM_CAPTURECHANGED, OnCaptureChanged)
 		  MESSAGE_HANDLER(WM_XBUTTONUP, OnXButtonUp)		
 
 		  COMMAND_ID_HANDLER(ID_MODE_FITTOWINDOW, OnModeFitToWindow)
@@ -988,8 +989,18 @@ public:
 		  }
 	  }
 
+	  LRESULT OnCaptureChanged(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& bHandled)
+	  {
+		  _pToolCurrent = 0;
+		  bHandled = FALSE;
+		  return 0;
+	  }
+
 	  void SetDeviceRect(const CRect &rectIn)
 	  {
+		  CRect rect(rectIn);
+		  rect.NormalizeRect();
+
 		  // Add both offsets together
 		  CRect rectImage = GetImageRect();
 		  rectImage.OffsetRect(-_pointScroll.x, -_pointScroll.y);
@@ -997,10 +1008,10 @@ public:
 		  IW::Page page = GetRenderImage().GetFirstPage(); 
 
 		  // Calculate the new rect
-		  _rectSelected.left = MulDiv(rectIn.left - rectImage.left, page.GetWidth(), rectImage.Width());
-		  _rectSelected.top = MulDiv(rectIn.top - rectImage.top, page.GetHeight(), rectImage.Height());
-		  _rectSelected.right = MulDiv(rectIn.right - rectImage.left, page.GetWidth(), rectImage.Width());
-		  _rectSelected.bottom = MulDiv(rectIn.bottom - rectImage.top, page.GetHeight(), rectImage.Height());
+		  _rectSelected.left = MulDiv(rect.left - rectImage.left, page.GetWidth(), rectImage.Width());
+		  _rectSelected.top = MulDiv(rect.top - rectImage.top, page.GetHeight(), rectImage.Height());
+		  _rectSelected.right = MulDiv(rect.right - rectImage.left, page.GetWidth(), rectImage.Width());
+		  _rectSelected.bottom = MulDiv(rect.bottom - rectImage.top, page.GetHeight(), rectImage.Height());
 	  }
 
 	  CRect GetDeviceRect() const

@@ -12,6 +12,7 @@ namespace iw
 	class TaskMedia final : public TaskView
 	{
 	public:
+		using TaskView::TaskView;
 		~TaskMedia() override;
 		void set_media(std::filesystem::path path, bool edit = false);
 		std::wstring title() const override { return editing_ ? L"Edit media" : L"Play media"; }
@@ -36,14 +37,16 @@ namespace iw
 		bool content_key(const ui::KeyInput& input) override;
 		bool content_key_first(const ui::KeyInput& input) const override
 		{
-			return input.key == ::platform::keys::SPACE && !input.control && !input.alt && !input.shift;
+			return input.key == ::platform::key::space && !input.control && !input.alt && !input.shift;
 		}
 		bool content_mouse(ui::MouseMessage message, const ui::MouseInput& input) override;
-		void visit_hosted_elements(const std::function<void(const ::ui::element_ptr&)>& visit) const override
+		void visit_hosted_elements(core::function_ref<void(::ui::element&)> visit) const override
 		{
-			if (player_) visit(player_->element());
+			if (player_)
+				if (auto* const e = player_->element()) visit(*e);
 		}
 		bool content_dragging() const override { return drag_ != Drag::none; }
+		void cancel_content_drag() override { finish_drag(true); }
 		bool can_undo_draft() const override { return editing_ && !saving_ && (content_dragging() || !undo_.empty()); }
 		bool undo_draft() override;
 
@@ -96,6 +99,7 @@ namespace iw
 		bool resumeAfterDrag_{};
 		bool initialized_{};
 		bool closing_{};
+		bool repair_{};
 		std::vector<CommandPtr> commands_;
 	};
 }
